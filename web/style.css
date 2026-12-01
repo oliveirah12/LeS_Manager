@@ -139,6 +139,20 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .form > fieldset { display: flex; flex-direction: column; gap: 16px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
 .form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.form-block { display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunken); min-width: 0; }
+.form-block h3 + .hint { margin-top: 2px; }
+.form-block h4 { margin: 4px 0 0; font-size: .9rem; font-weight: 600; }
+/* Boxes inside a block drop their own frame. */
+.form-block .preview-box { padding: 0; border: 0; border-radius: 0; background: none; }
+.form-block .start-picker { background: var(--surface); }
+details.form-block { display: block; padding: 0; }
+details.form-block > summary { display: flex; align-items: center; gap: 4px 12px; padding: 14px 16px; border-radius: var(--radius); list-style: none; cursor: pointer; }
+details.form-block > summary::-webkit-details-marker { display: none; }
+details.form-block > summary:hover { background: var(--hover); }
+details.form-block > summary .hint { flex: 1; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+details.form-block > summary svg { flex: none; color: var(--muted); transition: transform var(--fast) var(--ease); }
+details.form-block[open] > summary svg { transform: rotate(180deg); }
+.form-block-body { display: flex; flex-direction: column; gap: 14px; padding: 2px 16px 16px; min-width: 0; }
 .file-field input[type=file] {
   width: 100%; padding: 10px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--sunken); font-weight: 400;
 }
@@ -471,6 +485,11 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
   .panel-grip { display: block; width: 40px; height: 4px; margin: 10px auto 0; border-radius: 2px; background: var(--line-strong); }
   .panel-head { padding: 10px 12px 12px 20px; }
   .panel-body { padding: 16px 20px calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .form-block { padding: 14px 12px; }
+  details.form-block > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 12px; }
+  details.form-block > summary .hint { grid-row: 2; text-align: left; }
+  details.form-block > summary svg { grid-row: 1 / span 2; grid-column: 2; }
+  .form-block-body { padding: 2px 12px 14px; }
   .form-actions { flex-direction: column-reverse; }
   .form-actions > * { width: 100%; height: 48px; }
 

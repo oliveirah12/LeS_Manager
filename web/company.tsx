@@ -4,7 +4,7 @@ import { loadReportImage, Report, ReportBrand } from './pdf';
 import { PdfViewer } from './pdf-viewer';
 import { maxImageBytes, usePreview } from './product-image';
 import { companyNotes, quoteItemsTable } from './quote-report';
-import { api, brl, dateTime, Field, fields, Form, Loading, message, notify, PageActions, Section, useData } from './ui';
+import { api, brl, dateTime, Field, fields, Form, FormBlock, Loading, message, notify, PageActions, Section, useData } from './ui';
 
 export type Company = {
   name: string; tagline: string | null; contact: string | null; notes: string | null; footer: string | null; quoteValidityDays: number;
@@ -86,36 +86,42 @@ export function CompanySettings({ edit }: { edit: boolean }) {
     {!data ? loading && <Loading label="Carregando dados da empresa…" /> : <Section title="Dados da empresa"
       subtitle="Aparecem nos orçamentos enviados aos clientes.">
       <Form key={data.logoFileId + data.name} label="Salvar" disabled={!edit} action={save}>
-        <section className="preview-box">
-          <div className="section-head">
-            <h3>Logo</h3>
-            {edit && <div className="actions">
-              <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="Escolher logo" onChange={pick} />
-              <button type="button" className="btn secondary small" onClick={() => input.current?.click()}>
-                <Upload size={14} aria-hidden="true" />{pending || current ? 'Trocar logo' : 'Escolher logo'}</button>
-              {logo !== undefined && <button type="button" className="btn ghost small" onClick={() => setLogo(undefined)}><Undo2 size={14} aria-hidden="true" />Desfazer</button>}
-              {logo === undefined && current && <button type="button" className="btn ghost small" onClick={() => setLogo(null)}>
-                <Trash2 size={14} aria-hidden="true" />Remover</button>}
-            </div>}
+        <FormBlock title="Identidade e logo" hint="Aparece no cabeçalho dos orçamentos.">
+          <div className="form-grid">
+            <Field name="name" label="Nome da empresa" placeholder="Ex.: Lar&Stock3D" defaultValue={data.name} />
+            <Field name="tagline" label="Slogan" required={false} placeholder="Ex.: Impressão 3D sob medida" defaultValue={data.tagline ?? undefined} />
           </div>
-          <p className="hint">JPG, PNG ou WebP, até 5 MB. Prefira uma imagem larga com fundo transparente.
-            {logo && ' O novo logo é enviado ao salvar.'}{logo === null && ' O logo será removido ao salvar.'}</p>
-          {message(failure)}
-          {pending || current ? <img className="product-image-preview" src={pending ?? current!} alt={'Logo de ' + (data.name || 'sua empresa')} />
-            : <p className="muted"><ImageIcon size={16} aria-hidden="true" /> Sem logo. O nome da empresa aparece sozinho no cabeçalho.</p>}
-        </section>
-        <div className="form-grid">
-          <Field name="name" label="Nome da empresa" placeholder="Ex.: Lar&Stock3D" defaultValue={data.name} />
-          <Field name="tagline" label="Slogan" required={false} placeholder="Ex.: Impressão 3D sob medida" defaultValue={data.tagline ?? undefined} />
-        </div>
-        <TextArea name="contact" label="Contato" placeholder="Telefone, e-mail, site ou redes sociais" defaultValue={data.contact ?? undefined}
-          hint="Aparece abaixo do nome, no cabeçalho." />
-        <TextArea name="notes" label="Pagamento e observações" rows={5} maxLength={1000} placeholder="Ex.: chave Pix, nome do titular e condições de pagamento"
-          defaultValue={data.notes ?? undefined} hint="Aparece abaixo do valor total, em todos os orçamentos. Cada linha digitada vira uma linha no PDF." />
-        <TextArea name="footer" label="Rodapé" placeholder="Ex.: Obrigado pela preferência!" defaultValue={data.footer ?? undefined}
-          hint="Aparece no fim de cada orçamento." />
-        <Field name="quoteValidityDays" label="Validade do orçamento (dias)" inputMode="numeric" defaultValue={String(data.quoteValidityDays)}
-          hint="Sugerida ao criar um orçamento." />
+          <section className="preview-box">
+            <div className="section-head">
+              <h4>Logo</h4>
+              {edit && <div className="actions">
+                <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="Escolher logo" onChange={pick} />
+                <button type="button" className="btn secondary small" onClick={() => input.current?.click()}>
+                  <Upload size={14} aria-hidden="true" />{pending || current ? 'Trocar logo' : 'Escolher logo'}</button>
+                {logo !== undefined && <button type="button" className="btn ghost small" onClick={() => setLogo(undefined)}><Undo2 size={14} aria-hidden="true" />Desfazer</button>}
+                {logo === undefined && current && <button type="button" className="btn ghost small" onClick={() => setLogo(null)}>
+                  <Trash2 size={14} aria-hidden="true" />Remover</button>}
+              </div>}
+            </div>
+            <p className="hint">JPG, PNG ou WebP, até 5 MB. Prefira uma imagem larga com fundo transparente.
+              {logo && ' O novo logo é enviado ao salvar.'}{logo === null && ' O logo será removido ao salvar.'}</p>
+            {message(failure)}
+            {pending || current ? <img className="product-image-preview" src={pending ?? current!} alt={'Logo de ' + (data.name || 'sua empresa')} />
+              : <p className="muted"><ImageIcon size={16} aria-hidden="true" /> Sem logo. O nome da empresa aparece sozinho no cabeçalho.</p>}
+          </section>
+        </FormBlock>
+        <FormBlock title="Contato">
+          <TextArea name="contact" label="Telefone, e-mail, site ou redes sociais" placeholder="Ex.: (11) 90000-0000 · contato@empresa.com" defaultValue={data.contact ?? undefined}
+            hint="Aparece abaixo do nome, no cabeçalho." />
+        </FormBlock>
+        <FormBlock title="Textos e validade do orçamento">
+          <TextArea name="notes" label="Pagamento e observações" rows={5} maxLength={1000} placeholder="Ex.: chave Pix, nome do titular e condições de pagamento"
+            defaultValue={data.notes ?? undefined} hint="Aparece abaixo do valor total, em todos os orçamentos. Cada linha digitada vira uma linha no PDF." />
+          <TextArea name="footer" label="Rodapé" placeholder="Ex.: Obrigado pela preferência!" defaultValue={data.footer ?? undefined}
+            hint="Aparece no fim de cada orçamento." />
+          <Field name="quoteValidityDays" label="Validade do orçamento (dias)" inputMode="numeric" defaultValue={String(data.quoteValidityDays)}
+            hint="Sugerida ao criar um orçamento." />
+        </FormBlock>
       </Form>
     </Section>}
   </>;

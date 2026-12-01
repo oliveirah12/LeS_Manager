@@ -5,7 +5,7 @@ import { ProductFiles } from './product-files';
 import { ProductImageField } from './product-image';
 import { recipeCost, RecipeDraft, recipeDraft, RecipeFields, recipePath, recipePayload, RecipeView } from './recipe';
 import { referenceKinds, RegistrationData } from './registrations';
-import { api, Field, fields, Form, Loading, message, Product, Select, unitOptions, useClosePanel, useData } from './ui';
+import { api, Field, fields, FoldableBlock, Form, FormBlock, Loading, message, Product, Select, unitOptions, useClosePanel, useData } from './ui';
 
 export type MeasureRow = { key: number; name: string; value: string; unit: string };
 export const measureRows = (product?: Product | null): MeasureRow[] => (product?.measures ?? []).map((row, key) => ({ ...row, key }));
@@ -19,19 +19,30 @@ export function technicalPayload(input: Record<string, string>, rows: MeasureRow
   };
 }
 
-export function TechnicalFields({ product, rows, setRows }: {
-  product?: Product | null; rows: MeasureRow[]; setRows: (update: (rows: MeasureRow[]) => MeasureRow[]) => void;
+const dimensions = { lengthMm: 'Comprimento (mm)', widthMm: 'Largura (mm)', heightMm: 'Altura (mm)', diameterMm: 'Diâmetro (mm)' };
+type Technical = Record<keyof typeof dimensions | 'purchaseUrl', string>;
+const dimensionNames = Object.keys(dimensions) as (keyof typeof dimensions)[];
+export const technicalValues = (product?: Product | null): Technical => ({
+  lengthMm: product?.lengthMm ?? '', widthMm: product?.widthMm ?? '', heightMm: product?.heightMm ?? '', diameterMm: product?.diameterMm ?? '',
+  purchaseUrl: product?.purchaseUrl ?? '',
+});
+
+/** What the folded block holds. Empty when there is nothing. */
+export function technicalSummary(technical: Technical, rows: number) {
+  const measures = dimensionNames.filter(name => technical[name].trim()).length + rows;
+  return [measures && (measures === 1 ? '1 medida' : measures + ' medidas'), technical.purchaseUrl.trim() && 'com link de compra'].filter(Boolean).join(' · ');
+}
+
+export function TechnicalFields({ technical, change, rows, setRows }: {
+  technical: Technical; change: (values: Partial<Technical>) => void; rows: MeasureRow[]; setRows: (update: (rows: MeasureRow[]) => MeasureRow[]) => void;
 }) {
-  const dimension = (name: 'lengthMm' | 'widthMm' | 'heightMm' | 'diameterMm', label: string) =>
-    <Field name={name} label={label} inputMode="decimal" required={false} defaultValue={product?.[name] ?? undefined} />;
   return <>
     <div className="form-grid">
-      {dimension('lengthMm', 'Comprimento (mm)')}
-      {dimension('widthMm', 'Largura (mm)')}
-      {dimension('heightMm', 'Altura (mm)')}
-      {dimension('diameterMm', 'Diâmetro (mm)')}
+      {dimensionNames.map(name => <label key={name}>{dimensions[name]}
+        <input name={name} inputMode="decimal" value={technical[name]} onChange={event => change({ [name]: event.target.value })} /></label>)}
     </div>
-    <Field name="purchaseUrl" label="URL de compra" type="url" required={false} placeholder="https://" defaultValue={product?.purchaseUrl ?? undefined} />
+    <label>URL de compra<input name="purchaseUrl" type="url" placeholder="https://" value={technical.purchaseUrl}
+      onChange={event => change({ purchaseUrl: event.target.value })} /></label>
     {rows.map((row, index) => <div className="component-row" key={row.key}>
       <Field name={'measureName' + row.key} label={'Medida ' + (index + 1)} placeholder="Ex.: Passo da rosca" defaultValue={row.name} />
       <Field name={'measureValue' + row.key} label="Valor" inputMode="decimal" defaultValue={row.value} />
@@ -53,6 +64,7 @@ export function ProductForm({ data, product, editStock, save, changed }: {
   data: RegistrationData; product: Product | null; editStock: boolean; save: (body: unknown) => Promise<void>; changed: () => Promise<void>;
 }) {
   const [measures, setMeasures] = useState(() => measureRows(product));
+  const [technical, setTechnical] = useState(() => technicalValues(product));
   const [typeId, setTypeId] = useState(product?.typeId ?? data.productTypes.find(type => type.isDefault)?.id ?? '');
   const [unitId, setUnitId] = useState(product?.unit.id ?? '');
   const [image, setImage] = useState<File | null>(null);
@@ -89,6 +101,9 @@ export function ProductForm({ data, product, editStock, save, changed }: {
     baseCost: saved?.source === 'AVERAGE' ? saved.baseCost : null,
   };
 
+  const fileCount = (product?.fileCount ?? 0) + files.length;
+  const attachments = [(image || product?.imageFileId) && 'Com imagem', fileCount && (fileCount === 1 ? '1 arquivo' : fileCount + ' arquivos')].filter(Boolean).join(' · ');
+
   async function upload(kind: 'image' | 'file', file: File) {
     const known = sent.current.get(file);
     if (known) return known;
@@ -117,37 +132,45 @@ export function ProductForm({ data, product, editStock, save, changed }: {
     });
     closePanel?.();
   }}>
-    <h3>Dados</h3>
-    <Field name="sku" label="SKU" placeholder="Ex.: CX-KRAFT-2020" defaultValue={product?.sku} />
-    <Field name="name" label="Nome do produto" defaultValue={product?.name} />
-    <Select name="typeId" label="Tipo" options={data.productTypes} defaultValue={typeId} onChange={setTypeId} />
-    <Select name="unitId" label="Unidade" defaultValue={product?.unit.id} onChange={setUnitId}
-      options={unitOptions(product?.deleteBlock ? data.units.filter(unit => unit.familyId === product.unit.familyId) : data.units)} />
-    {product?.deleteBlock && <p className="hint">Como este produto já tem histórico, só aceita unidades da mesma família.</p>}
-    <div className="form-grid">
-      {referenceKinds.map(kind => <Select key={kind.id} name={kind.field} label={kind.name} required={false}
-        defaultValue={product?.[kind.field] ?? undefined} options={data.references.filter(item => item.kind === kind.id)} />)}
-    </div>
-    <TechnicalFields product={product} rows={measures} setRows={setMeasures} />
+    <FormBlock title="Identificação">
+      <div className="form-grid">
+        <Field name="sku" label="SKU" placeholder="Ex.: CX-KRAFT-2020" defaultValue={product?.sku} />
+        <Field name="name" label="Nome do produto" defaultValue={product?.name} />
+      </div>
+      <div className="form-grid">
+        <Select name="typeId" label="Tipo" options={data.productTypes} defaultValue={typeId} onChange={setTypeId} />
+        <Select name="unitId" label="Unidade" defaultValue={product?.unit.id} onChange={setUnitId}
+          options={unitOptions(product?.deleteBlock ? data.units.filter(unit => unit.familyId === product.unit.familyId) : data.units)} />
+      </div>
+      {product?.deleteBlock && <p className="hint">Como este produto já tem histórico, só aceita unidades da mesma família.</p>}
+    </FormBlock>
+    <FormBlock title="Classificação" hint="Ajuda a buscar e filtrar. Nos filamentos, o grupo (material) e a cor também definem quais marcas podem substituir umas às outras.">
+      <div className="form-grid">
+        {referenceKinds.map(kind => <Select key={kind.id} name={kind.field} label={kind.name} required={false}
+          defaultValue={product?.[kind.field] ?? undefined} options={data.references.filter(item => item.kind === kind.id)} />)}
+      </div>
+    </FormBlock>
+    <FoldableBlock title="Medidas e link de compra" filled={Boolean(technicalSummary(technical, measures.length))}
+      summary={technicalSummary(technical, measures.length) || 'Nada informado'}>
+      <TechnicalFields technical={technical} change={values => setTechnical(current => ({ ...current, ...values }))} rows={measures} setRows={setMeasures} />
+    </FoldableBlock>
+    <FoldableBlock title="Imagem e arquivos" filled={Boolean(attachments)} summary={attachments || 'Nenhum anexo'}>
+      <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
+      <ProductFiles productId={product?.id} edit={{ files, change: setFiles, changed }} />
+    </FoldableBlock>
 
-    <h3>Imagem e arquivos</h3>
-    <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
-    <ProductFiles productId={product?.id} edit={{ files, change: setFiles, changed }} />
-
-    {manufactured && <section className="preview-box">
-      <div className="section-head"><h3>Ficha técnica</h3></div>
+    {manufactured && <FormBlock title="Ficha técnica">
       {message(recipeView.error)}
       {!recipeView.data || !recipe ? recipeView.loading && <Loading label="Carregando ficha técnica…" />
         : <RecipeFields view={recipeView.data} draft={recipe.draft} units={data.units} symbol={symbol} name={product?.name ?? ''}
           change={update => setRecipe(current => current && { draft: update(current.draft), changed: true })} />}
-    </section>}
+    </FormBlock>}
 
-    {editStock && <section className="preview-box">
-      <div className="section-head"><h3>Formação de preço</h3></div>
+    {editStock && <FormBlock title="Formação de preço">
       {message(pricingView.error)}
       {!pricingView.data || !pricing ? pricingView.loading && <Loading label="Carregando formação de preço…" />
         : <PricingFields base={base} options={pricingView.data.options} draft={pricing.draft}
           change={update => setPricing(current => current && { draft: update(current.draft), changed: true })} />}
-    </section>}
+    </FormBlock>}
   </Form>;
 }

@@ -164,6 +164,18 @@ test('each color starts on its first brand, keeps a valid choice and warns about
   assert.deepEqual([hidden[0].brand.id, hidden[0].missing], ['x', null]);
 });
 
+const { expensesSummary, saleSummary } = load('../web/format.ts', __filename);
+
+test('a folded block sums up what it holds', () => {
+  assert.equal(expensesSummary([]), 'Nenhuma despesa');
+  assert.equal(expensesSummary(['']).replace(/\s/g, ' '), '1 despesa · R$ 0,00');
+  assert.equal(expensesSummary(['10,5', '24.50']).replace(/\s/g, ' '), '2 despesas · R$ 35,00');
+  const sale = values => saleSummary({ discount: '', notes: '', ...values }).replace(/\s/g, ' ');
+  assert.equal(sale({}), 'Nada informado');
+  assert.equal(sale({ discount: '0', notes: '  ' }), 'Nada informado');
+  assert.equal(sale({ total: 63, payment: 'Pix', discount: '10', notes: 'Urgente' }), 'Total R$ 63,00 · Pix · 10% de desconto · com observação');
+});
+
 test('the company notes come right after the total, one line each, and only when filled', () => {
   const headings = notes => quoteReport(fullQuote(), { ...letterhead, notes }, null).sections.map(section => section.heading);
   assert.deepEqual(headings('Pix: chave@exemplo.com').slice(-2), ['Valores', 'Pagamento e observações']);

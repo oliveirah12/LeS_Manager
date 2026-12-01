@@ -7,7 +7,7 @@ export function ColorBrands({ selections, chosen, choose, title = 'Cores e marca
 }) {
   if (!selections.length) return null;
   return <>
-    <h3>{title}</h3>
+    <h4>{title}</h4>
     <p className="hint">{hint}</p>
     {selections.map(({ color, brands, brand, products, missing }) => <div className="stack" role="group" aria-label={color.label} style={{ gap: 4 }} key={color.id}>
       <strong>{color.label}</strong>

@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { ColorBrands } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
-import { saleEstimate, suggestedMinutes } from './format';
+import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
-import { api, dateTime, Field, Form, Select, today, useClosePanel } from './ui';
+import { api, dateTime, Field, FoldableBlock, Form, FormBlock, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
 
@@ -40,6 +40,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const [discount, setDiscount] = useState(() => quote && Number(quote.discountPercent) > 0 ? quote.discountPercent : '');
   const [paymentId, setPaymentId] = useState(quote?.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => quote?.customFee ? quote.feePercent : '');
+  const [notes, setNotes] = useState(quote?.notes ?? '');
   const closePanel = useClosePanel();
   const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
   const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
@@ -67,7 +68,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       details: details.map(({ label, value }) => ({ label, value })),
       printPlates: wholeOrNull(text('printPlates'), 'as placas'), deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
       colorBrands: colorBrands(selections), plannedStart: plannedStart ? new Date(plannedStart).toISOString() : null,
-      estimatedMinutes, validUntil: text('validUntil'), printerId: text('printerId'), notes: text('notes'),
+      estimatedMinutes, validUntil: text('validUntil'), printerId: text('printerId'), notes,
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
@@ -78,59 +79,67 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     await done(quote ? 'Orçamento atualizado.' : 'Orçamento criado.');
     closePanel?.();
   }}>
-    <h3>Cliente</h3>
-    <div className="form-grid">
-      <Field name="customerName" label="Nome" defaultValue={quote?.customerName} />
-      <Field name="customerContact" label="Contato" required={false} placeholder="Telefone, e-mail ou rede social" defaultValue={quote?.customerContact ?? undefined} />
-    </div>
-    <h3>Pedido</h3>
-    <Field name="title" label="Título" placeholder="Estatueta decorativa" defaultValue={quote?.title} />
-    <label>Descrição<textarea name="description" rows={3} maxLength={2000} defaultValue={quote?.description ?? undefined} />
-      <span className="hint">Aparece no PDF, abaixo do título.</span></label>
-    <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired />
-    <ColorBrands selections={selections} chosen={brands} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
-      hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
-    <h3>Detalhes para o cliente</h3>
-    <p className="hint">Linhas livres da tabela do PDF, como tamanho, cores e personalização.</p>
-    {details.map((row, index) => <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) auto' }} key={row.key}>
-      <label>Descrição<input aria-label={'Descrição do detalhe ' + (index + 1)} required maxLength={60} value={row.label} placeholder="Tamanho"
-        onChange={event => changeDetail(row.key, { label: event.target.value })} /></label>
-      <label>Detalhe<input aria-label={'Detalhe ' + (index + 1)} required maxLength={300} value={row.value} placeholder="15 cm de altura"
-        onChange={event => changeDetail(row.key, { value: event.target.value })} /></label>
-      <button type="button" className="icon-button" aria-label={'Remover detalhe ' + (index + 1)}
-        onClick={() => setDetails(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
-    </div>)}
-    <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={details.length >= 20}
-      onClick={() => setDetails(items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, label: '', value: '' }])}>
-      <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
-    <h3>Produção e prazo</h3>
-    <Select name="printerId" label="Impressora" options={printers} defaultValue={quote?.printer.id} onChange={setPrinterId} />
-    <div className="form-grid">
-      <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
-      <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
-      <Field name="printPlates" label="Placas de impressão" inputMode="numeric" required={false} defaultValue={quote?.printPlates?.toString()} />
-    </div>
-    {timeSuggestion !== null && <div className="section-head">
-      <span className="hint">Pela ficha técnica: <strong>{Math.floor(timeSuggestion / 60)} h {timeSuggestion % 60} min</strong></span>
-      <button type="button" className="btn secondary small" onClick={() => {
-        setHours(String(Math.floor(timeSuggestion / 60)));
-        setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
-      }}>Usar sugestão</button>
-    </div>}
-    <StartPicker forecast path="quotes/schedule" printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} />
-    <p className="hint" role="status">{plannedStart && validTime
-      ? <>Término previsto da impressão: <strong>{dateTime(new Date(new Date(plannedStart).getTime() + estimatedMinutes * 60000).toISOString())}</strong>. </> : null}
-      O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
-    <div className="form-grid">
-      <Field name="deliveryDays" label="Prazo de entrega (dias)" inputMode="numeric" required={false} defaultValue={quote?.deliveryDays?.toString()} />
-      <Field name="validUntil" label="Válido até" type="date" defaultValue={quote?.validUntil ?? validitySuggestion(view.quoteValidityDays)}
-        hint={quote ? undefined : 'Sugerido pelo cadastro da empresa: ' + view.quoteValidityDays + ' dias.'} />
-    </div>
-    <h3>Despesas</h3>
-    <p className="hint">As despesas de compra dos insumos entram sozinhas no custo. Adicione aqui o que for só deste orçamento. O cliente não vê despesas.</p>
-    <ExpenseLines expenses={expenses} setExpenses={setExpenses} />
-    <h3>Venda</h3>
-    <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={sale} />
-    <Field name="notes" label="Observação interna" required={false} placeholder="Não aparece no PDF" defaultValue={quote?.notes ?? undefined} />
+    <FormBlock title="Cliente">
+      <div className="form-grid">
+        <Field name="customerName" label="Nome" defaultValue={quote?.customerName} />
+        <Field name="customerContact" label="Contato" required={false} placeholder="Telefone, e-mail ou rede social" defaultValue={quote?.customerContact ?? undefined} />
+      </div>
+    </FormBlock>
+    <FormBlock title="Pedido" hint="O título e a descrição aparecem no PDF do cliente.">
+      <Field name="title" label="Título" placeholder="Estatueta decorativa" defaultValue={quote?.title} />
+      <label>Descrição<textarea name="description" rows={3} maxLength={2000} defaultValue={quote?.description ?? undefined} /></label>
+    </FormBlock>
+    <FormBlock title="Produtos e cores">
+      <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired />
+      <ColorBrands selections={selections} chosen={brands} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
+        hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
+    </FormBlock>
+    <FoldableBlock title="Detalhes para o cliente" filled={details.length > 0} hint="Linhas livres da tabela do PDF, como tamanho e personalização."
+      summary={details.length ? details.map(row => row.label.trim()).filter(Boolean).join(', ') || 'Em preenchimento' : 'Nenhum detalhe'}>
+      {details.map((row, index) => <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) auto' }} key={row.key}>
+        <label>Descrição<input aria-label={'Descrição do detalhe ' + (index + 1)} required maxLength={60} value={row.label} placeholder="Tamanho"
+          onChange={event => changeDetail(row.key, { label: event.target.value })} /></label>
+        <label>Detalhe<input aria-label={'Detalhe ' + (index + 1)} required maxLength={300} value={row.value} placeholder="15 cm de altura"
+          onChange={event => changeDetail(row.key, { value: event.target.value })} /></label>
+        <button type="button" className="icon-button" aria-label={'Remover detalhe ' + (index + 1)}
+          onClick={() => setDetails(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
+      </div>)}
+      <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={details.length >= 20}
+        onClick={() => setDetails(items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, label: '', value: '' }])}>
+        <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
+    </FoldableBlock>
+    <FormBlock title="Produção e prazo">
+      <Select name="printerId" label="Impressora" options={printers} defaultValue={quote?.printer.id} onChange={setPrinterId} />
+      <div className="form-grid">
+        <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
+        <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
+        <Field name="printPlates" label="Placas de impressão" inputMode="numeric" required={false} defaultValue={quote?.printPlates?.toString()} />
+      </div>
+      {timeSuggestion !== null && <div className="section-head">
+        <span className="hint">Pela ficha técnica: <strong>{Math.floor(timeSuggestion / 60)} h {timeSuggestion % 60} min</strong></span>
+        <button type="button" className="btn secondary small" onClick={() => {
+          setHours(String(Math.floor(timeSuggestion / 60)));
+          setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
+        }}>Usar sugestão</button>
+      </div>}
+      <StartPicker forecast path="quotes/schedule" printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} />
+      <p className="hint" role="status">{plannedStart && validTime
+        ? <>Término previsto da impressão: <strong>{dateTime(new Date(new Date(plannedStart).getTime() + estimatedMinutes * 60000).toISOString())}</strong>. </> : null}
+        O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
+      <div className="form-grid">
+        <Field name="deliveryDays" label="Prazo de entrega (dias)" inputMode="numeric" required={false} defaultValue={quote?.deliveryDays?.toString()} />
+        <Field name="validUntil" label="Válido até" type="date" defaultValue={quote?.validUntil ?? validitySuggestion(view.quoteValidityDays)}
+          hint={quote ? undefined : 'Sugerido pelo cadastro da empresa: ' + view.quoteValidityDays + ' dias.'} />
+      </div>
+    </FormBlock>
+    <FoldableBlock title="Despesas" filled={expenses.length > 0} summary={expensesSummary(expenses.map(row => row.value))}
+      hint="As despesas de compra dos insumos entram sozinhas no custo. Adicione aqui o que for só deste orçamento. O cliente não vê despesas.">
+      <ExpenseLines expenses={expenses} setExpenses={setExpenses} />
+    </FoldableBlock>
+    <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
+      summary={saleSummary({ total: sale?.total, payment: payment?.name, discount, notes })}>
+      <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={sale} />
+      <label>Observação interna<input name="notes" placeholder="Não aparece no PDF" value={notes} onChange={event => setNotes(event.target.value)} /></label>
+    </FoldableBlock>
   </Form>;
 }
