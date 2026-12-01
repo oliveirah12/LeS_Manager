@@ -1926,8 +1926,10 @@ test('API REST com PostgreSQL', {
     const product = await createProduct('DOC-A', unit.id);
     const otherProduct = await createProduct('DOC-B', unit.id);
     const buy = (item, extra) => post('/purchases', { purchaseDate: '2026-03-10', items: [{ productId: item.id, unitId: unit.id, quantity: '1', totalCost: '10' }], ...extra });
-    const purchase = expectStatus(await buy(product, { supplierId: supplier.id, documentNumber: run + '_NF-77' }), 201);
-    const other = expectStatus(await buy(otherProduct, { purchaseDate: '2026-04-20', documentNumber: run + 'XNF-77' }), 201);
+    // Letters only: a search by the purchase's number also matches part of a document number, so a digit here could match by chance.
+    const code = run.replace(/\d/g, digit => 'GHIJKLMNOP'[digit]);
+    const purchase = expectStatus(await buy(product, { supplierId: supplier.id, documentNumber: code + '_NF' }), 201);
+    const other = expectStatus(await buy(otherProduct, { purchaseDate: '2026-04-20', documentNumber: code + 'XNF' }), 201);
     const path = '/purchases/' + purchase.id + '/documents';
     const before = fileRootFiles();
 
@@ -1986,7 +1988,7 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(await ids({ productId: otherProduct.id, type: 'RECEIPT' }), [xml.id]);
     assert.deepEqual(await ids({ productId: otherProduct.id, from: '2026-04-01', to: '2026-04-30' }), sorted([xml.id, late.id]));
     assert.deepEqual(await ids({ productId: otherProduct.id, to: '2025-12-31' }), [old.id]);
-    assert.deepEqual(await ids({ number: run.toLowerCase() + '_nf' }), [invoice.id], 'o sublinhado é literal');
+    assert.deepEqual(await ids({ number: code.toLowerCase() + '_nf' }), [invoice.id], 'o sublinhado é literal');
     assert.deepEqual(await ids({ number: String(converted.number) }), [old.id]);
     expectStatus(await viewer('/purchase-documents?from=2026-02-01&to=2026-01-01'), 400);
     expectStatus(await viewer('/purchase-documents?sort=storageKey:asc'), 400);
