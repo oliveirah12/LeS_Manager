@@ -3,11 +3,11 @@ import { FileText, ImageIcon, Trash2, Undo2, Upload } from 'lucide-react';
 import { loadReportImage, Report, ReportBrand } from './pdf';
 import { PdfViewer } from './pdf-viewer';
 import { maxImageBytes, usePreview } from './product-image';
-import { quoteItemColumns } from './quote-report';
+import { companyNotes, quoteItemColumns } from './quote-report';
 import { api, brl, dateTime, Field, fields, Form, Loading, message, notify, PageActions, Section, useData } from './ui';
 
 export type Company = {
-  name: string; tagline: string | null; contact: string | null; footer: string | null; quoteValidityDays: number;
+  name: string; tagline: string | null; contact: string | null; notes: string | null; footer: string | null; quoteValidityDays: number;
   logoFileId: string | null; logoName: string | null;
 };
 /** The file id in the address makes the browser ask again when the logo is replaced. */
@@ -28,12 +28,15 @@ export async function companySample(company: Company): Promise<Report> {
       { heading: 'Produção e entrega', fields: [['Tempo estimado de impressão', '5 h 30 min'], ['Prazo de entrega', '7 dias']] },
       { heading: 'Valores', total: { label: 'VALOR TOTAL', value: brl('512') },
         notes: ['Válido por ' + company.quoteValidityDays + (company.quoteValidityDays === 1 ? ' dia.' : ' dias.')] },
+      ...companyNotes(company.notes),
     ],
   };
 }
 
-function TextArea({ name, label, defaultValue, placeholder, hint }: { name: string; label: string; defaultValue?: string; placeholder?: string; hint?: string }) {
-  return <label>{label}<textarea name={name} rows={3} maxLength={500} defaultValue={defaultValue} placeholder={placeholder} />
+function TextArea({ name, label, defaultValue, placeholder, hint, rows = 3, maxLength = 500 }: {
+  name: string; label: string; defaultValue?: string; placeholder?: string; hint?: string; rows?: number; maxLength?: number;
+}) {
+  return <label>{label}<textarea name={name} rows={rows} maxLength={maxLength} defaultValue={defaultValue} placeholder={placeholder} />
     {hint && <span className="hint">{hint}</span>}</label>;
 }
 
@@ -59,14 +62,14 @@ export function CompanySettings({ edit }: { edit: boolean }) {
   }
 
   async function save(values: FormData) {
-    const { name, tagline, contact, footer, quoteValidityDays } = fields(values);
+    const { name, tagline, contact, notes, footer, quoteValidityDays } = fields(values);
     let logoFileId: string | null | undefined = logo === null ? null : undefined;
     if (logo) {
       const body = new FormData();
       body.append('file', logo);
       logoFileId = (await api<{ id: string }>('company/uploads/logo', body)).id;
     }
-    await api('company', { name, tagline, contact, footer, quoteValidityDays, ...(logoFileId === undefined ? {} : { logoFileId }) }, 'PUT');
+    await api('company', { name, tagline, contact, notes, footer, quoteValidityDays, ...(logoFileId === undefined ? {} : { logoFileId }) }, 'PUT');
     setLogo(undefined);
     notify('Dados da empresa salvos.');
     await reload();
@@ -79,7 +82,7 @@ export function CompanySettings({ edit }: { edit: boolean }) {
       build={sample} close={() => setPreviewing(false)} />}
     {message(error)}
     {!data ? loading && <Loading label="Carregando dados da empresa…" /> : <Section title="Dados da empresa"
-      subtitle="Aparecem no cabeçalho e no rodapé dos orçamentos enviados aos clientes.">
+      subtitle="Aparecem nos orçamentos enviados aos clientes.">
       <Form key={data.logoFileId + data.name} label="Salvar" disabled={!edit} action={save}>
         <section className="preview-box">
           <div className="section-head">
@@ -105,7 +108,9 @@ export function CompanySettings({ edit }: { edit: boolean }) {
         </div>
         <TextArea name="contact" label="Contato" placeholder="Telefone, e-mail, site ou redes sociais" defaultValue={data.contact ?? undefined}
           hint="Aparece abaixo do nome, no cabeçalho." />
-        <TextArea name="footer" label="Rodapé" placeholder="Ex.: Pagamento via Pix. Obrigado pela preferência!" defaultValue={data.footer ?? undefined}
+        <TextArea name="notes" label="Pagamento e observações" rows={5} maxLength={1000} placeholder="Ex.: chave Pix, nome do titular e condições de pagamento"
+          defaultValue={data.notes ?? undefined} hint="Aparece abaixo do valor total, em todos os orçamentos. Cada linha digitada vira uma linha no PDF." />
+        <TextArea name="footer" label="Rodapé" placeholder="Ex.: Obrigado pela preferência!" defaultValue={data.footer ?? undefined}
           hint="Aparece no fim de cada orçamento." />
         <Field name="quoteValidityDays" label="Validade do orçamento (dias)" inputMode="numeric" defaultValue={String(data.quoteValidityDays)}
           hint="Sugerida ao criar um orçamento." />

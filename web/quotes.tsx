@@ -174,7 +174,7 @@ function QuotePdf({ quote, close }: { quote: Quote; close: () => void }) {
       companyBrand(company, logo),
       pictured ? loadReportImage('/api/quotes/products/' + pictured.productId + '/image?v=' + pictured.imageFileId) : null,
     ]);
-    return quoteReport(quote, { brand, footer: company.footer }, image);
+    return quoteReport(quote, { brand, notes: company.notes, footer: company.footer }, image);
   }, [quote]);
   return <PdfViewer title={'PDF do orçamento #' + quote.number} subtitle={quote.customerName} fileName={'orcamento-' + quote.number + '.pdf'} build={build} close={close} />;
 }

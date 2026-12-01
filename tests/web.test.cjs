@@ -99,7 +99,7 @@ const fullQuote = (values = {}) => ({
   },
   ...values,
 });
-const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, footer: 'Obrigado pela preferência' };
+const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, notes: null, footer: 'Obrigado pela preferência' };
 
 test('the customer quote shows the sale and never a cost, input, margin or internal note', async () => {
   const report = quoteReport(fullQuote(), letterhead, null, new Date('2026-11-25T12:00:00Z'));
@@ -134,6 +134,14 @@ test('a quote with several products lists each line, and no discount means no di
   assert.equal(section('Detalhes do pedido'), undefined);
   assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '5 h 30 min']]);
   assert.deepEqual(report.sections.find(item => item.total).total.lines, []);
+});
+
+test('the company notes come right after the total, one line each, and only when filled', () => {
+  const headings = notes => quoteReport(fullQuote(), { ...letterhead, notes }, null).sections.map(section => section.heading);
+  assert.deepEqual(headings('Pix: chave@exemplo.com').slice(-2), ['Valores', 'Pagamento e observações']);
+  for (const empty of [null, '', ' \n ']) assert.equal(headings(empty).at(-1), 'Valores');
+  const report = quoteReport(fullQuote(), { ...letterhead, notes: 'Pix: chave@exemplo.com\r\n\r\nTitular: Lar&Stock3D' }, null);
+  assert.deepEqual(report.sections.at(-1).notes, ['Pix: chave@exemplo.com', 'Titular: Lar&Stock3D']);
 });
 
 /** Every text of the PDF with where it starts and ends, read back from the page content. */

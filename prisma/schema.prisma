@@ -314,6 +314,8 @@ model CompanySettings {
   name              String      @default("")
   tagline           String?
   footer            String?
+  /// Payment data and notes, shown below the total of every quote.
+  notes             String?
   contact           String?
   logoFileId        String?     @unique
   logoFile          StoredFile? @relation("CompanyLogo", fields: [logoFileId], references: [id], onDelete: SetNull)

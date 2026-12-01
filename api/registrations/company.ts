@@ -16,6 +16,7 @@ export const companyFields = z.object({
   name: nameField,
   tagline: optionalText(160),
   contact: optionalText(500),
+  notes: optionalText(1000),
   footer: optionalText(500),
   quoteValidityDays: z.coerce.number({ error: 'Informe a validade em dias' }).int('Informe a validade em dias inteiros')
     .min(1, 'A validade precisa ser de pelo menos 1 dia').max(365, 'A validade pode ser de até 365 dias'),
@@ -24,8 +25,9 @@ export const companyFields = z.object({
 });
 type CompanyData = z.infer<typeof companyFields>;
 
-const values = (company: Pick<CompanySettings, 'name' | 'tagline' | 'contact' | 'footer' | 'quoteValidityDays'>, logo: string | null) => ({
-  Nome: company.name, Slogan: company.tagline, Contato: company.contact, Rodapé: company.footer,
+const values = (company: Pick<CompanySettings, 'name' | 'tagline' | 'contact' | 'notes' | 'footer' | 'quoteValidityDays'>, logo: string | null) => ({
+  Nome: company.name, Slogan: company.tagline, Contato: company.contact,
+  'Pagamento e observações': company.notes, Rodapé: company.footer,
   'Validade do orçamento (dias)': company.quoteValidityDays, Logo: logo,
 });
 

@@ -1572,7 +1572,8 @@ test('API REST com PostgreSQL', {
     const other = await session('EMPRESA-OUTRA', ['registrations:operate']);
     const stranger = await session('EMPRESA-SEM', ['catalog:operate']);
     const upload = (caller, ...file) => caller('/company/uploads/logo', { method: 'POST', body: form(...file) });
-    const data = { name: 'Lar&Stock3D', tagline: 'Impressão 3D', contact: '(11) 90000-0000', footer: 'Obrigado pela preferência', quoteValidityDays: 10 };
+    const notes = 'Pix: chave@exemplo.com\nTitular: Lar&Stock3D';
+    const data = { name: 'Lar&Stock3D', tagline: 'Impressão 3D', contact: '(11) 90000-0000', notes, footer: 'Obrigado pela preferência', quoteValidityDays: 10 };
 
     expectStatus(await stranger('/company'), 403);
     expectStatus(await stranger('/company/logo'), 403);
@@ -1580,15 +1581,18 @@ test('API REST com PostgreSQL', {
     expectStatus(await upload(reader, png, 'logo.png', 'image/png'), 403);
     expectStatus(await reader('/company', { method: 'PUT', body: data }), 403);
     expectStatus(await operator('/company', { method: 'PUT', body: { ...data, quoteValidityDays: 0 } }), 400);
+    expectStatus(await operator('/company', { method: 'PUT', body: { ...data, notes: 'x'.repeat(1001) } }), 400);
     expectStatus(await upload(operator, 'texto', 'logo.png', 'image/png'), 415);
     const logo = expectStatus(await upload(operator, png, 'logo.png', 'image/png'), 201);
     // Only who sent the logo links it, and a failed save keeps it pending.
     expectStatus(await other('/company', { method: 'PUT', body: { ...data, logoFileId: logo.id } }), 404);
     const saved = expectStatus(await operator('/company', { method: 'PUT', body: { ...data, tagline: ' ', logoFileId: logo.id } }), 200);
+    assert.equal(saved.notes, notes);
     assert.deepEqual([saved.name, saved.tagline, saved.quoteValidityDays, saved.logoFileId, saved.logoName], ['Lar&Stock3D', null, 10, logo.id, 'logo.png']);
     const shown = await reader('/company/logo');
     assert.deepEqual([shown.status, shown.headers.get('content-type')], [200, 'image/png']);
     const audit = await waitForAuditEvent({ action: 'Alterar dados da empresa' }, event => event.details.after?.Logo === 'logo.png');
+    assert.equal(audit.details.after['Pagamento e observações'], notes);
     assert.deepEqual([audit.details.after.Nome, audit.details.after['Validade do orçamento (dias)']], ['Lar&Stock3D', 10]);
     // The logo now has an owner, so the product form cannot take it.
     expectStatus(await admin('/catalog/products', { method: 'POST', body: { sku: sku('EMPRESA-LOGO'), name: 'Logo', unitId: unit.id, typeId: '00000000-0000-4000-8000-000000000003', imageFileId: logo.id } }), 404);
@@ -1707,7 +1711,7 @@ test('API REST com PostgreSQL', {
     assert.equal(draft.validUntil, expected);
     assert.ok(expectStatus(await viewer('/quotes?search=' + encodeURIComponent('orçamento')), 200).quotes.some(row => row.id === draft.id));
     assert.ok(expectStatus(await viewer('/quotes?search=' + draft.number), 200).quotes.some(row => row.id === draft.id));
-    expectStatus(await viewer('/quotes/letterhead'), 200);
+    assert.equal(expectStatus(await viewer('/quotes/letterhead'), 200).notes, company.notes);
     expectStatus(await viewer('/quotes/products/' + statue.id + '/image'), 404);
     const full = expectStatus(await admin('/quotes?status=DRAFT'), 200).quotes.find(row => row.id === draft.id);
     assert.ok(full.budget.totalCost);
