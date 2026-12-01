@@ -436,8 +436,11 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
   }
   .app.menu-open .scrim { opacity: 1; visibility: visible; transition-delay: 0s; }
   .main-column, .app.collapsed .main-column { padding-left: 0; padding-bottom: calc(var(--bottom-nav) + env(safe-area-inset-bottom, 0px)); }
-  .topbar { padding: 0 8px 0 4px; background: var(--surface); border-bottom-color: var(--line); }
-  .topbar .brand { display: flex; }
+  .topbar { gap: 4px; padding: 0 8px 0 4px; background: var(--surface); border-bottom-color: var(--line); }
+  /* On a narrow phone the name shortens, so the bar never goes past the screen. */
+  .topbar .brand { display: flex; gap: 8px; min-width: 0; }
+  .topbar .brand span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .topbar > :not(.brand, .spacer) { flex-shrink: 0; }
   .topbar .collapse-toggle, .account-name { display: none; }
   .content { padding: 4px 16px 32px; }
   .page { gap: 16px; }
