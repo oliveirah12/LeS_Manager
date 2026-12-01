@@ -1572,7 +1572,8 @@ test('API REST com PostgreSQL', {
     const other = await session('EMPRESA-OUTRA', ['registrations:operate']);
     const stranger = await session('EMPRESA-SEM', ['catalog:operate']);
     const upload = (caller, ...file) => caller('/company/uploads/logo', { method: 'POST', body: form(...file) });
-    const data = { name: 'Lar&Stock3D', tagline: 'Impressão 3D', contact: '(11) 90000-0000', footer: 'Obrigado pela preferência', quoteValidityDays: 10 };
+    const notes = 'Pix: chave@exemplo.com\nTitular: Lar&Stock3D';
+    const data = { name: 'Lar&Stock3D', tagline: 'Impressão 3D', contact: '(11) 90000-0000', notes, footer: 'Obrigado pela preferência', quoteValidityDays: 10 };
 
     expectStatus(await stranger('/company'), 403);
     expectStatus(await stranger('/company/logo'), 403);
@@ -1580,15 +1581,18 @@ test('API REST com PostgreSQL', {
     expectStatus(await upload(reader, png, 'logo.png', 'image/png'), 403);
     expectStatus(await reader('/company', { method: 'PUT', body: data }), 403);
     expectStatus(await operator('/company', { method: 'PUT', body: { ...data, quoteValidityDays: 0 } }), 400);
+    expectStatus(await operator('/company', { method: 'PUT', body: { ...data, notes: 'x'.repeat(1001) } }), 400);
     expectStatus(await upload(operator, 'texto', 'logo.png', 'image/png'), 415);
     const logo = expectStatus(await upload(operator, png, 'logo.png', 'image/png'), 201);
     // Only who sent the logo links it, and a failed save keeps it pending.
     expectStatus(await other('/company', { method: 'PUT', body: { ...data, logoFileId: logo.id } }), 404);
     const saved = expectStatus(await operator('/company', { method: 'PUT', body: { ...data, tagline: ' ', logoFileId: logo.id } }), 200);
+    assert.equal(saved.notes, notes);
     assert.deepEqual([saved.name, saved.tagline, saved.quoteValidityDays, saved.logoFileId, saved.logoName], ['Lar&Stock3D', null, 10, logo.id, 'logo.png']);
     const shown = await reader('/company/logo');
     assert.deepEqual([shown.status, shown.headers.get('content-type')], [200, 'image/png']);
     const audit = await waitForAuditEvent({ action: 'Alterar dados da empresa' }, event => event.details.after?.Logo === 'logo.png');
+    assert.equal(audit.details.after['Pagamento e observações'], notes);
     assert.deepEqual([audit.details.after.Nome, audit.details.after['Validade do orçamento (dias)']], ['Lar&Stock3D', 10]);
     // The logo now has an owner, so the product form cannot take it.
     expectStatus(await admin('/catalog/products', { method: 'POST', body: { sku: sku('EMPRESA-LOGO'), name: 'Logo', unitId: unit.id, typeId: '00000000-0000-4000-8000-000000000003', imageFileId: logo.id } }), 404);
@@ -1660,6 +1664,41 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(balances.map(row => [row.id, row.quantity.toString()]).sort(), [[brandAProduct.id, '900'], [brandBProduct.id, '2850']].sort());
     const movements = await db.movement.findMany({ where: { productionOrderId: order.id, productId: { in: [brandAProduct.id, brandBProduct.id] } }, select: { productId: true, unitCost: true } });
     assert.deepEqual(movements.map(row => [row.productId, row.unitCost.toString()]).sort(), [[brandAProduct.id, '0.1'], [brandBProduct.id, '0.14']].sort());
+
+    // A new order takes the chosen brand even though the other one has more balance.
+    const chosenA = [{ colorInputId, inputId: brandAProduct.id }];
+    const direct = expectStatus(await post('/production/orders', { ...plan, plannedStart: '2027-03-02T10:00:00.000Z', colorBrands: chosenA }), 201);
+    assert.deepEqual(direct.inputs.map(input => [input.inputId, input.planned]), [[brandAProduct.id, '250']]);
+    const orderAudit = await waitForAuditEvent({ action: 'Criar ordem de produção' }, event => event.details.after?.Ordem === direct.number);
+    assert.match(orderAudit.details.after.Insumos[0], /COR-PLA-A/);
+
+    // The quote costs its chosen brand, 250 × 0.10, and hands it to the order.
+    const seller = await session('COR-VENDE', ['quotes:operate']);
+    const quoteBody = (extra = {}) => ({ customerName: 'Cliente', title: 'Peças', estimatedMinutes: 60, printerId: printer.id, items: [{ productId: piece.id, quantity: '10', salePrice: '9' }], ...extra });
+    const quote = (colorBrands, caller = admin) => caller('/quotes', { method: 'POST', body: quoteBody({ colorBrands }) });
+    expectStatus(await quote([...chosenA, ...chosenA]), 400);
+    expectStatus(await quote([{ colorInputId: brandAProduct.id, inputId: brandAProduct.id }]), 400);
+    expectStatus(await quote([{ colorInputId, inputId: piece.id }]), 409);
+    const quoted = expectStatus(await quote(chosenA), 201);
+    assert.deepEqual([quoted.budget.materialCost, quoted.items[0].colors], ['25', [black.name]]);
+    assert.deepEqual([quoted.colors[0].brand.id, quoted.colors[0].brand.needed, quoted.colors[0].brand.free, quoted.colors[0].brand.block], [brandAProduct.id, '250', '900', null]);
+    // Leaving the brands out of an edit keeps them, and a seller chooses a brand without seeing its balance.
+    assert.equal(expectStatus(await admin('/quotes/' + quoted.id, { method: 'PATCH', body: quoteBody() }), 200).colors[0].brand.id, brandAProduct.id);
+    const sellerView = expectStatus(await seller('/quotes?search=' + quoted.number), 200);
+    const choice = sellerView.colors.find(row => row.id === colorInputId);
+    assert.deepEqual(choice.brands.map(row => [row.id, 'free' in row]), [[brandBProduct.id, false], [brandAProduct.id, false]]);
+    assert.ok(!/"(free|needed)"/.test(JSON.stringify(sellerView)));
+    // A brand that no longer matches the color stops the approval, and nothing is created.
+    const recolor = colorId => admin('/catalog/products/' + brandAProduct.id, { method: 'PATCH', body: { name: 'COR-PLA-A', typeId: filamentType, colorId, groupId: pla.id, brandId: brandA.id } });
+    const otherColor = await reference('COR', 'AZUL');
+    const approve = () => admin('/quotes/' + quoted.id + '/approve', { method: 'POST', body: { plannedStart: '2027-03-03T10:00:00.000Z' } });
+    expectStatus(await recolor(otherColor.id), 200);
+    expectStatus(await approve(), 409);
+    assert.equal((await db.quote.findUniqueOrThrow({ where: { id: quoted.id } })).status, 'DRAFT');
+    expectStatus(await recolor(black.id), 200);
+    const approvedQuote = expectStatus(await approve(), 200);
+    const consumption = await db.productionConsumption.findMany({ where: { orderId: approvedQuote.productionOrder.id } });
+    assert.deepEqual(consumption.map(row => [row.inputId, row.colorInputId, row.planned.toString()]), [[brandAProduct.id, colorInputId, '250']]);
   });
 
   await t.test('orçamentos: acessos, custo oculto, aprovação gera a ordem e exclusão só do recusado', async () => {
@@ -1707,7 +1746,7 @@ test('API REST com PostgreSQL', {
     assert.equal(draft.validUntil, expected);
     assert.ok(expectStatus(await viewer('/quotes?search=' + encodeURIComponent('orçamento')), 200).quotes.some(row => row.id === draft.id));
     assert.ok(expectStatus(await viewer('/quotes?search=' + draft.number), 200).quotes.some(row => row.id === draft.id));
-    expectStatus(await viewer('/quotes/letterhead'), 200);
+    assert.equal(expectStatus(await viewer('/quotes/letterhead'), 200).notes, company.notes);
     expectStatus(await viewer('/quotes/products/' + statue.id + '/image'), 404);
     const full = expectStatus(await admin('/quotes?status=DRAFT'), 200).quotes.find(row => row.id === draft.id);
     assert.ok(full.budget.totalCost);
@@ -1729,8 +1768,24 @@ test('API REST com PostgreSQL', {
     const audit = await waitForAuditEvent({ action: 'Aprovar orçamento' }, event => event.details?.after?.['Ordem de produção'] === approved.productionOrder.number);
     assert.equal(audit.details.after['Situação'], 'Aprovado');
 
+    // A seller reads the agenda without seeing the orders, and only numbers and times leave the API.
+    const agenda = caller => caller('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-05-01T00:00:00.000Z', to: '2099-05-02T00:00:00.000Z' }));
+    expectStatus(await stranger('/quotes/schedule'), 403);
+    expectStatus(await viewer('/quotes/schedule'), 400);
+    expectStatus(await viewer('/production/orders/schedule'), 403);
+    assert.deepEqual(expectStatus(await agenda(viewer), 200).busy, [{ number: approved.productionOrder.number, start: '2099-05-01T10:00:00.000Z', end: '2099-05-01T15:00:00.000Z' }]);
+
+    // A forecast may touch a busy time, stays when an edit leaves it out, and null clears it. It never books the printer.
+    const forecast = '2099-05-01T11:00:00.000Z';
+    expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: 'amanhã' }) }), 400);
+    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: forecast }) }), 201);
+    assert.equal(clash.plannedStart, forecast);
+    const reschedule = extra => seller('/quotes/' + clash.id, { method: 'PATCH', body: body(extra) });
+    assert.equal(expectStatus(await reschedule({}), 200).plannedStart, forecast);
+    assert.equal(expectStatus(await reschedule({ plannedStart: null }), 200).plannedStart, null);
+    assert.equal(expectStatus(await reschedule({ plannedStart: '2099-05-01T20:00:00.000Z' }), 200).plannedStart, '2099-05-01T20:00:00.000Z');
+    assert.equal(expectStatus(await agenda(viewer), 200).busy.length, 1);
     // A busy printer stops the approval, and nothing is saved.
-    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body() }), 201);
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
     const kept = await db.quote.findUniqueOrThrow({ where: { id: clash.id } });
     assert.deepEqual([kept.status, kept.productionOrderId], ['DRAFT', null]);
@@ -1871,8 +1926,10 @@ test('API REST com PostgreSQL', {
     const product = await createProduct('DOC-A', unit.id);
     const otherProduct = await createProduct('DOC-B', unit.id);
     const buy = (item, extra) => post('/purchases', { purchaseDate: '2026-03-10', items: [{ productId: item.id, unitId: unit.id, quantity: '1', totalCost: '10' }], ...extra });
-    const purchase = expectStatus(await buy(product, { supplierId: supplier.id, documentNumber: run + '_NF-77' }), 201);
-    const other = expectStatus(await buy(otherProduct, { purchaseDate: '2026-04-20', documentNumber: run + 'XNF-77' }), 201);
+    // Letters only: a search by the purchase's number also matches part of a document number, so a digit here could match by chance.
+    const code = run.replace(/\d/g, digit => 'GHIJKLMNOP'[digit]);
+    const purchase = expectStatus(await buy(product, { supplierId: supplier.id, documentNumber: code + '_NF' }), 201);
+    const other = expectStatus(await buy(otherProduct, { purchaseDate: '2026-04-20', documentNumber: code + 'XNF' }), 201);
     const path = '/purchases/' + purchase.id + '/documents';
     const before = fileRootFiles();
 
@@ -1931,7 +1988,7 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(await ids({ productId: otherProduct.id, type: 'RECEIPT' }), [xml.id]);
     assert.deepEqual(await ids({ productId: otherProduct.id, from: '2026-04-01', to: '2026-04-30' }), sorted([xml.id, late.id]));
     assert.deepEqual(await ids({ productId: otherProduct.id, to: '2025-12-31' }), [old.id]);
-    assert.deepEqual(await ids({ number: run.toLowerCase() + '_nf' }), [invoice.id], 'o sublinhado é literal');
+    assert.deepEqual(await ids({ number: code.toLowerCase() + '_nf' }), [invoice.id], 'o sublinhado é literal');
     assert.deepEqual(await ids({ number: String(converted.number) }), [old.id]);
     expectStatus(await viewer('/purchase-documents?from=2026-02-01&to=2026-01-01'), 400);
     expectStatus(await viewer('/purchase-documents?sort=storageKey:asc'), 400);

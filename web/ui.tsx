@@ -195,12 +195,16 @@ function PanelForm(form: Parameters<typeof Form>[0]) {
 
 /* ---------- Forms ---------- */
 
+/** How many times the save failed, so a closed block can show what may be wrong in it. */
+const SaveFailures = createContext(0);
+
 export function Form({ children, action, label, reset = false, disabled = false, cancel, extra, danger = false }: {
   children?: ReactNode; action: (data: FormData) => Promise<unknown>; label: string; reset?: boolean; disabled?: boolean;
   cancel?: string; extra?: ReactNode; danger?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [failures, setFailures] = useState(0);
   const closePanel = useClosePanel();
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -209,11 +213,11 @@ export function Form({ children, action, label, reset = false, disabled = false,
     setError('');
     setBusy(true);
     try { await action(data); if (reset) form.reset(); }
-    catch (err) { setError((err as Error).message); }
+    catch (err) { setError((err as Error).message); setFailures(count => count + 1); }
     finally { setBusy(false); }
   }
   return <form onSubmit={submit} className="form" aria-busy={busy}>
-    <fieldset disabled={busy || disabled}>{children}</fieldset>
+    <fieldset disabled={busy || disabled}><SaveFailures.Provider value={failures}>{children}</SaveFailures.Provider></fieldset>
     {error && <p role="alert" className="alert">{error}</p>}
     <div className="form-actions">
       {extra}
@@ -223,6 +227,47 @@ export function Form({ children, action, label, reset = false, disabled = false,
       </button>
     </div>
   </form>;
+}
+
+/** Fields of one subject, under its own title. */
+export function FormBlock({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+  const id = useId();
+  return <section className="form-block" aria-labelledby={id}>
+    <div><h3 id={id}>{title}</h3>{hint && <p className="hint">{hint}</p>}</div>
+    {children}
+  </section>;
+}
+
+/**
+ * A block that can be folded and then sums up what it holds. It starts open only when it already has something.
+ * The fields stay in the form while it is closed, so they are still sent. An invalid field opens its block, since the
+ * browser cannot point at a hidden one. After a failed save, every filled block opens for the same reason.
+ */
+export function FoldableBlock({ title, hint, summary, filled, children }: {
+  title: string; hint?: ReactNode; summary: string; filled: boolean; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(filled);
+  const details = useRef<HTMLDetailsElement>(null);
+  const failures = useContext(SaveFailures);
+  useEffect(() => {
+    const element = details.current!;
+    // The browser looks for a visible field right after this event, before React would render.
+    const reveal = () => { element.open = true; };
+    element.addEventListener('invalid', reveal, true);
+    return () => element.removeEventListener('invalid', reveal, true);
+  }, []);
+  useEffect(() => { if (failures && filled) setOpen(true); }, [failures]);
+  return <details ref={details} className="form-block" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+    <summary>
+      <h3>{title}</h3>
+      <span className="hint">{summary}</span>
+      <ChevronDown size={18} aria-hidden="true" />
+    </summary>
+    <div className="form-block-body">
+      {hint && <p className="hint">{hint}</p>}
+      {children}
+    </div>
+  </details>;
 }
 
 export function FileField({ name, label, accept, required = true, hint }: {

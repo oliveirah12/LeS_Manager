@@ -1,5 +1,5 @@
 import { brl, decimal, displayDate, duration, quantity } from './format';
-import type { Report, ReportBrand, ReportImage } from './pdf';
+import type { Report, ReportBrand, ReportImage, ReportSection } from './pdf';
 import type { Quote } from './quote-types';
 
 /**
@@ -9,27 +9,41 @@ import type { Quote } from './quote-types';
 export type CustomerQuote = Pick<Quote,
   'number' | 'customerName' | 'customerContact' | 'title' | 'description' | 'details' | 'printPlates' | 'estimatedMinutes' | 'deliveryDays' | 'validUntil' | 'discountPercent'
 > & {
-  items: Pick<Quote['items'][number], 'productId' | 'name' | 'symbol' | 'quantity' | 'salePrice' | 'total'>[];
+  items: Pick<Quote['items'][number], 'productId' | 'name' | 'colors' | 'symbol' | 'quantity' | 'salePrice' | 'total'>[];
   sale: Pick<NonNullable<Quote['sale']>, 'gross' | 'discount' | 'total'> | null;
 };
 
 const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
-const amount = (item: CustomerQuote['items'][number]) => quantity(item.quantity) + ' ' + item.symbol;
+/** The priced items of a quote. Details often point to one by its number, as in "Item 2". The customer reads each color, never its brand. */
+export function quoteItemsTable(items: CustomerQuote['items']): NonNullable<ReportSection['table']> {
+  const colored = items.some(item => item.colors.length);
+  return {
+    columns: [
+      { label: 'Item', weight: .6 }, { label: 'Produto', weight: colored ? 3.2 : 4 }, ...(colored ? [{ label: 'Cores', weight: 1.4 }] : []),
+      { label: 'Quantidade', end: true, weight: 1.2 }, { label: 'Valor unitário', end: true, weight: 1.4 }, { label: 'Total', end: true, weight: 1.4 },
+    ],
+    rows: items.map((item, index) => [
+      String(index + 1), item.name, ...(colored ? [item.colors.join(', ') || '—'] : []),
+      quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(item.total),
+    ]),
+  };
+}
 
-export function quoteReport(quote: CustomerQuote, letterhead: { brand: ReportBrand; footer: string | null }, image: ReportImage | null, now = new Date()): Report {
-  const single = quote.items.length === 1;
+/** Each line typed stays a line in the PDF. Blank ones are left out. */
+const textLines = (text: string | null) => (text ?? '').split(/\r?\n/).filter(line => line.trim());
+
+/** The company's payment data and notes, the same in every quote. Without them the section does not exist. */
+export function companyNotes(notes: string | null): ReportSection[] {
+  const lines = textLines(notes);
+  return lines.length ? [{ heading: 'Pagamento e observações', notes: lines }] : [];
+}
+
+export function quoteReport(
+  quote: CustomerQuote, letterhead: { brand: ReportBrand; notes: string | null; footer: string | null }, image: ReportImage | null, now = new Date(),
+): Report {
   const time = [quote.printPlates ? plural(quote.printPlates, 'placa', 'placas') : '', duration(quote.estimatedMinutes)].filter(Boolean).join(' · ');
-  const rows: [string, string][] = [
-    ...quote.items.map((item, index): [string, string] => [single ? 'Produto' : 'Produto ' + (index + 1), single ? item.name : item.name + ' · ' + amount(item)]),
-    ...quote.details.map((row): [string, string] => [row.label, row.value]),
-    ...(single ? [['Quantidade', amount(quote.items[0])] as [string, string]] : []),
-    ['Tempo estimado', time],
-    ...(quote.deliveryDays ? [['Prazo de entrega', plural(quote.deliveryDays, 'dia', 'dias')] as [string, string]] : []),
-  ];
   const discounted = Number(quote.discountPercent) > 0 && quote.sale;
   const lines: [string, string][] = [
-    ...(single ? [['Valor por unidade', brl(quote.items[0].salePrice)], ['Quantidade', amount(quote.items[0])]] as [string, string][]
-      : quote.items.map((item): [string, string] => [item.name + ' (' + amount(item) + ' × ' + brl(item.salePrice) + ')', brl(item.total)])),
     ...(discounted ? [['Subtotal', brl(quote.sale!.gross)], ['Desconto (' + decimal(quote.discountPercent) + '%)', '− ' + brl(quote.sale!.discount)]] as [string, string][] : []),
   ];
   return {
@@ -37,12 +51,24 @@ export function quoteReport(quote: CustomerQuote, letterhead: { brand: ReportBra
     generated: 'Emitido em ' + now.toLocaleDateString('pt-BR'), brand: letterhead.brand, footer: letterhead.footer,
     sections: [
       { heading: 'Cliente', fields: [['Nome', quote.customerName], ...(quote.customerContact ? [['Contato', quote.customerContact] as [string, string]] : [])] },
-      { heading: quote.title, notes: quote.description ? [quote.description] : [], image },
-      { heading: 'Pedido', table: { columns: [{ label: 'Descrição', weight: 1 }, { label: 'Detalhes', weight: 2 }], rows } },
+      { heading: quote.title, notes: textLines(quote.description), image },
+      { heading: 'Produtos', table: quoteItemsTable(quote.items) },
+      ...(quote.details.length ? [{
+        heading: 'Detalhes do pedido',
+        table: { columns: [{ label: 'Descrição', weight: 1 }, { label: 'Detalhes', weight: 2 }], rows: quote.details.map(row => [row.label, row.value]) },
+      }] : []),
+      {
+        heading: 'Produção e entrega',
+        fields: [
+          ['Tempo estimado de impressão', time],
+          ...(quote.deliveryDays ? [['Prazo de entrega', plural(quote.deliveryDays, 'dia', 'dias')] as [string, string]] : []),
+        ],
+      },
       {
         heading: 'Valores', total: { lines, label: 'VALOR TOTAL', value: brl(quote.sale?.total) },
         notes: ['Orçamento válido até ' + displayDate(quote.validUntil) + '.'],
       },
+      ...companyNotes(letterhead.notes),
     ],
   };
 }

@@ -6,6 +6,22 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.11.0',
+    date: '2026-11-30',
+    title: 'Marcas, agenda e formulários em blocos',
+    changes: [
+      'No orçamento e na nova ordem, cada cor da ficha já vem com a marca de mais saldo livre, e você pode trocá-la. No orçamento, a marca define o custo e vai para a ordem na aprovação. O PDF do cliente mostra só a cor.',
+      'A escolha de marca vale para filamentos que estão na ficha como insumo por cor. Se faltar saldo, quem vê o Estoque recebe um aviso e ainda pode salvar, mas a impressão só começa com saldo.',
+      'Na nova ordem, cada cor usa uma só marca. Para dividir entre marcas, edite a ordem planejada. Orçamentos antigos continuam com a média das marcas até serem editados e salvos.',
+      'O orçamento mostra os horários ocupados da impressora e pode guardar um início previsto. Ele não reserva a máquina nem aparece para o cliente. O horário é conferido de novo na aprovação.',
+      'Os formulários de orçamento, ordem, produto, kit, compra e empresa agora têm blocos por assunto. Os blocos que podem ser recolhidos mostram um resumo e se abrem se um campo precisar de correção.',
+      'O PDF do orçamento separa produtos, detalhes, entrega e valores. Nomes longos não cobrem mais os preços.',
+      'Novo campo Pagamento e observações em Cadastros › Comercial › Empresa, que sai abaixo do valor total. Se a chave Pix estiver no Rodapé, passe-a para esse campo e apague a do Rodapé, para ela não sair duas vezes.',
+      'O PDF da ordem tem duas opções: a Ficha de produção, sem valores e com espaço para anotações, e o Relatório completo. A ficha inclui a observação da ordem, então não escreva valores nela.',
+      'Nos PDFs, blocos curtos não são mais divididos entre páginas. No celular, a barra do topo não passa mais da largura da tela.',
+    ],
+  },
+  {
     version: '0.10.0',
     date: '2026-11-26',
     title: 'Filamento por cor',

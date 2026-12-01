@@ -197,6 +197,7 @@ model Product {
   purchaseItems PurchaseItem[]
   costs         ProductCost[]
   quoteItems    QuoteItem[]
+  quoteColors   QuoteColorBrand[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -277,6 +278,7 @@ model ColorInput {
   family      UnitFamily          @relation(fields: [familyId], references: [id])
   recipes     ProductColorInput[]
   consumption ProductionConsumption[]
+  quotes      QuoteColorBrand[]
   @@index([colorId])
 }
 
@@ -314,6 +316,8 @@ model CompanySettings {
   name              String      @default("")
   tagline           String?
   footer            String?
+  /// Payment data and notes, shown below the total of every quote.
+  notes             String?
   contact           String?
   logoFileId        String?     @unique
   logoFile          StoredFile? @relation("CompanyLogo", fields: [logoFileId], references: [id], onDelete: SetNull)
@@ -385,6 +389,8 @@ model Quote {
   printPlates       Int?
   estimatedMinutes  Int
   deliveryDays      Int?
+  /// When the print may start. It is only a forecast and never books the printer.
+  plannedStart      DateTime?
   validUntil        DateTime      @db.Date
   printerId         String
   printer           Printer       @relation(fields: [printerId], references: [id])
@@ -404,6 +410,7 @@ model Quote {
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
   items             QuoteItem[]
   expenses          QuoteExpense[]
+  colorBrands       QuoteColorBrand[]
   @@index([status])
   @@index([createdAt])
 }
@@ -421,6 +428,18 @@ model QuoteItem {
 }
 
 /// Expenses typed for this quote only. Purchase expenses of the inputs are suggested by the consumption, as in the order.
+/// The brand chosen for a recipe color. It prices the whole quote and goes to the order on approval.
+model QuoteColorBrand {
+  quoteId      String
+  quote        Quote      @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  colorInputId String
+  colorInput   ColorInput @relation(fields: [colorInputId], references: [id])
+  inputId      String
+  input        Product    @relation(fields: [inputId], references: [id])
+  @@id([quoteId, colorInputId])
+  @@index([colorInputId])
+  @@index([inputId])
+}
 model QuoteExpense {
   id      String  @id @default(uuid())
   quoteId String

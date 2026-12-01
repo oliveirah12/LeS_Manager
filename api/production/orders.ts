@@ -7,13 +7,14 @@ import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
-import { Database, dayRange, idField, nonnegative, parse, positive, serial, sortField, storedDecimal } from '../shared';
+import { Database, dayRange, idField, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
-import { pickBrands, PlanRow, planExpenses, setInputTotals, splitColor, substituteInputs } from './plan';
+import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
+import { PlanRow, planExpenses, setInputTotals, splitColor, substituteInputs } from './plan';
 import { orderSale, saleFields, saleResult } from './sale';
 import { busyWithin, findClash, Period, possibleClashes, scheduleFields } from './schedule';
 
@@ -28,6 +29,8 @@ const orderFields = {
   items: z.array(z.object({
     productId: idField, quantity: positive, salePrice: positive.nullable().optional(), marginPercent: marginField.nullable().optional(),
   })).min(1).max(50),
+  /** Reaches the recipe colors of products entering the order. The ones already in it change through `colorSplits`. */
+  colorBrands: colorBrandsField.default([]),
 };
 const createFields = z.object({ ...orderFields, manualExpenses: manualExpenses.default([]) });
 export type OrderCreate = z.infer<typeof createFields>;
@@ -62,7 +65,7 @@ export const orderInclude = {
       consumption: {
         orderBy: { inputId: 'asc' },
         include: {
-          input: { select: { sku: true, name: true, currentCost: true, lastPurchaseExpense: true, ...productInclude } },
+          input: { select: { sku: true, name: true, brand: { select: { name: true } }, currentCost: true, lastPurchaseExpense: true, ...productInclude } },
           originalInput: { select: { sku: true } },
           colorInput: { select: colorLabelSelect },
         },
@@ -72,18 +75,17 @@ export const orderInclude = {
 } as const;
 export type LoadedOrder = Prisma.ProductionOrderGetPayload<{ include: typeof orderInclude }>;
 const statusNames = { PLANNED: 'Planejada', PRINTING: 'Em impressão', DONE: 'Concluída', CANCELED: 'Cancelada' } as const;
-export const symbolOf = (product: { unit: { symbol: string; family: { units: { symbol: string }[] } } }) => product.unit.family.units[0]?.symbol ?? product.unit.symbol;
 
 /** One line per input, with the exact sums the panel shows. */
 export function orderInputs(order: LoadedOrder) {
   const inputs = new Map<string, {
-    inputId: string; sku: string; name: string; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
+    inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
     parts: { productId: string; planned: Prisma.Decimal; colorInputId: string | null }[]; replaces: string[];
     colors: (ColorKey & { id: string; label: string })[];
   }>();
   for (const row of order.items.flatMap(item => item.consumption)) {
     const line = inputs.get(row.inputId) ?? {
-      inputId: row.inputId, sku: row.input.sku, name: row.input.name, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
+      inputId: row.inputId, sku: row.input.sku, name: row.input.name, brand: row.input.brand?.name ?? null, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
       planned: new Prisma.Decimal(0), used: null, parts: [], replaces: [], colors: [],
     };
     line.planned = line.planned.plus(row.planned);
@@ -209,9 +211,6 @@ export const recipeProductInclude = {
   type: true, recipe: { include: { input: true } }, colorRecipe: { include: { colorInput: { select: colorLabelSelect } } },
 } as const satisfies Prisma.ProductInclude;
 export type RecipeProduct = Prisma.ProductGetPayload<{ include: typeof recipeProductInclude }>;
-type StoredColor = RecipeProduct['colorRecipe'][number]['colorInput'];
-/** Chooses brands of a color for what it needs. Brands in the excluded set are already exact inputs of the product. */
-export type BrandPick = (color: StoredColor, needed: Prisma.Decimal, exclude: Set<string>) => { inputId: string; planned: Prisma.Decimal }[];
 
 export function requireManufactured(product: RecipeProduct | undefined) {
   if (!product) throw new NotFoundException('Produto não encontrado.');
@@ -238,29 +237,6 @@ export function recipeConsumption(product: RecipeProduct, quantity: Prisma.Decim
   ];
 }
 
-/**
- * Picks brands from today's free balance, the reserved part left out. What one product takes is no longer free for
- * the next one, so the lines of an order never count on the same balance.
- */
-async function brandPicker(tx: Prisma.TransactionClient, products: RecipeProduct[]) {
-  const colors = await colorMembersById(tx, products.flatMap(product => product.colorRecipe.map(row => row.colorInput)));
-  const members = new Map([...colors.values()].flat().map(member => [member.id, member]));
-  const reserved = await tx.productionConsumption.groupBy({
-    by: ['inputId'], where: { inputId: { in: [...members.keys()] }, item: { order: { status: 'PRINTING' } } }, _sum: { planned: true },
-  });
-  const free = new Map([...members.values()].map(member => [
-    member.id, member.quantity.minus(reserved.find(row => row.inputId === member.id)?._sum.planned ?? 0),
-  ]));
-  const pick: BrandPick = (color, needed, exclude) => {
-    const brands = (colors.get(color.id) ?? []).filter(member => !exclude.has(member.id));
-    if (!brands.length) throw new ConflictException('Nenhuma marca ativa de ' + colorLabel(color) + ' pode atender a ordem.');
-    const picked = pickBrands(needed, brands.map(member => ({ id: member.id, free: free.get(member.id)! })));
-    for (const line of picked) free.set(line.inputId, free.get(line.inputId)!.minus(line.planned));
-    return picked.map(line => ({ inputId: line.inputId, planned: storedDecimal(line.planned) }));
-  };
-  return { pick, members };
-}
-
 /** An exact input and a color brand on the same product would be the same line twice. */
 function requireDistinctLines(rows: PlanRow[], names: Map<string, string>) {
   const seen = new Set<string>();
@@ -271,12 +247,15 @@ function requireDistinctLines(rows: PlanRow[], names: Map<string, string>) {
   }
 }
 
+const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => input.sku + ' × ' + input.planned.toFixed()
+  + (input.replaces.length ? ' (substitui ' + input.replaces.join(', ') + ')' : '')
+  + (input.colors.length ? ' (por cor ' + input.colors.map(color => color.label).join(', ') + ')' : '')).sort();
+
 /** Readable picture of a planned order, so the audit shows what an edit changed. */
 const planValues = (order: LoadedOrder) => ({
   Impressora: order.printer.name, 'Início previsto': order.plannedStart.toISOString(), 'Tempo (min)': order.estimatedMinutes, 'Observação': order.notes,
   Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
-  Insumos: orderInputs(order).map(input => input.sku + ' × ' + input.planned.toFixed() + (input.replaces.length ? ' (substitui ' + input.replaces.join(', ') + ')' : '')
-    + (input.colors.length ? ' (por cor ' + input.colors.map(color => color.label).join(', ') + ')' : '')).sort(),
+  Insumos: inputValues(order),
   Despesas: currentExpenses(order).filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
   'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null, 'Taxa (%)': order.feePercent?.toFixed() ?? null,
 });
@@ -378,7 +357,7 @@ export class ProductionOrderService {
       this.db.printer.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
       this.db.product.findMany({
         where: { active: true, type: { isManufactured: true }, OR: [{ recipe: { some: {} } }, { colorRecipe: { some: {} } }] },
-        select: { id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...productInclude }, orderBy: { sku: 'asc' },
+        select: { id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...colorChoiceSelect, ...productInclude }, orderBy: { sku: 'asc' },
       }),
       this.db.paymentMethod.findMany({ where: { active: true }, select: { id: true, name: true, feePercent: true }, orderBy: { name: 'asc' } }),
       this.db.product.findMany({
@@ -386,6 +365,7 @@ export class ProductionOrderService {
       }),
     ]);
     return {
+      colors: await colorChoices(this.db, products, seeCosts),
       orders: orders.map(order => {
         const budget = seeCosts ? orderBudget(order, energyRate) : null;
         return { ...presentOrder(order, seeCosts, budget?.totalCost ?? null), budget };
@@ -395,7 +375,7 @@ export class ProductionOrderService {
         id: input.id, sku: input.sku, name: input.name, symbol: symbolOf(input), familyId: input.unit.familyId, typeId: input.typeId, groupId: input.groupId, colorId: input.colorId,
       })),
       products: products.map(product => ({
-        id: product.id, sku: product.sku, name: product.name, symbol: symbolOf(product), printMinutes: product.printMinutes,
+        id: product.id, sku: product.sku, name: product.name, symbol: symbolOf(product), printMinutes: product.printMinutes, ...productColors(product, seeCosts),
         ...(seeCosts ? { salePrice: product.salePrice, marginPercent: product.marginPercent } : {}),
       })),
     };
@@ -414,7 +394,7 @@ export class ProductionOrderService {
     await this.requireFreeSlot(tx, printer.id, data.plannedStart, data.estimatedMinutes);
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
     const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
-    const brands = await brandPicker(tx, products);
+    const brands = await brandPicker(tx, products, data.colorBrands);
     const items = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       return {
@@ -449,7 +429,7 @@ export class ProductionOrderService {
     });
     auditChange(null, {
       Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED,
-      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(),
+      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(), Insumos: inputValues(order),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': payment?.name ?? null,
       Despesas: expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
     });
@@ -472,7 +452,7 @@ export class ProductionOrderService {
       if (moved) await this.requireFreeSlot(tx, printer.id, data.plannedStart, data.estimatedMinutes, order.id);
       const payment = data.paymentMethodId === undefined ? order.paymentMethod : await this.paymentMethod(tx, data.paymentMethodId, order.paymentMethodId);
       const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
-      const brands = await brandPicker(tx, products.filter(product => !order.items.some(row => row.productId === product.id)));
+      const brands = await brandPicker(tx, products.filter(product => !order.items.some(row => row.productId === product.id)), data.colorBrands);
       const quantities = new Map(data.items.map(item => [item.productId, storedDecimal(item.quantity)]));
       const baseRows: PlanRow[] = data.items.flatMap(item => {
         const product = requireManufactured(products.find(row => row.id === item.productId));

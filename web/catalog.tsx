@@ -6,7 +6,7 @@ import { ProductForm } from './product-form';
 import { RecipeEditor } from './recipe';
 import { RegistrationData, referenceKinds } from './registrations';
 import {
-  api, applyFilters, Badge, baseUnit, brl, by, Field, fields, Form, Kit, Loading, matches, message, Modal, ModalForm, notify, PageActions, Product, productOptions,
+  api, applyFilters, Badge, baseUnit, brl, by, Field, fields, Form, FormBlock, Kit, Loading, matches, message, Modal, ModalForm, notify, PageActions, Product, productOptions,
   quantity, SearchInput, Segmented, Select, StockKit, StockView, Table, TableFilter, TableFilters, Title, unitOptions, useClosePanel, useData, yesNo, yesNoOptions,
 } from './ui';
 
@@ -175,25 +175,28 @@ function KitForm({ data, kit, save }: { data: CatalogView; kit?: Kit; save: (bod
     })) });
     closePanel?.();
   }}>
-    <div className="form-grid">
-      <Field name="sku" label="SKU do kit" defaultValue={kit?.sku} />
-      <Field name="name" label="Nome do kit" defaultValue={kit?.name} />
-    </div>
-    <h3>Componentes</h3>
-    {components.map(({ key, productId }, index) => {
-      const product = data.products.find(item => item.id === productId);
-      const units = data.units.filter(unit => unit.familyId === product?.unit.familyId);
-      return <div className="component-row" key={key}>
-        <Select name={'product' + key} label={'Produto ' + (index + 1)} options={options} defaultValue={productId}
-          onChange={value => setComponents(items => items.map(item => item.key === key ? { key, productId: value } : item))} />
-        <Field name={'quantity' + key} label="Quantidade" inputMode="decimal" defaultValue={kit?.components.find(item => item.productId === productId)?.quantity} />
-        <Select key={productId} name={'unit' + key} label="Unidade" options={unitOptions(units)} defaultValue={product && baseUnit(product).id} />
-        <button type="button" className="icon-button" aria-label={'Remover produto ' + (index + 1)} disabled={components.length === 1}
-          onClick={() => setComponents(items => items.filter(item => item.key !== key))}><Trash2 size={18} aria-hidden="true" /></button>
-      </div>;
-    })}
-    <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }}
-      onClick={() => setComponents(items => [...items, { key: Math.max(...items.map(item => item.key)) + 1, productId: '' }])}>
-      <Plus size={16} aria-hidden="true" />Adicionar componente</button>
+    <FormBlock title="Identificação">
+      <div className="form-grid">
+        <Field name="sku" label="SKU do kit" defaultValue={kit?.sku} />
+        <Field name="name" label="Nome do kit" defaultValue={kit?.name} />
+      </div>
+    </FormBlock>
+    <FormBlock title="Componentes">
+      {components.map(({ key, productId }, index) => {
+        const product = data.products.find(item => item.id === productId);
+        const units = data.units.filter(unit => unit.familyId === product?.unit.familyId);
+        return <div className="component-row" key={key}>
+          <Select name={'product' + key} label={'Produto ' + (index + 1)} options={options} defaultValue={productId}
+            onChange={value => setComponents(items => items.map(item => item.key === key ? { key, productId: value } : item))} />
+          <Field name={'quantity' + key} label="Quantidade" inputMode="decimal" defaultValue={kit?.components.find(item => item.productId === productId)?.quantity} />
+          <Select key={productId} name={'unit' + key} label="Unidade" options={unitOptions(units)} defaultValue={product && baseUnit(product).id} />
+          <button type="button" className="icon-button" aria-label={'Remover produto ' + (index + 1)} disabled={components.length === 1}
+            onClick={() => setComponents(items => items.filter(item => item.key !== key))}><Trash2 size={18} aria-hidden="true" /></button>
+        </div>;
+      })}
+      <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }}
+        onClick={() => setComponents(items => [...items, { key: Math.max(...items.map(item => item.key)) + 1, productId: '' }])}>
+        <Plus size={16} aria-hidden="true" />Adicionar componente</button>
+    </FormBlock>
   </Form>;
 }

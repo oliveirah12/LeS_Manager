@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { saleEstimate, suggestedMinutes } from './format';
+import { ColorBrands } from './color-brands';
+import { colorBrands, colorSelections } from './color-choice';
+import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, brl, dateTime, Field, Form, quantity, Select, useClosePanel } from './ui';
+import { api, brl, dateTime, FoldableBlock, Form, FormBlock, quantity, Select, useClosePanel } from './ui';
 
 type Brand = { key: number; inputId: string; planned: string };
 /** The brands of one recipe color across the order, with what each one takes. */
@@ -59,6 +61,8 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const [typedExpenses, setTypedExpenses] = useState<Record<string, string | null>>({});
   // Only a color the person touched is sent. Its brands then replace the ones in the order.
   const [splits, setSplits] = useState<Record<string, Brand[]>>({});
+  const [newBrands, setNewBrands] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState(order?.notes ?? '');
   const closePanel = useClosePanel();
   const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
   const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
@@ -75,8 +79,18 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const productIds = rows.map(row => row.productId);
   const orderInputs = exactInputs(order?.inputs ?? [], productIds);
   const colors = colorGroups(order?.inputs ?? [], productIds);
+  // Products entering the order choose a brand per color, starting from the one the order already uses.
+  // Once someone types the split of a color, it covers these products too.
+  const entering = rows.filter(row => !order?.items.some(item => item.productId === row.productId));
+  const chosenBrands = { ...Object.fromEntries(colors.map(group => [group.id, group.brands[0].inputId])), ...newBrands };
+  const selections = colorSelections(entering, view.products, view.colors, chosenBrands).filter(({ color }) => !splits[color.id]);
   const inputExpenses = (order?.expenses ?? []).filter(row => row.source === 'INPUT' && (order?.inputs ?? []).some(input => input.inputId === row.inputId
     && input.parts.some(part => productIds.includes(part.productId))));
+  const expenseValue = (row: typeof inputExpenses[number]) => {
+    const typed = typedExpenses[row.inputId!];
+    return typed ?? (typed === null ? row.suggested ?? '' : row.value);
+  };
+  const expenseValues = [...inputExpenses.map(expenseValue), ...expenses.map(row => row.value)];
   const brandsOf = (group: ColorGroup) => splits[group.id] ?? group.brands.map((brand, key) => ({ key, inputId: brand.inputId, planned: String(brand.planned) }));
   const setBrands = (group: ColorGroup, update: (brands: Brand[]) => Brand[]) => setSplits(items => ({ ...items, [group.id]: update(items[group.id] ?? brandsOf(group)) }));
   const payment = payments.find(method => method.id === paymentId);
@@ -101,8 +115,8 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
       inputExpenses: inputExpenses.filter(row => typedExpenses[row.inputId!] !== undefined).map(row => ({ inputId: row.inputId, value: typedExpenses[row.inputId!]?.trim() || null })),
     } : {};
     await api('production/orders' + (order ? '/' + order.id : ''), {
-      ...edits,
-      printerId: values.get('printerId'), plannedStart: sameSchedule ? order!.plannedStart : new Date(plannedStart).toISOString(), estimatedMinutes, notes: String(values.get('notes') ?? ''),
+      ...edits, colorBrands: colorBrands(selections),
+      printerId: values.get('printerId'), plannedStart: sameSchedule ? order!.plannedStart : new Date(plannedStart).toISOString(), estimatedMinutes, notes,
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
@@ -118,80 +132,92 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
     await done(order ? 'Ordem atualizada.' : 'Ordem criada.');
     closePanel?.();
   }}>
-    <Select name="printerId" label="Impressora" options={printers} defaultValue={order?.printer.id} onChange={setPrinterId} />
-    <div className="form-grid">
-      <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
-      <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
-    </div>
-    {timeSuggestion !== null && <div className="section-head">
-      <span className="hint">Pela ficha técnica: <strong>{Math.floor(timeSuggestion / 60)} h {timeSuggestion % 60} min</strong></span>
-      <button type="button" className="btn secondary small" onClick={() => {
-        setHours(String(Math.floor(timeSuggestion / 60)));
-        setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
-      }}>Usar sugestão</button>
-    </div>}
-    <StartPicker key={agenda} printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked}
-      ignoreOrderId={order?.id} keepValue={sameSchedule} />
-    <p className="hint" role="status">{expectedEnd ? <>Término previsto: <strong>{dateTime(expectedEnd)}</strong></> : 'Informe o início e o tempo para calcular o término.'}</p>
-    <h3>Produtos da impressão</h3>
-    <ProductLines rows={rows} setRows={setRows} products={products} estimates={order?.budget?.items} seeCosts={seeCosts} scope="esta ordem" />
-    {orderInputs.length > 0 && <>
-      <h3>Insumos</h3>
-      <p className="hint">Troque por outro insumo da mesma família ou ajuste o total. Produtos novos usam a ficha técnica ao salvar.</p>
-      {orderInputs.map(input => {
-        const options = view.inputs.filter(item => item.familyId === input.familyId && item.id !== input.inputId && !rows.some(row => row.productId === item.id));
-        return <div className="form-grid" key={input.inputId}>
-          <Select name={'substitute' + input.inputId} label={'Insumo ' + input.sku} required={false} placeholder={input.sku + ' · manter'}
-            options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
-            onChange={value => setSubstitutes(items => ({ ...items, [input.inputId]: value }))} />
-          <label>{'Total (' + input.symbol + ')'}<input aria-label={'Total de ' + input.sku} inputMode="decimal" placeholder={quantity(input.planned)} value={typedInputs[input.inputId] ?? ''}
-            onChange={event => setTypedInputs(items => ({ ...items, [input.inputId]: event.target.value }))} />
-            <span className="hint">{input.replaces.length ? 'Substitui ' + input.replaces.join(', ') + '. ' : ''}Vazio: mantém a proporção.</span></label>
-        </div>;
+    <FormBlock title="Impressora e agenda">
+      <Select name="printerId" label="Impressora" options={printers} defaultValue={order?.printer.id} onChange={setPrinterId} />
+      <div className="form-grid">
+        <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
+        <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
+      </div>
+      {timeSuggestion !== null && <div className="section-head">
+        <span className="hint">Pela ficha técnica: <strong>{Math.floor(timeSuggestion / 60)} h {timeSuggestion % 60} min</strong></span>
+        <button type="button" className="btn secondary small" onClick={() => {
+          setHours(String(Math.floor(timeSuggestion / 60)));
+          setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
+        }}>Usar sugestão</button>
+      </div>}
+      <StartPicker key={agenda} printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked}
+        ignoreOrderId={order?.id} keepValue={sameSchedule} />
+      <p className="hint" role="status">{expectedEnd ? <>Término previsto: <strong>{dateTime(expectedEnd)}</strong></> : 'Informe o início e o tempo para calcular o término.'}</p>
+    </FormBlock>
+    <FormBlock title="Produtos e cores">
+      <ProductLines rows={rows} setRows={setRows} products={products} estimates={order?.budget?.items} seeCosts={seeCosts} scope="esta ordem" />
+      <ColorBrands selections={selections} chosen={chosenBrands} choose={(colorId, inputId) => setNewBrands(items => ({ ...items, [colorId]: inputId }))}
+        title={order ? 'Cores dos produtos novos' : 'Cores e marcas'}
+        hint={'A marca com mais saldo livre já vem escolhida. ' + (order ? 'Nas cores que já estão na ordem, a sugestão é a marca em uso.'
+          : 'Para dividir uma cor entre marcas, edite a ordem planejada.')} />
+    </FormBlock>
+    {orderInputs.length + colors.length > 0 && <FormBlock title="Insumos">
+      {orderInputs.length > 0 && <>
+        <h4>Insumos exatos</h4>
+        <p className="hint">Troque por outro insumo da mesma família ou ajuste o total. Produtos novos usam a ficha técnica ao salvar.</p>
+        {orderInputs.map(input => {
+          const options = view.inputs.filter(item => item.familyId === input.familyId && item.id !== input.inputId && !rows.some(row => row.productId === item.id));
+          return <div className="form-grid" key={input.inputId}>
+            <Select name={'substitute' + input.inputId} label={'Insumo ' + input.sku} required={false} placeholder={input.sku + ' · manter'}
+              options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
+              onChange={value => setSubstitutes(items => ({ ...items, [input.inputId]: value }))} />
+            <label>{'Total (' + input.symbol + ')'}<input aria-label={'Total de ' + input.sku} inputMode="decimal" placeholder={quantity(input.planned)} value={typedInputs[input.inputId] ?? ''}
+              onChange={event => setTypedInputs(items => ({ ...items, [input.inputId]: event.target.value }))} />
+              <span className="hint">{input.replaces.length ? 'Substitui ' + input.replaces.join(', ') + '. ' : ''}Vazio: mantém a proporção.</span></label>
+          </div>;
+        })}
+      </>}
+      {colors.length > 0 && <>
+        <h4>Insumos por cor</h4>
+        <p className="hint">Escolha a marca de cada cor ou divida entre marcas. Cada produto mantém sua parte da cor.</p>
+        {colors.map(group => {
+          const brands = brandsOf(group);
+          const options = view.inputs.filter(item => item.familyId === group.familyId && item.typeId === group.typeId
+            && item.groupId === group.groupId && item.colorId === group.colorId);
+          const total = brands.reduce((sum, brand) => sum + (Number(brand.planned.replace(',', '.')) || 0), 0);
+          return <div className="stack" style={{ gap: 4 }} key={group.id}>
+            <strong>{group.label}</strong>
+            {brands.map((brand, index) => <div className="component-row" key={brand.key}>
+              <Select name={'brand' + group.id + brand.key} label={'Marca ' + (index + 1)} defaultValue={brand.inputId}
+                options={options.filter(item => item.id === brand.inputId || !brands.some(other => other.inputId === item.id)).map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
+                onChange={inputId => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, inputId } : item))} />
+              <label>{'Quantidade (' + group.symbol + ')'}<input aria-label={'Quantidade da marca ' + (index + 1) + ' de ' + group.label} inputMode="decimal" required value={brand.planned}
+                onChange={event => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, planned: event.target.value } : item))} /></label>
+              <button type="button" className="icon-button" aria-label={'Remover marca ' + (index + 1) + ' de ' + group.label} disabled={brands.length === 1}
+                onClick={() => setBrands(group, items => items.filter(item => item.key !== brand.key))}><Trash2 size={18} aria-hidden="true" /></button>
+            </div>)}
+            <div className="section-head">
+              <span className="hint">Total da cor: <strong className="num">{quantity(String(total))} {group.symbol}</strong></span>
+              <button type="button" className="btn secondary small" disabled={brands.length >= options.length}
+                onClick={() => setBrands(group, items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, inputId: '', planned: '' }])}>
+                <Plus size={16} aria-hidden="true" />Dividir com outra marca</button>
+            </div>
+          </div>;
+        })}
+      </>}
+    </FormBlock>}
+    <FoldableBlock title="Despesas" filled={expenseValues.length > 0} summary={expensesSummary(expenseValues)}
+      hint="As despesas de compra dos insumos entram sozinhas, pelo consumo. Adicione aqui o que for só desta ordem.">
+      {inputExpenses.map(row => {
+        const typed = typedExpenses[row.inputId!];
+        return <label key={row.id}>{row.title}
+          <input aria-label={row.title} inputMode="decimal" value={expenseValue(row)}
+            onChange={event => setTypedExpenses(items => ({ ...items, [row.inputId!]: event.target.value }))} />
+          {row.edited && typed !== null && <button type="button" className="btn ghost small" style={{ alignSelf: 'flex-start' }}
+            onClick={() => setTypedExpenses(items => ({ ...items, [row.inputId!]: null }))}>Usar sugestão: {brl(row.suggested)}</button>}
+        </label>;
       })}
-    </>}
-    {colors.length > 0 && <>
-      <h3>Insumos por cor</h3>
-      <p className="hint">Escolha a marca de cada cor ou divida entre marcas. Cada produto mantém sua parte da cor.</p>
-      {colors.map(group => {
-        const brands = brandsOf(group);
-        const options = view.inputs.filter(item => item.familyId === group.familyId && item.typeId === group.typeId
-          && item.groupId === group.groupId && item.colorId === group.colorId);
-        const total = brands.reduce((sum, brand) => sum + (Number(brand.planned.replace(',', '.')) || 0), 0);
-        return <div className="stack" style={{ gap: 4 }} key={group.id}>
-          <strong>{group.label}</strong>
-          {brands.map((brand, index) => <div className="component-row" key={brand.key}>
-            <Select name={'brand' + group.id + brand.key} label={'Marca ' + (index + 1)} defaultValue={brand.inputId}
-              options={options.filter(item => item.id === brand.inputId || !brands.some(other => other.inputId === item.id)).map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
-              onChange={inputId => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, inputId } : item))} />
-            <label>{'Quantidade (' + group.symbol + ')'}<input aria-label={'Quantidade da marca ' + (index + 1) + ' de ' + group.label} inputMode="decimal" required value={brand.planned}
-              onChange={event => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, planned: event.target.value } : item))} /></label>
-            <button type="button" className="icon-button" aria-label={'Remover marca ' + (index + 1) + ' de ' + group.label} disabled={brands.length === 1}
-              onClick={() => setBrands(group, items => items.filter(item => item.key !== brand.key))}><Trash2 size={18} aria-hidden="true" /></button>
-          </div>)}
-          <div className="section-head">
-            <span className="hint">Total da cor: <strong className="num">{quantity(String(total))} {group.symbol}</strong></span>
-            <button type="button" className="btn secondary small" disabled={brands.length >= options.length}
-              onClick={() => setBrands(group, items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, inputId: '', planned: '' }])}>
-              <Plus size={16} aria-hidden="true" />Dividir com outra marca</button>
-          </div>
-        </div>;
-      })}
-    </>}
-    <h3>Despesas</h3>
-    <p className="hint">As despesas de compra dos insumos entram sozinhas, pelo consumo. Adicione aqui o que for só desta ordem.</p>
-    {inputExpenses.map(row => {
-      const typed = typedExpenses[row.inputId!];
-      return <label key={row.id}>{row.title}
-        <input aria-label={row.title} inputMode="decimal" value={typed ?? (typed === null ? row.suggested ?? '' : row.value)}
-          onChange={event => setTypedExpenses(items => ({ ...items, [row.inputId!]: event.target.value }))} />
-        {row.edited && typed !== null && <button type="button" className="btn ghost small" style={{ alignSelf: 'flex-start' }}
-          onClick={() => setTypedExpenses(items => ({ ...items, [row.inputId!]: null }))}>Usar sugestão: {brl(row.suggested)}</button>}
-      </label>;
-    })}
-    <ExpenseLines expenses={expenses} setExpenses={setExpenses} />
-    <h3>Venda</h3>
-    <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={sale} />
-    <Field name="notes" label="Observação" required={false} placeholder="Pedido, cliente ou lote" defaultValue={order?.notes ?? undefined} />
+      <ExpenseLines expenses={expenses} setExpenses={setExpenses} />
+    </FoldableBlock>
+    <FoldableBlock title="Venda e observação" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
+      summary={saleSummary({ total: sale?.total, payment: payment?.name, discount, notes })}>
+      <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={sale} />
+      <label>Observação<input name="notes" placeholder="Pedido, cliente ou lote" value={notes} onChange={event => setNotes(event.target.value)} /></label>
+    </FoldableBlock>
   </Form>;
 }

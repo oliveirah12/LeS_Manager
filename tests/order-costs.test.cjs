@@ -5,6 +5,8 @@ const { Prisma } = require('@prisma/client');
 const { presentOrder, ProductionOrderService } = require('../dist/api/production/orders.js');
 const { pickBrands, planExpenses, setInputTotals, splitColor, substituteInputs } = require('../dist/api/production/plan.js');
 
+const { brandPicker, brandsInUse, colorChoices, productColors } = require('../dist/api/production/brands.js');
+
 const d = value => new Prisma.Decimal(value);
 const date = new Date('2026-11-21T10:00:00.000Z');
 const unit = { symbol: 'g', familyId: 'mass', family: { units: [{ symbol: 'g' }] } };
@@ -147,4 +149,44 @@ test('expenses follow a substitute: suggestions recalculate and typed values tra
   assert.deepEqual([typed.value.toFixed(), typed.edited], ['7', true]);
   const reset = planExpenses([{ inputId: 'pla', value: d(7), edited: true }], replaced, uses, new Map([['petg', null]]))[0];
   assert.deepEqual([reset.value.toFixed(), reset.edited], ['20', false]);
+});
+
+const red = { id: 'red', typeId: 't', groupId: 'pla', colorId: 'c', familyId: 'mass', type: { name: 'Filamento' }, group: { name: 'PLA' }, color: { name: 'Vermelho' } };
+const roll = (id, quantity) => ({
+  id, sku: id, name: 'Rolo ' + id, brand: { name: 'Marca ' + id }, typeId: 't', groupId: 'pla', colorId: 'c', quantity: d(quantity), currentCost: d(1), lastPurchaseExpense: null, unit,
+});
+const colored = (sku, exact = []) => ({ sku, wastePercent: d(10), recipe: exact.map(inputId => ({ inputId })), colorRecipe: [{ quantity: d(2), colorInput: red }] });
+const brandDb = {
+  product: { findMany: async () => [roll('a', 100), roll('b', 90)] },
+  // Brand a has more balance, but a running print holds 30 of it.
+  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30) } }] },
+};
+
+test('a chosen brand takes the whole color, and without a choice the free balance decides', async () => {
+  const lines = picked => picked.map(row => row.inputId + ':' + row.planned);
+  const automatic = await brandPicker(brandDb, [colored('PECA')]);
+  assert.deepEqual(lines(automatic.pick(red, d(80), new Set())), ['b:80']);
+  assert.deepEqual(lines(automatic.pick(red, d(75), new Set())), ['a:70', 'b:5']);
+  const chosen = await brandPicker(brandDb, [colored('PECA')], [{ colorInputId: 'red', inputId: 'a' }]);
+  assert.deepEqual(lines(chosen.pick(red, d(500), new Set())), ['a:500']);
+});
+
+test('a chosen brand must fill a color of the recipes and not repeat an exact input', async () => {
+  const choose = (products, colorInputId, inputId) => brandPicker(brandDb, products, [{ colorInputId, inputId }]);
+  await assert.rejects(choose([colored('PECA')], 'blue', 'a'), /não está na ficha/);
+  await assert.rejects(choose([colored('PECA')], 'red', 'inativa'), /não está mais disponível/);
+  await assert.rejects(choose([colored('PECA'), colored('OUTRA', ['a'])], 'red', 'a'), /insumo exato de OUTRA/);
+  // A color that left the recipes no longer counts, so its old brand cannot stop an approval.
+  assert.deepEqual(brandsInUse([colored('PECA')], [{ colorInputId: 'red', inputId: 'a' }, { colorInputId: 'blue', inputId: 'z' }]), [{ colorInputId: 'red', inputId: 'a' }]);
+});
+
+test('the forms get the most available brand first, and balances only with stock access', async () => {
+  const product = colored('PECA', ['x']);
+  const [full] = await colorChoices(brandDb, [product], true);
+  assert.equal(full.label, 'Filamento · PLA · Vermelho');
+  assert.deepEqual(full.brands.map(row => [row.id, row.brand, row.free.toString()]), [['b', 'Marca b', '90'], ['a', 'Marca a', '70']]);
+  assert.equal(productColors(product, true).colors[0].needed.toString(), '2.2');
+  const hidden = { choices: await colorChoices(brandDb, [product], false), product: productColors(product, false) };
+  assert.deepEqual(hidden.product, { exactInputIds: ['x'], colors: [{ id: 'red' }] });
+  assert.doesNotMatch(JSON.stringify(hidden), /free|needed|cost/i);
 });

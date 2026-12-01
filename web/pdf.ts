@@ -4,7 +4,9 @@ export type ReportImage = { bytes: Uint8Array; kind: 'png' | 'jpg' };
 /** Lines above the highlighted value, such as unit price and discount, then the value itself. */
 export type ReportTotal = { lines?: [string, string][]; label: string; value: string };
 export type ReportSection = {
-  heading: string; notes?: string[]; fields?: [string, string][]; table?: { columns: ReportColumn[]; rows: string[][] };
+  heading: string; notes?: string[]; fields?: [string, string][]; 
+  /** A writable table has taller rows and lines between the columns, so it can be filled in by hand. */
+  table?: { columns: ReportColumn[]; rows: string[][]; writable?: boolean };
   image?: ReportImage | null; total?: ReportTotal;
 };
 /** The company letterhead. Without it the document keeps the plain internal header. */
@@ -138,14 +140,20 @@ export async function renderPdf(report: Report) {
   page.drawLine({ start: { x: margin, y }, end: { x: margin + contentWidth, y }, thickness: 1, color: rule });
   y -= 6;
 
+  // Each part is measured before it is drawn, so a section knows how much room it needs.
+  const fieldWidth = (contentWidth - 16) / 2;
+  function measureFields(fields: [string, string][]) {
+    return Array.from({ length: Math.ceil(fields.length / 2) }, (_, row) => {
+      const pair = fields.slice(row * 2, row * 2 + 2).map(([label, value]) => ({ label: clean(label), value: lines(value, fieldWidth, 10) }));
+      return { pair, height: 14 + Math.max(...pair.map(cell => cell.value.length)) * 13 + 4 };
+    });
+  }
+
   function drawFields(fields: [string, string][]) {
-    const width = (contentWidth - 16) / 2;
-    for (let index = 0; index < fields.length; index += 2) {
-      const pair = fields.slice(index, index + 2).map(([label, value]) => ({ label: clean(label), value: lines(value, width, 10) }));
-      const height = 14 + Math.max(...pair.map(cell => cell.value.length)) * 13 + 4;
+    for (const { pair, height } of measureFields(fields)) {
       fits(height);
       pair.forEach((cell, column) => {
-        const x = margin + column * (width + 16);
+        const x = margin + column * (fieldWidth + 16);
         write(cell.label, x, y - 9, 8, regular, muted);
         cell.value.forEach((text, row) => write(text, x, y - 22 - row * 13, 10));
       });
@@ -153,30 +161,37 @@ export async function renderPdf(report: Report) {
     }
   }
 
-  function drawTable({ columns, rows }: NonNullable<ReportSection['table']>) {
+  function measureTable({ columns, rows, writable }: NonNullable<ReportSection['table']>) {
     const total = columns.reduce((sum, column) => sum + (column.weight ?? 1), 0);
     const widths = columns.map(column => contentWidth * (column.weight ?? 1) / total);
+    const heads = columns.map((column, index) => lines(column.label, widths[index] - 10, 8.5, bold));
+    const wrapped = rows.map(row => row.map((text, index) => lines(text, widths[index] - 10, 8.5)));
+    const rowHeight = (row: string[][]) => Math.max(writable ? 26 : 0, Math.max(...row.map(part => part.length)) * 11 + 8);
+    return { widths, heads, wrapped, rowHeight, headHeight: Math.max(...heads.map(head => head.length)) * 11 + 8 };
+  }
+
+  function drawTable(table: NonNullable<ReportSection['table']>) {
+    const { columns, writable } = table;
+    const { widths, heads, wrapped, rowHeight, headHeight } = measureTable(table);
     const left = (index: number) => margin + widths.slice(0, index).reduce((sum, width) => sum + width, 0);
     const cell = (text: string, index: number, baseline: number, font: Font) => {
       const x = columns[index].end ? left(index) + widths[index] - 5 - font.widthOfTextAtSize(text, 8.5) : left(index) + 5;
       write(text, x, baseline, 8.5, font);
     };
-    const heads = columns.map((column, index) => lines(column.label, widths[index] - 10, 8.5, bold));
-    const headHeight = Math.max(...heads.map(head => head.length)) * 11 + 8;
     const drawHead = () => {
       page.drawRectangle({ x: margin, y: y - headHeight, width: contentWidth, height: headHeight, color: band });
       heads.forEach((head, index) => head.forEach((text, row) => cell(text, index, y - 12 - row * 11, bold)));
       y -= headHeight;
     };
-    const wrapped = rows.map(row => row.map((text, index) => lines(text, widths[index] - 10, 8.5)));
-    fits(headHeight + Math.max(...wrapped[0].map(part => part.length)) * 11 + 8);
+    fits(headHeight + rowHeight(wrapped[0]));
     drawHead();
     for (const row of wrapped) {
-      const height = Math.max(...row.map(part => part.length)) * 11 + 8;
+      const height = rowHeight(row);
       // A row never splits between pages, and a new page repeats the column names.
       if (!fits(height)) drawHead();
       row.forEach((parts, index) => parts.forEach((text, line) => cell(text, index, y - 12 - line * 11, regular)));
       y -= height;
+      if (writable) columns.slice(1).forEach((_, index) => page.drawLine({ start: { x: left(index + 1), y }, end: { x: left(index + 1), y: y + height }, thickness: .5, color: rule }));
       page.drawLine({ start: { x: margin, y }, end: { x: margin + contentWidth, y }, thickness: .5, color: rule });
     }
     y -= 4;
@@ -191,15 +206,25 @@ export async function renderPdf(report: Report) {
     y -= box.height + 8;
   }
 
+  const totalWidth = Math.min(contentWidth, 240);
+  function measureTotal(total: ReportTotal) {
+    // The label wraps in the space its value leaves, so a long one never runs over it.
+    const supporting = (total.lines ?? []).map(([label, text]) => {
+      const value = clean(text), valueWidth = regular.widthOfTextAtSize(value, 9.5);
+      return { label: lines(label, totalWidth - 30 - valueWidth, 9.5), value, valueWidth };
+    });
+    return { supporting, height: supporting.reduce((sum, row) => sum + row.label.length * 12 + 3, 0) + 38 };
+  }
+
   // Right-aligned block: the supporting lines, then the value on a colored band.
   function drawTotal(total: ReportTotal) {
-    const width = Math.min(contentWidth, 240), x = margin + contentWidth - width;
-    const supporting = (total.lines ?? []).map(([label, value]) => [clean(label), clean(value)]);
-    fits(supporting.length * 15 + 34);
-    for (const [label, value] of supporting) {
-      write(label, x + 10, y - 11, 9.5, regular, muted);
-      write(value, margin + contentWidth - 10 - regular.widthOfTextAtSize(value, 9.5), y - 11, 9.5);
-      y -= 15;
+    const width = totalWidth, x = margin + contentWidth - width;
+    const { supporting, height } = measureTotal(total);
+    fits(height);
+    for (const { label, value, valueWidth } of supporting) {
+      label.forEach((text, row) => write(text, x + 10, y - 11 - row * 12, 9.5, regular, muted));
+      write(value, margin + contentWidth - 10 - valueWidth, y - 11, 9.5);
+      y -= label.length * 12 + 3;
     }
     y -= 4;
     page.drawRectangle({ x, y: y - 28, width, height: 28, color: brand });
@@ -209,8 +234,19 @@ export async function renderPdf(report: Report) {
     y -= 34;
   }
 
+  /** The room that keeps a section together. With a table, that is the title, the column names and the first row. */
+  function sectionHeight(section: ReportSection) {
+    const notes = (section.notes ?? []).reduce((sum, note) => sum + lines(note, contentWidth, 9).length * 12 + 2, 0);
+    if (section.image) return 30 + notes;
+    const fields = measureFields(section.fields ?? []).reduce((sum, row) => sum + row.height, 0);
+    const table = section.table?.rows.length ? measureTable(section.table) : null;
+    return 30 + notes + fields + (table ? table.headHeight + table.rowHeight(table.wrapped[0]) : section.total ? measureTotal(section.total).height : 0);
+  }
+
   for (const section of report.sections) {
-    fits(52);
+    const height = Math.max(52, sectionHeight(section));
+    // Only a short section moves whole. Moving a long one would leave most of a page empty.
+    fits(height <= (pageTop - pageBottom) / 3 ? height : 52);
     y -= 12;
     write(clean(section.heading), margin, y - 10, 11, bold, brand);
     y -= 18;

@@ -218,6 +218,21 @@ export function pageFromHash<P extends string>(hash: string, paths: Record<P, st
 }
 
 /** Estimate shown while typing. The API recalculates it in exact decimals when saving. */
+/** What a folded expenses block holds. A value still being typed counts as zero. */
+export function expensesSummary(values: string[]) {
+  if (!values.length) return 'Nenhuma despesa';
+  const total = values.reduce((sum, value) => sum + (Number(value.trim().replace(',', '.')) || 0), 0);
+  return (values.length === 1 ? '1 despesa' : values.length + ' despesas') + ' · ' + brl(total);
+}
+
+/** What a folded sale block holds, the total first. */
+export function saleSummary({ total, payment, discount, notes }: { total?: number; payment?: string; discount: string; notes: string }) {
+  return [
+    total !== undefined && 'Total ' + brl(total), payment, Number(discount.trim().replace(',', '.')) > 0 && discount.trim().replace('.', ',') + '% de desconto',
+    notes.trim() && 'com observação',
+  ].filter(Boolean).join(' · ') || 'Nada informado';
+}
+
 export function saleEstimate(rows: { quantity: string; salePrice: string }[], discountPercent: string, feePercent: string) {
   const number = (value: string) => {
     const parsed = Number(value.trim().replace(',', '.'));

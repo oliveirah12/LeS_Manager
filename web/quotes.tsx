@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
 import { decimal, duration, productsSummary } from './format';
 import { loadReportImage } from './pdf';
@@ -7,6 +8,7 @@ import { PdfViewer } from './pdf-viewer';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
+import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import {
   api, Badge, brl, by, dateTime, displayDate, Field, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
@@ -143,9 +145,23 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   </>;
 }
 
+/** What may stop the print later does not stop the approval. A brand that can no longer fill its color does. */
+function ColorWarnings({ quote }: { quote: Quote }) {
+  return <>{quote.colors.map(({ id, label, brand }) => {
+    if (!brand) return null;
+    if (brand.block) return <p className="alert" role="alert" key={id}>{brand.block} Edite o orçamento antes de aprovar.</p>;
+    const missing = brand.needed && brand.free ? missingBalance(Number(brand.needed), Number(brand.free)) : null;
+    return missing !== null && <div className="info" role="status" key={id}>
+      <strong>Saldo insuficiente de {brandName(brand)} ({label}):</strong> faltam {quantity(String(missing))} {brand.symbol}.
+      Você pode aprovar, mas a impressão só começa com saldo.</div>;
+  })}</>;
+}
+
 /** Approving books the printer, so it asks for the start in the same calendar as the orders. */
 function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void; done: (text: string) => Promise<void> }) {
-  const [plannedStart, setPlannedStart] = useState('');
+  // The forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
+  const [forecast] = useState(() => quote.plannedStart && { start: new Date(quote.plannedStart), past: new Date(quote.plannedStart) < new Date() });
+  const [plannedStart, setPlannedStart] = useState(() => forecast && !forecast.past ? localValue(forecast.start) : '');
   const [blocked, setBlocked] = useState('');
   return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Gera uma ordem de produção planejada com os itens, preços, desconto e despesas." label="Aprovar e criar ordem"
     close={close} action={async () => {
@@ -160,7 +176,9 @@ function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void;
       <div><dt>Produtos</dt><dd>{summary(quote)}</dd></div>
     </dl>
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
-    <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} keepValue={false} />
+    <ColorWarnings quote={quote} />
+    {forecast && forecast.past && <div className="info">O início previsto, {dateTime(forecast.start.toISOString())}, já passou. Escolha outro.</div>}
+    <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} />
   </ModalForm>;
 }
 
@@ -174,7 +192,7 @@ function QuotePdf({ quote, close }: { quote: Quote; close: () => void }) {
       companyBrand(company, logo),
       pictured ? loadReportImage('/api/quotes/products/' + pictured.productId + '/image?v=' + pictured.imageFileId) : null,
     ]);
-    return quoteReport(quote, { brand, footer: company.footer }, image);
+    return quoteReport(quote, { brand, notes: company.notes, footer: company.footer }, image);
   }, [quote]);
   return <PdfViewer title={'PDF do orçamento #' + quote.number} subtitle={quote.customerName} fileName={'orcamento-' + quote.number + '.pdf'} build={build} close={close} />;
 }
@@ -191,6 +209,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       <div><dt>Impressora</dt><dd>{quote.printer.name}</dd></div>
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates ? quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ') : ''}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
+      {/* After the approval, the order is what says when the print starts. */}
+      {quote.plannedStart && quote.status !== 'APPROVED' && <div><dt>Início previsto (sem reserva)</dt><dd>{dateTime(quote.plannedStart)}</dd></div>}
       <div><dt>Válido até</dt><dd>{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') ? ' (vencido)' : ''}</dd></div>
       <div><dt>Criado por</dt><dd>{quote.user.name} · {dateTime(quote.createdAt)}</dd></div>
       {quote.sentAt && <div><dt>Enviado em</dt><dd>{dateTime(quote.sentAt)}</dd></div>}
@@ -199,7 +219,7 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       {quote.notes && <div><dt>Observação interna</dt><dd>{quote.notes}</dd></div>}
     </dl>
     {budget && <>
-      <div className="info"><strong>Custo estimado.</strong> Usa o custo médio dos insumos, a impressora e a tarifa de agora, como o orçamento da ordem planejada.</div>
+      <div className="info"><strong>Custo estimado.</strong> Usa o custo médio dos insumos e das marcas escolhidas, a impressora e a tarifa de agora, como o orçamento da ordem planejada.</div>
       {budget.partialCost && <div className="info" role="alert"><strong>Custo parcial.</strong> Sem custo registrado: {budget.missingCost.join(', ')}.</div>}
       <dl className="dl">
         <div><dt>Insumos</dt><dd>≈ {brl(budget.materialCost)}</dd></div>
@@ -222,6 +242,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
           ] : []),
         ];
       })} />
+    {quote.colors.length > 0 && <Table responsive={false} columns={['Cor', 'Marca']}
+      rows={quote.colors.map(({ label, brand }) => [label, by(brand?.sku, brand ? brandName(brand) : 'Média das marcas; escolhida ao aprovar')])} />}
     {quote.expenses.length > 0 && <Table responsive={false} columns={['Despesa', { label: 'Valor', end: true }]}
       rows={quote.expenses.map(row => [row.title, by(row.value, brl(row.value))])} />}
     {quote.sale && <>

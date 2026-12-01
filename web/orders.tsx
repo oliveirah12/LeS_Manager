@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Wrench, X } from 'lucide-react';
+import type { ColorChoice, ColoredProduct } from './color-choice';
 import { decimal, duration, productsSummary, suggestedConsumption } from './format';
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
@@ -17,7 +18,7 @@ export type OrderItem = {
 type SaleValues = { gross: string; discount: string; total: string; fee: string; net: string; partial: boolean; profit?: string; marginPercent?: string | null };
 type Sale = { discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean; values: SaleValues | null };
 export type OrderInput = {
-  inputId: string; sku: string; name: string; symbol: string; familyId: string; planned: string; used: string | null;
+  inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: string; used: string | null;
   parts: { productId: string; planned: string; colorInputId: string | null }[]; replaces: string[];
   colors: { id: string; label: string; typeId: string; groupId: string | null; colorId: string }[];
 };
@@ -37,7 +38,8 @@ export type OrdersView = {
   orders: Order[]; page: number; pageSize: number; total: number; printers: { id: string; name: string }[]; filterPrinters: { id: string; name: string }[];
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
   inputs: { id: string; sku: string; name: string; symbol: string; familyId: string; typeId: string; groupId: string | null; colorId: string | null }[];
-  products: { id: string; sku: string; name: string; symbol: string; printMinutes?: string | null; salePrice?: string | null; marginPercent?: string | null }[];
+  colors: ColorChoice[];
+  products: (ColoredProduct & { sku: string; symbol: string; printMinutes?: string | null; salePrice?: string | null; marginPercent?: string | null })[];
 };
 /** The values only come with stock:view. */
 type PreviewItem = { productId: string; sku: string; name: string; symbol: string; good: string; lost: string; unitCost?: string | null; fullUnitCost?: string; lossCost?: string };

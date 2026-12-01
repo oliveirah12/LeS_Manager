@@ -4,7 +4,7 @@ import { CostItem, costModes, costValue } from './costs';
 import { PricingCost, suggestedPrice } from './format';
 import { PurchaseAttachments } from './purchase-documents';
 import {
-  api, Badge, baseUnit, brl, by, dateTime, Field, fields, Loading, message, Modal, ModalForm, notify, PageActions, Product, productOptions, quantity, Select, Table, Title, today, Unit, unitOptions, useData,
+  api, Badge, baseUnit, brl, by, dateTime, Field, fields, FoldableBlock, FormBlock, Loading, message, Modal, ModalForm, notify, PageActions, Product, productOptions, quantity, Select, Table, Title, today, Unit, unitOptions, useData,
 } from './ui';
 
 type Row = {
@@ -96,44 +96,49 @@ function NewPurchase({ close, saved }: { close: () => void; saved: (text: string
     });
     await saved('Compra lançada.');
   }}>
-    <div className="form-grid">
-      <Select name="supplierId" label="Fornecedor" required={false} placeholder="Sem fornecedor" options={data.suppliers} />
-      <Field name="documentNumber" label="Nº do documento" required={false} />
-      <Field name="purchaseDate" label="Data da compra" type="date" defaultValue={today()} />
-      <Field name="notes" label="Observações" required={false} />
-    </div>
-    <h3>Itens</h3>
-    {items.map((row, index) => {
-      const { key, productId, total } = row;
-      const product = data.products.find(item => item.id === productId);
-      return <div className="stack" style={{ gap: 4 }} key={key}>
-        <div className="component-row purchase-row">
-          <Select name={'product' + key} label={'Produto ' + (index + 1)} options={productOptions(data.products)}
-            onChange={value => patchItem(key, { productId: value, unitId: '', reprice: false, salePrice: '' })} />
-          <label>Quantidade<input name={'quantity' + key} inputMode="decimal" required value={row.quantity} onChange={event => patchItem(key, { quantity: event.target.value })} /></label>
-          <Select key={productId} name={'unit' + key} label="Unidade" defaultValue={product?.unit.id} onChange={unitId => patchItem(key, { unitId })}
-            options={unitOptions(data.units.filter(unit => unit.familyId === product?.unit.familyId))} />
-          <label>Total da mercadoria (R$)<input name={'total' + key} inputMode="decimal" required value={total} onChange={event => patchItem(key, { total: event.target.value })} /></label>
-          {items.length > 1 && <button type="button" className="btn ghost small" aria-label={'Remover produto ' + (index + 1)} onClick={() => setItems(items.filter(item => item.key !== key))}><Trash2 size={14} aria-hidden="true" /></button>}
-        </div>
-        {product?.costs && <ItemPricing row={row} product={product} units={data.units} patch={patch => patchItem(key, patch)} />}
-      </div>;
-    })}
-    <div><button type="button" className="btn secondary small" onClick={() => setItems([...items, blankItem(Math.max(...items.map(row => row.key)) + 1)])}>
-      <Plus size={14} aria-hidden="true" />Adicionar item</button></div>
-    <h3>Custos adicionais</h3>
-    <p className="hint">Frete, taxas e outras despesas ficam fora do custo médio e aparecem nos valores da última compra. O percentual vale sobre o total das mercadorias.</p>
-    {costs.map((row, index) => { const { key, costItemId, title, mode, value, filled } = row; return <div className="component-row cost-row" key={key}>
-      <Select name={'costItem' + key} label={'Custo cadastrado ' + (index + 1)} required={false} placeholder="Digitar manualmente" defaultValue={costItemId}
-        options={data.costs.map(cost => ({ id: cost.id, name: cost.name + ' · ' + costValue(cost) }))} onChange={next => pickCost(row, next)} />
-      <label>Título<input name={'title' + key} required maxLength={160} placeholder="Frete" value={title} onChange={event => patchCost(key, { title: event.target.value })} /></label>
-      <Select key={filled} name={'mode' + key} label="Tipo" defaultValue={mode} options={costModes} onChange={next => patchCost(key, { mode: next })} />
-      <label>{mode === 'PERCENT' ? 'Percentual' : 'Valor (R$)'}<input name={'value' + key} inputMode="decimal" required value={value} onChange={event => patchCost(key, { value: event.target.value })} /></label>
-      <Select name={'split' + key} label="Rateio" defaultValue="VALUE" options={splits} />
-      <button type="button" className="btn ghost small" aria-label={'Remover custo ' + (index + 1)} onClick={() => setCosts(costs.filter(item => item.key !== key))}><Trash2 size={14} aria-hidden="true" /></button>
-    </div>; })}
-    <div><button type="button" className="btn secondary small" onClick={() => setCosts([...costs, { key: Math.max(0, ...costs.map(row => row.key)) + 1, costItemId: '', title: '', mode: 'VALUE', value: '', filled: 0 }])}>
-      <Plus size={14} aria-hidden="true" />Adicionar custo</button></div>
+    <FormBlock title="Dados da compra">
+      <div className="form-grid">
+        <Select name="supplierId" label="Fornecedor" required={false} placeholder="Sem fornecedor" options={data.suppliers} />
+        <Field name="documentNumber" label="Nº do documento" required={false} />
+        <Field name="purchaseDate" label="Data da compra" type="date" defaultValue={today()} />
+        <Field name="notes" label="Observações" required={false} />
+      </div>
+    </FormBlock>
+    <FormBlock title="Itens">
+      {items.map((row, index) => {
+        const { key, productId, total } = row;
+        const product = data.products.find(item => item.id === productId);
+        return <div className="stack" style={{ gap: 4 }} key={key}>
+          <div className="component-row purchase-row">
+            <Select name={'product' + key} label={'Produto ' + (index + 1)} options={productOptions(data.products)}
+              onChange={value => patchItem(key, { productId: value, unitId: '', reprice: false, salePrice: '' })} />
+            <label>Quantidade<input name={'quantity' + key} inputMode="decimal" required value={row.quantity} onChange={event => patchItem(key, { quantity: event.target.value })} /></label>
+            <Select key={productId} name={'unit' + key} label="Unidade" defaultValue={product?.unit.id} onChange={unitId => patchItem(key, { unitId })}
+              options={unitOptions(data.units.filter(unit => unit.familyId === product?.unit.familyId))} />
+            <label>Total da mercadoria (R$)<input name={'total' + key} inputMode="decimal" required value={total} onChange={event => patchItem(key, { total: event.target.value })} /></label>
+            {items.length > 1 && <button type="button" className="btn ghost small" aria-label={'Remover produto ' + (index + 1)} onClick={() => setItems(items.filter(item => item.key !== key))}><Trash2 size={14} aria-hidden="true" /></button>}
+          </div>
+          {product?.costs && <ItemPricing row={row} product={product} units={data.units} patch={patch => patchItem(key, patch)} />}
+        </div>;
+      })}
+      <div><button type="button" className="btn secondary small" onClick={() => setItems([...items, blankItem(Math.max(...items.map(row => row.key)) + 1)])}>
+        <Plus size={14} aria-hidden="true" />Adicionar item</button></div>
+    </FormBlock>
+    <FoldableBlock title="Custos adicionais" filled={costs.length > 0}
+      summary={costs.length ? (costs.length === 1 ? '1 custo' : costs.length + ' custos') + ' · ' + brl(extra) : 'Nenhum custo'}
+      hint="Frete, taxas e outras despesas ficam fora do custo médio e aparecem nos valores da última compra. O percentual vale sobre o total das mercadorias.">
+      {costs.map((row, index) => { const { key, costItemId, title, mode, value, filled } = row; return <div className="component-row cost-row" key={key}>
+        <Select name={'costItem' + key} label={'Custo cadastrado ' + (index + 1)} required={false} placeholder="Digitar manualmente" defaultValue={costItemId}
+          options={data.costs.map(cost => ({ id: cost.id, name: cost.name + ' · ' + costValue(cost) }))} onChange={next => pickCost(row, next)} />
+        <label>Título<input name={'title' + key} required maxLength={160} placeholder="Frete" value={title} onChange={event => patchCost(key, { title: event.target.value })} /></label>
+        <Select key={filled} name={'mode' + key} label="Tipo" defaultValue={mode} options={costModes} onChange={next => patchCost(key, { mode: next })} />
+        <label>{mode === 'PERCENT' ? 'Percentual' : 'Valor (R$)'}<input name={'value' + key} inputMode="decimal" required value={value} onChange={event => patchCost(key, { value: event.target.value })} /></label>
+        <Select name={'split' + key} label="Rateio" defaultValue="VALUE" options={splits} />
+        <button type="button" className="btn ghost small" aria-label={'Remover custo ' + (index + 1)} onClick={() => setCosts(costs.filter(item => item.key !== key))}><Trash2 size={14} aria-hidden="true" /></button>
+      </div>; })}
+      <div><button type="button" className="btn secondary small" onClick={() => setCosts([...costs, { key: Math.max(0, ...costs.map(row => row.key)) + 1, costItemId: '', title: '', mode: 'VALUE', value: '', filled: 0 }])}>
+        <Plus size={14} aria-hidden="true" />Adicionar custo</button></div>
+    </FoldableBlock>
     <p className="summary">Mercadorias <strong className="num">{brl(goods)}</strong> · custos adicionais <strong className="num">{brl(extra)}</strong> · total <strong className="num">{brl(goods + extra)}</strong></p>
     {manufactured.length > 0 && <div className="info stack" role="alert" style={{ gap: 8 }}>
       <span><strong>Esta entrada não baixa filamento nem outros insumos de {manufactured.join(', ')}.</strong> Para produzir consumindo o estoque, use Produção → Ordens.</span>

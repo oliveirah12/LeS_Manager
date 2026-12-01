@@ -29,7 +29,7 @@ const reportOrder = (values = {}) => ({
   absorbLoss: false, machineCost: '3', expenseCost: '1', totalCost: '10', lossCost: '0', budget: null, expenses: [],
   sale: { discountPercent: '0', paymentMethodId: null, paymentName: 'Pix', feePercent: '5', customFee: false, values: { gross: '50', discount: '0', total: '50', fee: '2.5', net: '47.5', partial: false, profit: '37.5', marginPercent: '75' } },
   items: [{ productId: 'x', sku: 'PECA', name: 'Peça', symbol: 'un', planned: '2', good: '2', lost: '0', unitCost: '5', salePrice: '25' }],
-  inputs: [{ inputId: 'i', sku: 'PLA', name: 'Filamento', symbol: 'g', familyId: 'f', planned: '100', used: '98', parts: [], replaces: [] }],
+  inputs: [{ inputId: 'i', sku: 'PLA', name: 'Filamento', brand: null, symbol: 'g', familyId: 'f', planned: '100', used: '98', parts: [], replaces: [], colors: [] }],
   ...values,
 });
 
@@ -40,6 +40,51 @@ test('the order report carries costs only for who can see them', () => {
   const hidden = orderReport(reportOrder({ machineCost: undefined, expenseCost: undefined, totalCost: undefined, lossCost: undefined }), 'Concluída', false, []);
   assert.doesNotMatch(JSON.stringify(hidden), /Custo|Resultado|Máquina/);
   assert.ok(hidden.sections.some(section => section.heading === 'Insumos'));
+});
+
+test('the order report goes from the order to its money, and then to the revisions', () => {
+  const budget = { machineCost: '1', expenseCost: '1', materialCost: '1', totalCost: '3', partialCost: false, missingCost: [], items: [] };
+  const expenses = [{ id: 'e', source: 'MANUAL', inputId: null, title: 'Embalagem', value: '1', edited: true, suggested: null }];
+  const revision = { number: 1, reason: 'Ajuste', user: { name: 'Pessoa' }, createdAt: '2026-11-25T12:00:00.000Z', before: { Perdidas: '0' }, after: { Perdidas: '1' } };
+  const headings = orderReport(reportOrder({ budget, expenses }), 'Concluída', true, [revision]).sections.map(section => section.heading);
+  assert.deepEqual(headings.slice(0, -1), ['Dados da ordem', 'Produtos', 'Insumos', 'Custos', 'Orçamento estimado', 'Despesas', 'Venda']);
+  assert.match(headings.at(-1), /^Revisão 1/);
+});
+
+const { productionSheet } = load('../web/production-sheet.ts', __filename);
+
+test('the production sheet never shows a value, even from an order full of them', async () => {
+  const color = label => ({ id: label, label, typeId: 't', groupId: null, colorId: label });
+  const input = (sku, brand, planned, extra = {}) => ({ inputId: sku, sku, name: 'Rolo', brand, symbol: 'g', familyId: 'f', planned, used: null, parts: [], replaces: [], colors: [], ...extra });
+  const order = reportOrder({
+    status: 'PLANNED', startedAt: null, finishedAt: null, notes: 'Orçamento #9 · Cliente', machineCost: '31.11', expenseCost: '32.22', totalCost: '33.33', lossCost: '34.44',
+    powerWatts: '35.55', energyRate: '36.66', hourlyCost: '37.77',
+    expenses: [{ id: 'e', source: 'MANUAL', inputId: null, title: 'Embalagem secreta', value: '38.88', edited: true, suggested: null }],
+    budget: { machineCost: '41.11', expenseCost: '42.22', materialCost: '43.33', totalCost: '44.44', partialCost: true, missingCost: ['SEM-CUSTO'], items: [{ productId: 'x', totalCost: '45.55', unitCost: '46.66', suggestedPrice: '47.77' }] },
+    items: [{ ...reportOrder().items[0], good: null, lost: null, unitCost: '48.88', totalCost: '49.99', salePrice: '51.11', marginPercent: '52.22' }],
+    inputs: [
+      input('VM-2', 'Marca Dois', '40', { colors: [color('PLA · Vermelho')] }), input('ARGOLA', null, '2', { symbol: 'un', replaces: ['ARGOLA-VELHA'] }),
+      input('VM-1', 'Marca Um', '60', { colors: [color('PLA · Vermelho')] }), input('BR-1', null, '20', { colors: [color('PLA · Branco')] }),
+    ],
+  });
+  const sheet = productionSheet(order, 'Planejada');
+  const text = JSON.stringify(sheet);
+  assert.doesNotMatch(text, /R\$|[Cc]usto|[Pp]reço|[Dd]espesa|[Vv]enda|[Mm]argem|Resultado|Taxa|Pix|secreta|SEM-CUSTO|\d[.,](11|22|33|44|55|66|77|88|99)\b/);
+  const section = heading => sheet.sections.find(item => item.heading === heading);
+  assert.deepEqual(sheet.sections.map(item => item.heading), ['Impressora e horários', 'Observação', 'Produtos', 'Cores e marcas', 'Outros insumos']);
+  assert.deepEqual(section('Observação').notes, ['Orçamento #9 · Cliente']);
+  // What was not recorded yet is left empty, to be filled in by hand.
+  assert.deepEqual(section('Produtos').table.rows, [['Peça (PECA)', '2 un', '', '']]);
+  assert.deepEqual(section('Cores e marcas').table.rows, [
+    ['PLA · Branco', 'BR-1 · Rolo', '20 g', ''], ['PLA · Vermelho', 'Marca Um · VM-1 · Rolo', '60 g', ''], ['PLA · Vermelho', 'Marca Dois · VM-2 · Rolo', '40 g', ''],
+  ]);
+  assert.deepEqual(section('Outros insumos').table.rows, [['ARGOLA · Rolo · substitui ARGOLA-VELHA', '2 un', '']]);
+  assert.equal(Buffer.from((await renderPdf(sheet)).slice(0, 4)).toString(), '%PDF');
+  // A finished order shows what was recorded, and zero is not the same as empty.
+  const done = productionSheet(reportOrder(), 'Concluída');
+  assert.deepEqual(done.sections.find(item => item.heading === 'Produtos').table.rows, [['Peça (PECA)', '2 un', '2 un', '0 un']]);
+  assert.deepEqual(done.sections.find(item => item.heading === 'Insumos').table.rows, [['PLA · Filamento', '100 g', '98 g']]);
+  assert.deepEqual(done.sections.find(item => item.heading === 'Impressora e horários').fields.slice(-2).map(([label]) => label), ['Início real', 'Encerrada em']);
 });
 
 test('the PDF keeps long orders on new pages and survives characters outside its font', async () => {
@@ -87,10 +132,11 @@ const { quoteReport } = load('../web/quote-report.ts', __filename);
 const fullQuote = (values = {}) => ({
   id: 'q', number: 7, status: 'SENT', actions: [], customerName: 'Maria Cliente', customerContact: '(11) 98888-0000', title: 'Estatueta decorativa',
   description: 'Peça pintada à mão', details: [{ label: 'Tamanho', value: '15 cm' }, { label: 'Cores', value: 'Dourado' }],
-  printPlates: 2, estimatedMinutes: 330, deliveryDays: 7, validUntil: '2026-12-10', expired: false, notes: 'Cliente pediu urgência interna',
+  printPlates: 2, estimatedMinutes: 330, deliveryDays: 7, plannedStart: '2026-12-03T15:47:00.000Z', validUntil: '2026-12-10', expired: false, notes: 'Cliente pediu urgência interna',
   printer: { id: 'p', name: 'Impressora Secreta' }, user: { name: 'Vendedor' }, createdAt: '2026-11-25T12:00:00.000Z', sentAt: null, decidedAt: null, productionOrder: null,
   discountPercent: '10', paymentMethodId: 'm', paymentName: 'Pix', feePercent: '3.5', customFee: false,
-  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', imageFileId: null, quantity: '32', salePrice: '16', total: '512', marginPercent: '41.37' }],
+  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', imageFileId: null, colors: ['Branco', 'Dourado'], quantity: '32', salePrice: '16', total: '512', marginPercent: '41.37' }],
+  colors: [{ id: 'c', label: 'Filamento · PLA · Dourado', brand: { id: 'b', sku: 'PLA-DOURADO-X', name: 'Rolo Premium', brand: 'Marca Sigilosa', symbol: 'g', block: null, needed: '123', free: '987' } }],
   expenses: [{ title: 'Frete do insumo', value: '9.91' }],
   sale: { gross: '512', discount: '51.2', total: '460.8', fee: '16.128', net: '444.672', profit: '213.47', marginPercent: '46.33' },
   budget: {
@@ -99,23 +145,23 @@ const fullQuote = (values = {}) => ({
   },
   ...values,
 });
-const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, footer: 'Obrigado pela preferência' };
+const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, notes: null, footer: 'Obrigado pela preferência' };
 
 test('the customer quote shows the sale and never a cost, input, margin or internal note', async () => {
   const report = quoteReport(fullQuote(), letterhead, null, new Date('2026-11-25T12:00:00Z'));
   const text = JSON.stringify(report);
-  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', 'Impressora Secreta', 'urgência interna',
+  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', '03/12/2026', '2026-12-03', ':47', 'Marca Sigilosa', 'PLA-DOURADO-X', 'Rolo Premium', '987', 'Impressora Secreta', 'urgência interna',
     '238', '221', '7,77', '7,46', '13,97', '41,37', '46,33', '49,22', '213', '444', '16,13', '9,91']) {
     assert.ok(!text.includes(hidden), 'O PDF do cliente mostrou ' + hidden);
   }
-  const pedido = report.sections.find(section => section.heading === 'Pedido').table.rows;
-  assert.deepEqual(pedido, [
-    ['Produto', 'Estatueta'], ['Tamanho', '15 cm'], ['Cores', 'Dourado'], ['Quantidade', '32 un'], ['Tempo estimado', '2 placas · 5 h 30 min'], ['Prazo de entrega', '7 dias'],
-  ]);
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', 'Branco, Dourado', '32 un', 'R$ 16,00', 'R$ 512,00']]);
+  assert.deepEqual(section('Detalhes do pedido').table.rows, [['Tamanho', '15 cm'], ['Cores', 'Dourado']]);
+  assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '2 placas · 5 h 30 min'], ['Prazo de entrega', '7 dias']]);
   const total = report.sections.find(section => section.total).total;
   assert.equal(total.label, 'VALOR TOTAL');
   assert.match(total.value, /460,80/);
-  assert.deepEqual(total.lines.map(([label]) => label), ['Valor por unidade', 'Quantidade', 'Subtotal', 'Desconto (10%)']);
+  assert.deepEqual(total.lines.map(([label]) => label), ['Subtotal', 'Desconto (10%)']);
   assert.equal(report.status, 'Válido até 10/12/2026');
   assert.equal(report.footer, 'Obrigado pela preferência');
   assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
@@ -123,16 +169,117 @@ test('the customer quote shows the sale and never a cost, input, margin or inter
 
 test('a quote with several products lists each line, and no discount means no discount line', () => {
   const items = [
-    { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, quantity: '2', salePrice: '10.5', total: '21' },
-    { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, quantity: '1', salePrice: '30', total: '30' },
+    { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, colors: [], quantity: '2', salePrice: '10.5', total: '21' },
+    { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, colors: [], quantity: '1', salePrice: '30', total: '30' },
   ];
-  const report = quoteReport(fullQuote({ items, discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
-  const rows = report.sections.find(section => section.heading === 'Pedido').table.rows;
-  assert.deepEqual(rows.slice(0, 2), [['Produto 1', 'Vaso · 2 un'], ['Produto 2', 'Placa · 1 un']]);
-  assert.ok(!rows.some(([label]) => label === 'Prazo de entrega' || label === 'Quantidade'));
-  const total = report.sections.find(section => section.total).total;
-  assert.equal(total.lines.length, 2);
-  assert.ok(!total.lines.some(([label]) => label.startsWith('Desconto')));
+  const report = quoteReport(fullQuote({ items, details: [], discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [
+    ['1', 'Vaso', '2 un', 'R$ 10,50', 'R$ 21,00'], ['2', 'Placa', '1 un', 'R$ 30,00', 'R$ 30,00'],
+  ]);
+  assert.equal(section('Detalhes do pedido'), undefined);
+  assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '5 h 30 min']]);
+  assert.deepEqual(report.sections.find(item => item.total).total.lines, []);
+});
+
+const { colorBrands, colorSelections } = load('../web/color-choice.ts', __filename);
+
+test('each color starts on its first brand, keeps a valid choice and warns about the balance', () => {
+  const brand = (id, free) => ({ id, sku: id, name: id, brand: null, ...(free === undefined ? {} : { free }) });
+  const colors = [
+    { id: 'red', label: 'Vermelho', symbol: 'g', brands: [brand('x', '100'), brand('y', '40')] },
+    { id: 'white', label: 'Branco', symbol: 'g', brands: [] },
+    { id: 'blue', label: 'Azul', symbol: 'g', brands: [brand('z', '5')] },
+  ];
+  const products = [
+    { id: 'a', name: 'A', exactInputIds: [], colors: [{ id: 'red', needed: '10.1' }] },
+    { id: 'b', name: 'B', exactInputIds: ['x'], colors: [{ id: 'red', needed: '2' }, { id: 'white', needed: '1' }] },
+  ];
+  const rows = [{ productId: 'a', quantity: '3' }, { productId: '', quantity: '' }];
+  const select = (lines, chosen = {}, list = colors) => colorSelections(lines, products, list, chosen);
+  assert.deepEqual(select(rows).map(row => [row.color.id, row.brand.id, row.missing]), [['red', 'x', null]]);
+  assert.equal(select(rows, { red: 'y' })[0].brand.id, 'y');
+  assert.equal(select(rows, { red: 'gone' })[0].brand.id, 'x');
+  // Both products share the color: 4.5 × 10.1 + 2 × 2 = 49.45. Brand x is an exact input of B, so only y is left, with 40.
+  const shared = select([{ productId: 'a', quantity: '4,5' }, { productId: 'b', quantity: '2' }], { red: 'x' });
+  assert.deepEqual(shared.map(row => [row.color.id, row.brands.map(item => item.id), row.products, row.missing]), [['red', ['y'], ['A', 'B'], 9.45], ['white', [], ['B'], null]]);
+  assert.deepEqual(colorBrands(shared), [{ colorInputId: 'red', inputId: 'y' }]);
+  // Without stock:view neither the balance nor the consumption arrives, so there is no warning.
+  const hidden = colorSelections(rows, [{ id: 'a', name: 'A', colors: [{ id: 'red' }] }], [{ ...colors[0], brands: [brand('x')] }], {});
+  assert.deepEqual([hidden[0].brand.id, hidden[0].missing], ['x', null]);
+});
+
+const { expensesSummary, saleSummary } = load('../web/format.ts', __filename);
+
+test('a folded block sums up what it holds', () => {
+  assert.equal(expensesSummary([]), 'Nenhuma despesa');
+  assert.equal(expensesSummary(['']).replace(/\s/g, ' '), '1 despesa · R$ 0,00');
+  assert.equal(expensesSummary(['10,5', '24.50']).replace(/\s/g, ' '), '2 despesas · R$ 35,00');
+  const sale = values => saleSummary({ discount: '', notes: '', ...values }).replace(/\s/g, ' ');
+  assert.equal(sale({}), 'Nada informado');
+  assert.equal(sale({ discount: '0', notes: '  ' }), 'Nada informado');
+  assert.equal(sale({ total: 63, payment: 'Pix', discount: '10', notes: 'Urgente' }), 'Total R$ 63,00 · Pix · 10% de desconto · com observação');
+});
+
+test('the company notes come right after the total, one line each, and only when filled', () => {
+  const headings = notes => quoteReport(fullQuote(), { ...letterhead, notes }, null).sections.map(section => section.heading);
+  assert.deepEqual(headings('Pix: chave@exemplo.com').slice(-2), ['Valores', 'Pagamento e observações']);
+  for (const empty of [null, '', ' \n ']) assert.equal(headings(empty).at(-1), 'Valores');
+  const report = quoteReport(fullQuote(), { ...letterhead, notes: 'Pix: chave@exemplo.com\r\n\r\nTitular: Lar&Stock3D' }, null);
+  assert.deepEqual(report.sections.at(-1).notes, ['Pix: chave@exemplo.com', 'Titular: Lar&Stock3D']);
+});
+
+/** Every text of the PDF with where it starts and ends, read back from the page content. */
+async function placedTexts(bytes) {
+  const { PDFRawStream, StandardFonts, decodePDFRawStream } = require('pdf-lib');
+  const doc = await PDFDocument.load(bytes);
+  const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+  return doc.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFRawStream).flatMap(([, object], page) => {
+    const content = Buffer.from(decodePDFRawStream(object).decode()).toString('latin1');
+    return [...content.matchAll(/\/\S+ ([\d.]+) Tf[\s\S]*?1 0 0 1 ([\d.]+) ([\d.]+) Tm\s*<([0-9A-F]+)> Tj/g)].map(([, size, x, , hex]) => {
+      const text = Buffer.from(hex, 'hex').toString('latin1');
+      return { page, text, start: Number(x), end: Number(x) + font.widthOfTextAtSize(text, Number(size)) };
+    });
+  });
+}
+
+test('a short section never splits between pages, and a title never stays alone', async () => {
+  const fields = ['Bruto', 'Desconto', 'Total', 'Pagamento', 'Taxa', 'Resultado'].map(label => [label, 'R$ 1,00']);
+  const last = {
+    fields: { section: { heading: 'Venda', fields }, together: ['Venda', 'Bruto', 'Resultado'] },
+    total: { section: { heading: 'Valores', notes: ['Válido'], total: { lines: [['Subtotal', 'R$ 1,00']], label: 'VALOR TOTAL', value: 'R$ 1,00' } }, together: ['Valores', 'Subtotal', 'VALOR TOTAL'] },
+    table: { section: { heading: 'Produtos', table: { writable: true, columns: [{ label: 'Nome' }, { label: 'Boas' }], rows: [['Primeira', ''], ['Segunda', '']] } }, together: ['Produtos', 'Nome', 'Primeira'] },
+  };
+  for (const [name, { section, together }] of Object.entries(last)) {
+    const pages = new Set();
+    // Each extra line pushes the section a little further down, until it no longer fits.
+    for (let count = 28; count <= 46; count++) {
+      const texts = await placedTexts(await renderPdf({ title: 'T', status: 'S', generated: 'G', sections: [{ heading: 'Início', notes: Array(count).fill('linha') }, section] }));
+      const found = together.map(text => texts.find(item => item.text === text).page);
+      assert.equal(new Set(found).size, 1, name + ' com ' + count + ' linhas: ' + found);
+      pages.add(found[0]);
+    }
+    assert.equal(pages.size, 2, name + ' deveria mudar de página durante o teste');
+  }
+  // A long section starts right where it is and continues on the next page, instead of leaving the first one empty.
+  const long = await placedTexts(await renderPdf({ title: 'T', status: 'S', generated: 'G', sections: [{ heading: 'Longa', notes: Array.from({ length: 50 }, (_, index) => 'linha ' + index) }] }));
+  const pageOf = text => long.find(item => item.text === text).page;
+  assert.equal(pageOf('Longa'), pageOf('G'));
+  assert.equal(pageOf('linha 0'), pageOf('G'));
+  assert.notEqual(pageOf('linha 49'), pageOf('G'));
+});
+
+test('a long label beside the total never runs over its value', async () => {
+  const label = 'CHAVEIRO NOME PERSONALIZAVEL EM DUAS LINHAS 60mm - VERMELHO E BRANCO (5 UN)';
+  const texts = await placedTexts(await renderPdf({
+    title: 'Teste', status: 'Teste', generated: 'Hoje',
+    sections: [{ heading: 'Valores', total: { lines: [[label, 'R$ 17,50']], label: 'VALOR TOTAL', value: 'R$ 99,00' } }],
+  }));
+  const value = texts.find(item => item.text === 'R$ 17,50');
+  const parts = texts.filter(item => label.includes(item.text));
+  assert.ok(parts.length > 1);
+  assert.equal(parts.map(item => item.text).join(' '), label);
+  for (const part of parts) assert.ok(part.end < value.start, part.text);
 });
 
 test('text wraps by words and breaks a word only when it is too long', () => {
