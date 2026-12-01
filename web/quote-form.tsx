@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { ColorBrands } from './color-brands';
+import { colorBrands, colorSelections } from './color-choice';
 import { saleEstimate, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
@@ -25,6 +27,8 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const [rows, setRows] = useState<LineRow[]>(() => quote ? quote.items.map((item, key) => ({
     key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent ?? '',
   })) : [blankLine(0)]);
+  const [brands, setBrands] = useState<Record<string, string>>(() =>
+    Object.fromEntries((quote?.colors ?? []).flatMap(color => color.brand ? [[color.id, color.brand.id]] : [])));
   const [details, setDetails] = useState<DetailRow[]>(() => (quote?.details ?? []).map((row, key) => ({ key, ...row })));
   const [expenses, setExpenses] = useState<ExpenseRow[]>(() => (quote?.expenses ?? []).map((row, key) => ({ key, ...row })));
   const [hours, setHours] = useState(() => quote && quote.estimatedMinutes >= 60 ? String(Math.floor(quote.estimatedMinutes / 60)) : '');
@@ -40,6 +44,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     ? [...view.paymentMethods, { id: quote.paymentMethodId, name: quote.paymentName ?? 'Forma inativa', feePercent: quote.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(quote?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
     .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent }))];
+  const selections = colorSelections(rows, view.products, view.colors, brands);
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
   const timeSuggestion = !hours.trim() && !minutes.trim()
@@ -56,6 +61,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       customerName: text('customerName'), customerContact: text('customerContact'), title: text('title'), description: text('description'),
       details: details.map(({ label, value }) => ({ label, value })),
       printPlates: wholeOrNull(text('printPlates'), 'as placas'), deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
+      colorBrands: colorBrands(selections),
       estimatedMinutes, validUntil: text('validUntil'), printerId: text('printerId'), notes: text('notes'),
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
@@ -77,6 +83,8 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     <label>Descrição<textarea name="description" rows={3} maxLength={2000} defaultValue={quote?.description ?? undefined} />
       <span className="hint">Aparece no PDF, abaixo do título.</span></label>
     <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired />
+    <ColorBrands selections={selections} chosen={brands} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
+      hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
     <h3>Detalhes para o cliente</h3>
     <p className="hint">Linhas livres da tabela do PDF, como tamanho, cores e personalização.</p>
     {details.map((row, index) => <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) auto' }} key={row.key}>

@@ -90,7 +90,8 @@ const fullQuote = (values = {}) => ({
   printPlates: 2, estimatedMinutes: 330, deliveryDays: 7, validUntil: '2026-12-10', expired: false, notes: 'Cliente pediu urgência interna',
   printer: { id: 'p', name: 'Impressora Secreta' }, user: { name: 'Vendedor' }, createdAt: '2026-11-25T12:00:00.000Z', sentAt: null, decidedAt: null, productionOrder: null,
   discountPercent: '10', paymentMethodId: 'm', paymentName: 'Pix', feePercent: '3.5', customFee: false,
-  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', imageFileId: null, quantity: '32', salePrice: '16', total: '512', marginPercent: '41.37' }],
+  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', imageFileId: null, colors: ['Branco', 'Dourado'], quantity: '32', salePrice: '16', total: '512', marginPercent: '41.37' }],
+  colors: [{ id: 'c', label: 'Filamento · PLA · Dourado', brand: { id: 'b', sku: 'PLA-DOURADO-X', name: 'Rolo Premium', brand: 'Marca Sigilosa', symbol: 'g', block: null, needed: '123', free: '987' } }],
   expenses: [{ title: 'Frete do insumo', value: '9.91' }],
   sale: { gross: '512', discount: '51.2', total: '460.8', fee: '16.128', net: '444.672', profit: '213.47', marginPercent: '46.33' },
   budget: {
@@ -104,12 +105,12 @@ const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, n
 test('the customer quote shows the sale and never a cost, input, margin or internal note', async () => {
   const report = quoteReport(fullQuote(), letterhead, null, new Date('2026-11-25T12:00:00Z'));
   const text = JSON.stringify(report);
-  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', 'Impressora Secreta', 'urgência interna',
+  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', 'Marca Sigilosa', 'PLA-DOURADO-X', 'Rolo Premium', '987', 'Impressora Secreta', 'urgência interna',
     '238', '221', '7,77', '7,46', '13,97', '41,37', '46,33', '49,22', '213', '444', '16,13', '9,91']) {
     assert.ok(!text.includes(hidden), 'O PDF do cliente mostrou ' + hidden);
   }
   const section = heading => report.sections.find(item => item.heading === heading);
-  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', '32 un', 'R$ 16,00', 'R$ 512,00']]);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', 'Branco, Dourado', '32 un', 'R$ 16,00', 'R$ 512,00']]);
   assert.deepEqual(section('Detalhes do pedido').table.rows, [['Tamanho', '15 cm'], ['Cores', 'Dourado']]);
   assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '2 placas · 5 h 30 min'], ['Prazo de entrega', '7 dias']]);
   const total = report.sections.find(section => section.total).total;
@@ -123,8 +124,8 @@ test('the customer quote shows the sale and never a cost, input, margin or inter
 
 test('a quote with several products lists each line, and no discount means no discount line', () => {
   const items = [
-    { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, quantity: '2', salePrice: '10.5', total: '21' },
-    { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, quantity: '1', salePrice: '30', total: '30' },
+    { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, colors: [], quantity: '2', salePrice: '10.5', total: '21' },
+    { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, colors: [], quantity: '1', salePrice: '30', total: '30' },
   ];
   const report = quoteReport(fullQuote({ items, details: [], discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
   const section = heading => report.sections.find(item => item.heading === heading);
@@ -134,6 +135,33 @@ test('a quote with several products lists each line, and no discount means no di
   assert.equal(section('Detalhes do pedido'), undefined);
   assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '5 h 30 min']]);
   assert.deepEqual(report.sections.find(item => item.total).total.lines, []);
+});
+
+const { colorBrands, colorSelections } = load('../web/color-choice.ts', __filename);
+
+test('each color starts on its first brand, keeps a valid choice and warns about the balance', () => {
+  const brand = (id, free) => ({ id, sku: id, name: id, brand: null, ...(free === undefined ? {} : { free }) });
+  const colors = [
+    { id: 'red', label: 'Vermelho', symbol: 'g', brands: [brand('x', '100'), brand('y', '40')] },
+    { id: 'white', label: 'Branco', symbol: 'g', brands: [] },
+    { id: 'blue', label: 'Azul', symbol: 'g', brands: [brand('z', '5')] },
+  ];
+  const products = [
+    { id: 'a', name: 'A', exactInputIds: [], colors: [{ id: 'red', needed: '10.1' }] },
+    { id: 'b', name: 'B', exactInputIds: ['x'], colors: [{ id: 'red', needed: '2' }, { id: 'white', needed: '1' }] },
+  ];
+  const rows = [{ productId: 'a', quantity: '3' }, { productId: '', quantity: '' }];
+  const select = (lines, chosen = {}, list = colors) => colorSelections(lines, products, list, chosen);
+  assert.deepEqual(select(rows).map(row => [row.color.id, row.brand.id, row.missing]), [['red', 'x', null]]);
+  assert.equal(select(rows, { red: 'y' })[0].brand.id, 'y');
+  assert.equal(select(rows, { red: 'gone' })[0].brand.id, 'x');
+  // Both products share the color: 4.5 × 10.1 + 2 × 2 = 49.45. Brand x is an exact input of B, so only y is left, with 40.
+  const shared = select([{ productId: 'a', quantity: '4,5' }, { productId: 'b', quantity: '2' }], { red: 'x' });
+  assert.deepEqual(shared.map(row => [row.color.id, row.brands.map(item => item.id), row.products, row.missing]), [['red', ['y'], ['A', 'B'], 9.45], ['white', [], ['B'], null]]);
+  assert.deepEqual(colorBrands(shared), [{ colorInputId: 'red', inputId: 'y' }]);
+  // Without stock:view neither the balance nor the consumption arrives, so there is no warning.
+  const hidden = colorSelections(rows, [{ id: 'a', name: 'A', colors: [{ id: 'red' }] }], [{ ...colors[0], brands: [brand('x')] }], {});
+  assert.deepEqual([hidden[0].brand.id, hidden[0].missing], ['x', null]);
 });
 
 test('the company notes come right after the total, one line each, and only when filled', () => {

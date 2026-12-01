@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Wrench, X } from 'lucide-react';
+import type { ColorChoice, ColoredProduct } from './color-choice';
 import { decimal, duration, productsSummary, suggestedConsumption } from './format';
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
@@ -37,7 +38,8 @@ export type OrdersView = {
   orders: Order[]; page: number; pageSize: number; total: number; printers: { id: string; name: string }[]; filterPrinters: { id: string; name: string }[];
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
   inputs: { id: string; sku: string; name: string; symbol: string; familyId: string; typeId: string; groupId: string | null; colorId: string | null }[];
-  products: { id: string; sku: string; name: string; symbol: string; printMinutes?: string | null; salePrice?: string | null; marginPercent?: string | null }[];
+  colors: ColorChoice[];
+  products: (ColoredProduct & { sku: string; symbol: string; printMinutes?: string | null; salePrice?: string | null; marginPercent?: string | null })[];
 };
 /** The values only come with stock:view. */
 type PreviewItem = { productId: string; sku: string; name: string; symbol: string; good: string; lost: string; unitCost?: string | null; fullUnitCost?: string; lossCost?: string };

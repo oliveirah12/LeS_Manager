@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
 import { decimal, duration, productsSummary } from './format';
 import { loadReportImage } from './pdf';
@@ -143,6 +144,18 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   </>;
 }
 
+/** What may stop the print later does not stop the approval. A brand that can no longer fill its color does. */
+function ColorWarnings({ quote }: { quote: Quote }) {
+  return <>{quote.colors.map(({ id, label, brand }) => {
+    if (!brand) return null;
+    if (brand.block) return <p className="alert" role="alert" key={id}>{brand.block} Edite o orçamento antes de aprovar.</p>;
+    const missing = brand.needed && brand.free ? missingBalance(Number(brand.needed), Number(brand.free)) : null;
+    return missing !== null && <div className="info" role="status" key={id}>
+      <strong>Saldo insuficiente de {brandName(brand)} ({label}):</strong> faltam {quantity(String(missing))} {brand.symbol}.
+      Você pode aprovar, mas a impressão só começa com saldo.</div>;
+  })}</>;
+}
+
 /** Approving books the printer, so it asks for the start in the same calendar as the orders. */
 function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void; done: (text: string) => Promise<void> }) {
   const [plannedStart, setPlannedStart] = useState('');
@@ -160,6 +173,7 @@ function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void;
       <div><dt>Produtos</dt><dd>{summary(quote)}</dd></div>
     </dl>
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
+    <ColorWarnings quote={quote} />
     <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} keepValue={false} />
   </ModalForm>;
 }
@@ -199,7 +213,7 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       {quote.notes && <div><dt>Observação interna</dt><dd>{quote.notes}</dd></div>}
     </dl>
     {budget && <>
-      <div className="info"><strong>Custo estimado.</strong> Usa o custo médio dos insumos, a impressora e a tarifa de agora, como o orçamento da ordem planejada.</div>
+      <div className="info"><strong>Custo estimado.</strong> Usa o custo médio dos insumos e das marcas escolhidas, a impressora e a tarifa de agora, como o orçamento da ordem planejada.</div>
       {budget.partialCost && <div className="info" role="alert"><strong>Custo parcial.</strong> Sem custo registrado: {budget.missingCost.join(', ')}.</div>}
       <dl className="dl">
         <div><dt>Insumos</dt><dd>≈ {brl(budget.materialCost)}</dd></div>
@@ -222,6 +236,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
           ] : []),
         ];
       })} />
+    {quote.colors.length > 0 && <Table responsive={false} columns={['Cor', 'Marca']}
+      rows={quote.colors.map(({ label, brand }) => [label, by(brand?.sku, brand ? brandName(brand) : 'Média das marcas; escolhida ao aprovar')])} />}
     {quote.expenses.length > 0 && <Table responsive={false} columns={['Despesa', { label: 'Valor', end: true }]}
       rows={quote.expenses.map(row => [row.title, by(row.value, brl(row.value))])} />}
     {quote.sale && <>

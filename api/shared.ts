@@ -24,6 +24,9 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 export const nameField = z.string().trim().min(1, 'Informe um valor').max(160);
 export const idField = z.uuid();
 /** Reads "column:asc" or "column:desc", accepting only the listed columns. */
+/** Balances and costs use the base unit of the product's family, so its symbol is the one to show. */
+export const symbolOf = (product: { unit: { symbol: string; family: { units: { symbol: string }[] } } }) => product.unit.family.units[0]?.symbol ?? product.unit.symbol;
+
 export function sortField<K extends string>(keys: readonly K[]) {
   const allowed = new Set(keys.flatMap(key => [key + ':asc', key + ':desc']));
   return z.string().refine(value => allowed.has(value), 'Ordenação inválida').transform(value => {

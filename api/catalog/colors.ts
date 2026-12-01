@@ -55,8 +55,9 @@ export async function ensureColorInput(tx: Prisma.TransactionClient, color: Colo
   return found ?? tx.colorInput.create({ data: color, select: colorLabelSelect });
 }
 
-const memberSelect = {
-  id: true, sku: true, typeId: true, groupId: true, colorId: true, quantity: true, currentCost: true, lastPurchaseExpense: true, unit: { select: { familyId: true } },
+export const memberSelect = {
+  id: true, sku: true, name: true, brand: { select: { name: true } }, typeId: true, groupId: true, colorId: true, quantity: true, currentCost: true, lastPurchaseExpense: true,
+  unit: { select: { familyId: true, symbol: true, family: { select: { units: { where: { isBase: true }, select: { symbol: true } } } } } },
 } as const satisfies Prisma.ProductSelect;
 export type ColorMember = Prisma.ProductGetPayload<{ select: typeof memberSelect }>;
 type StoredColor = ColorKey & { id: string; familyId: string };

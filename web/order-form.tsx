@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { ColorBrands } from './color-brands';
+import { colorBrands, colorSelections } from './color-choice';
 import { saleEstimate, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
@@ -59,6 +61,7 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const [typedExpenses, setTypedExpenses] = useState<Record<string, string | null>>({});
   // Only a color the person touched is sent. Its brands then replace the ones in the order.
   const [splits, setSplits] = useState<Record<string, Brand[]>>({});
+  const [newBrands, setNewBrands] = useState<Record<string, string>>({});
   const closePanel = useClosePanel();
   const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
   const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
@@ -75,6 +78,11 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const productIds = rows.map(row => row.productId);
   const orderInputs = exactInputs(order?.inputs ?? [], productIds);
   const colors = colorGroups(order?.inputs ?? [], productIds);
+  // Products entering the order choose a brand per color, starting from the one the order already uses.
+  // Once someone types the split of a color, it covers these products too.
+  const entering = rows.filter(row => !order?.items.some(item => item.productId === row.productId));
+  const chosenBrands = { ...Object.fromEntries(colors.map(group => [group.id, group.brands[0].inputId])), ...newBrands };
+  const selections = colorSelections(entering, view.products, view.colors, chosenBrands).filter(({ color }) => !splits[color.id]);
   const inputExpenses = (order?.expenses ?? []).filter(row => row.source === 'INPUT' && (order?.inputs ?? []).some(input => input.inputId === row.inputId
     && input.parts.some(part => productIds.includes(part.productId))));
   const brandsOf = (group: ColorGroup) => splits[group.id] ?? group.brands.map((brand, key) => ({ key, inputId: brand.inputId, planned: String(brand.planned) }));
@@ -101,7 +109,7 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
       inputExpenses: inputExpenses.filter(row => typedExpenses[row.inputId!] !== undefined).map(row => ({ inputId: row.inputId, value: typedExpenses[row.inputId!]?.trim() || null })),
     } : {};
     await api('production/orders' + (order ? '/' + order.id : ''), {
-      ...edits,
+      ...edits, colorBrands: colorBrands(selections),
       printerId: values.get('printerId'), plannedStart: sameSchedule ? order!.plannedStart : new Date(plannedStart).toISOString(), estimatedMinutes, notes: String(values.get('notes') ?? ''),
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
@@ -135,6 +143,10 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
     <p className="hint" role="status">{expectedEnd ? <>Término previsto: <strong>{dateTime(expectedEnd)}</strong></> : 'Informe o início e o tempo para calcular o término.'}</p>
     <h3>Produtos da impressão</h3>
     <ProductLines rows={rows} setRows={setRows} products={products} estimates={order?.budget?.items} seeCosts={seeCosts} scope="esta ordem" />
+    <ColorBrands selections={selections} chosen={chosenBrands} choose={(colorId, inputId) => setNewBrands(items => ({ ...items, [colorId]: inputId }))}
+      title={order ? 'Cores dos produtos novos' : 'Cores e marcas'}
+      hint={'A marca com mais saldo livre já vem escolhida. ' + (order ? 'Nas cores que já estão na ordem, a sugestão é a marca em uso.'
+        : 'Para dividir uma cor entre marcas, edite a ordem planejada.')} />
     {orderInputs.length > 0 && <>
       <h3>Insumos</h3>
       <p className="hint">Troque por outro insumo da mesma família ou ajuste o total. Produtos novos usam a ficha técnica ao salvar.</p>

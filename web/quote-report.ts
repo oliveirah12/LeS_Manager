@@ -1,5 +1,5 @@
 import { brl, decimal, displayDate, duration, quantity } from './format';
-import type { Report, ReportBrand, ReportColumn, ReportImage, ReportSection } from './pdf';
+import type { Report, ReportBrand, ReportImage, ReportSection } from './pdf';
 import type { Quote } from './quote-types';
 
 /**
@@ -9,16 +9,25 @@ import type { Quote } from './quote-types';
 export type CustomerQuote = Pick<Quote,
   'number' | 'customerName' | 'customerContact' | 'title' | 'description' | 'details' | 'printPlates' | 'estimatedMinutes' | 'deliveryDays' | 'validUntil' | 'discountPercent'
 > & {
-  items: Pick<Quote['items'][number], 'productId' | 'name' | 'symbol' | 'quantity' | 'salePrice' | 'total'>[];
+  items: Pick<Quote['items'][number], 'productId' | 'name' | 'colors' | 'symbol' | 'quantity' | 'salePrice' | 'total'>[];
   sale: Pick<NonNullable<Quote['sale']>, 'gross' | 'discount' | 'total'> | null;
 };
 
 const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
-/** The priced items of a quote. Details often point to one by its number, as in "Item 2". */
-export const quoteItemColumns: ReportColumn[] = [
-  { label: 'Item', weight: .6 }, { label: 'Produto', weight: 4 }, { label: 'Quantidade', end: true, weight: 1.2 },
-  { label: 'Valor unitário', end: true, weight: 1.4 }, { label: 'Total', end: true, weight: 1.4 },
-];
+/** The priced items of a quote. Details often point to one by its number, as in "Item 2". The customer reads each color, never its brand. */
+export function quoteItemsTable(items: CustomerQuote['items']): NonNullable<ReportSection['table']> {
+  const colored = items.some(item => item.colors.length);
+  return {
+    columns: [
+      { label: 'Item', weight: .6 }, { label: 'Produto', weight: colored ? 3.2 : 4 }, ...(colored ? [{ label: 'Cores', weight: 1.4 }] : []),
+      { label: 'Quantidade', end: true, weight: 1.2 }, { label: 'Valor unitário', end: true, weight: 1.4 }, { label: 'Total', end: true, weight: 1.4 },
+    ],
+    rows: items.map((item, index) => [
+      String(index + 1), item.name, ...(colored ? [item.colors.join(', ') || '—'] : []),
+      quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(item.total),
+    ]),
+  };
+}
 
 /** Each line typed stays a line in the PDF. Blank ones are left out. */
 const textLines = (text: string | null) => (text ?? '').split(/\r?\n/).filter(line => line.trim());
@@ -43,15 +52,7 @@ export function quoteReport(
     sections: [
       { heading: 'Cliente', fields: [['Nome', quote.customerName], ...(quote.customerContact ? [['Contato', quote.customerContact] as [string, string]] : [])] },
       { heading: quote.title, notes: textLines(quote.description), image },
-      {
-        heading: 'Produtos',
-        table: {
-          columns: quoteItemColumns,
-          rows: quote.items.map((item, index) => [
-            String(index + 1), item.name, quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(item.total),
-          ]),
-        },
-      },
+      { heading: 'Produtos', table: quoteItemsTable(quote.items) },
       ...(quote.details.length ? [{
         heading: 'Detalhes do pedido',
         table: { columns: [{ label: 'Descrição', weight: 1 }, { label: 'Detalhes', weight: 2 }], rows: quote.details.map(row => [row.label, row.value]) },

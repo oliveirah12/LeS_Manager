@@ -1664,6 +1664,41 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(balances.map(row => [row.id, row.quantity.toString()]).sort(), [[brandAProduct.id, '900'], [brandBProduct.id, '2850']].sort());
     const movements = await db.movement.findMany({ where: { productionOrderId: order.id, productId: { in: [brandAProduct.id, brandBProduct.id] } }, select: { productId: true, unitCost: true } });
     assert.deepEqual(movements.map(row => [row.productId, row.unitCost.toString()]).sort(), [[brandAProduct.id, '0.1'], [brandBProduct.id, '0.14']].sort());
+
+    // A new order takes the chosen brand even though the other one has more balance.
+    const chosenA = [{ colorInputId, inputId: brandAProduct.id }];
+    const direct = expectStatus(await post('/production/orders', { ...plan, plannedStart: '2027-03-02T10:00:00.000Z', colorBrands: chosenA }), 201);
+    assert.deepEqual(direct.inputs.map(input => [input.inputId, input.planned]), [[brandAProduct.id, '250']]);
+    const orderAudit = await waitForAuditEvent({ action: 'Criar ordem de produção' }, event => event.details.after?.Ordem === direct.number);
+    assert.match(orderAudit.details.after.Insumos[0], /COR-PLA-A/);
+
+    // The quote costs its chosen brand, 250 × 0.10, and hands it to the order.
+    const seller = await session('COR-VENDE', ['quotes:operate']);
+    const quoteBody = (extra = {}) => ({ customerName: 'Cliente', title: 'Peças', estimatedMinutes: 60, printerId: printer.id, items: [{ productId: piece.id, quantity: '10', salePrice: '9' }], ...extra });
+    const quote = (colorBrands, caller = admin) => caller('/quotes', { method: 'POST', body: quoteBody({ colorBrands }) });
+    expectStatus(await quote([...chosenA, ...chosenA]), 400);
+    expectStatus(await quote([{ colorInputId: brandAProduct.id, inputId: brandAProduct.id }]), 400);
+    expectStatus(await quote([{ colorInputId, inputId: piece.id }]), 409);
+    const quoted = expectStatus(await quote(chosenA), 201);
+    assert.deepEqual([quoted.budget.materialCost, quoted.items[0].colors], ['25', [black.name]]);
+    assert.deepEqual([quoted.colors[0].brand.id, quoted.colors[0].brand.needed, quoted.colors[0].brand.free, quoted.colors[0].brand.block], [brandAProduct.id, '250', '900', null]);
+    // Leaving the brands out of an edit keeps them, and a seller chooses a brand without seeing its balance.
+    assert.equal(expectStatus(await admin('/quotes/' + quoted.id, { method: 'PATCH', body: quoteBody() }), 200).colors[0].brand.id, brandAProduct.id);
+    const sellerView = expectStatus(await seller('/quotes?search=' + quoted.number), 200);
+    const choice = sellerView.colors.find(row => row.id === colorInputId);
+    assert.deepEqual(choice.brands.map(row => [row.id, 'free' in row]), [[brandBProduct.id, false], [brandAProduct.id, false]]);
+    assert.ok(!/"(free|needed)"/.test(JSON.stringify(sellerView)));
+    // A brand that no longer matches the color stops the approval, and nothing is created.
+    const recolor = colorId => admin('/catalog/products/' + brandAProduct.id, { method: 'PATCH', body: { name: 'COR-PLA-A', typeId: filamentType, colorId, groupId: pla.id, brandId: brandA.id } });
+    const otherColor = await reference('COR', 'AZUL');
+    const approve = () => admin('/quotes/' + quoted.id + '/approve', { method: 'POST', body: { plannedStart: '2027-03-03T10:00:00.000Z' } });
+    expectStatus(await recolor(otherColor.id), 200);
+    expectStatus(await approve(), 409);
+    assert.equal((await db.quote.findUniqueOrThrow({ where: { id: quoted.id } })).status, 'DRAFT');
+    expectStatus(await recolor(black.id), 200);
+    const approvedQuote = expectStatus(await approve(), 200);
+    const consumption = await db.productionConsumption.findMany({ where: { orderId: approvedQuote.productionOrder.id } });
+    assert.deepEqual(consumption.map(row => [row.inputId, row.colorInputId, row.planned.toString()]), [[brandAProduct.id, colorInputId, '250']]);
   });
 
   await t.test('orçamentos: acessos, custo oculto, aprovação gera a ordem e exclusão só do recusado', async () => {

@@ -6,12 +6,12 @@ import { z } from 'zod';
 import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
-import { Database, idField, nonnegative, parse, positive, serial, storedDecimal } from '../shared';
+import { Database, idField, nonnegative, parse, positive, serial, storedDecimal, symbolOf } from '../shared';
 import { allocate, averageCost, printerHourCost, productionCosting, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } from './correction-rules';
 import { suggestedExpense } from './expenses';
-import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, symbolOf } from './orders';
+import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder } from './orders';
 import { orderSale, saleFields } from './sale';
 
 export const correctionFields = z.object({
