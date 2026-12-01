@@ -389,6 +389,8 @@ model Quote {
   printPlates       Int?
   estimatedMinutes  Int
   deliveryDays      Int?
+  /// When the print may start. It is only a forecast and never books the printer.
+  plannedStart      DateTime?
   validUntil        DateTime      @db.Date
   printerId         String
   printer           Printer       @relation(fields: [printerId], references: [id])

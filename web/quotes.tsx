@@ -8,6 +8,7 @@ import { PdfViewer } from './pdf-viewer';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
+import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import {
   api, Badge, brl, by, dateTime, displayDate, Field, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
@@ -158,7 +159,9 @@ function ColorWarnings({ quote }: { quote: Quote }) {
 
 /** Approving books the printer, so it asks for the start in the same calendar as the orders. */
 function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void; done: (text: string) => Promise<void> }) {
-  const [plannedStart, setPlannedStart] = useState('');
+  // The forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
+  const [forecast] = useState(() => quote.plannedStart && { start: new Date(quote.plannedStart), past: new Date(quote.plannedStart) < new Date() });
+  const [plannedStart, setPlannedStart] = useState(() => forecast && !forecast.past ? localValue(forecast.start) : '');
   const [blocked, setBlocked] = useState('');
   return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Gera uma ordem de produção planejada com os itens, preços, desconto e despesas." label="Aprovar e criar ordem"
     close={close} action={async () => {
@@ -174,7 +177,8 @@ function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void;
     </dl>
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
     <ColorWarnings quote={quote} />
-    <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} keepValue={false} />
+    {forecast && forecast.past && <div className="info">O início previsto, {dateTime(forecast.start.toISOString())}, já passou. Escolha outro.</div>}
+    <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} />
   </ModalForm>;
 }
 
@@ -205,6 +209,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       <div><dt>Impressora</dt><dd>{quote.printer.name}</dd></div>
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates ? quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ') : ''}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
+      {/* After the approval, the order is what says when the print starts. */}
+      {quote.plannedStart && quote.status !== 'APPROVED' && <div><dt>Início previsto (sem reserva)</dt><dd>{dateTime(quote.plannedStart)}</dd></div>}
       <div><dt>Válido até</dt><dd>{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') ? ' (vencido)' : ''}</dd></div>
       <div><dt>Criado por</dt><dd>{quote.user.name} · {dateTime(quote.createdAt)}</dd></div>
       {quote.sentAt && <div><dt>Enviado em</dt><dd>{dateTime(quote.sentAt)}</dd></div>}

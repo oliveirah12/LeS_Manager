@@ -87,7 +87,7 @@ const { quoteReport } = load('../web/quote-report.ts', __filename);
 const fullQuote = (values = {}) => ({
   id: 'q', number: 7, status: 'SENT', actions: [], customerName: 'Maria Cliente', customerContact: '(11) 98888-0000', title: 'Estatueta decorativa',
   description: 'Peça pintada à mão', details: [{ label: 'Tamanho', value: '15 cm' }, { label: 'Cores', value: 'Dourado' }],
-  printPlates: 2, estimatedMinutes: 330, deliveryDays: 7, validUntil: '2026-12-10', expired: false, notes: 'Cliente pediu urgência interna',
+  printPlates: 2, estimatedMinutes: 330, deliveryDays: 7, plannedStart: '2026-12-03T15:47:00.000Z', validUntil: '2026-12-10', expired: false, notes: 'Cliente pediu urgência interna',
   printer: { id: 'p', name: 'Impressora Secreta' }, user: { name: 'Vendedor' }, createdAt: '2026-11-25T12:00:00.000Z', sentAt: null, decidedAt: null, productionOrder: null,
   discountPercent: '10', paymentMethodId: 'm', paymentName: 'Pix', feePercent: '3.5', customFee: false,
   items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', imageFileId: null, colors: ['Branco', 'Dourado'], quantity: '32', salePrice: '16', total: '512', marginPercent: '41.37' }],
@@ -105,7 +105,7 @@ const letterhead = { brand: { name: 'Lar&Stock3D', tagline: 'Impressão 3D' }, n
 test('the customer quote shows the sale and never a cost, input, margin or internal note', async () => {
   const report = quoteReport(fullQuote(), letterhead, null, new Date('2026-11-25T12:00:00Z'));
   const text = JSON.stringify(report);
-  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', 'Marca Sigilosa', 'PLA-DOURADO-X', 'Rolo Premium', '987', 'Impressora Secreta', 'urgência interna',
+  for (const hidden of ['Custo', 'custo', 'Margem', 'margem', 'Insumo', 'insumo', 'Resultado', 'Líquido', 'Taxa', 'Frete do insumo', '03/12/2026', '2026-12-03', ':47', 'Marca Sigilosa', 'PLA-DOURADO-X', 'Rolo Premium', '987', 'Impressora Secreta', 'urgência interna',
     '238', '221', '7,77', '7,46', '13,97', '41,37', '46,33', '49,22', '213', '444', '16,13', '9,91']) {
     assert.ok(!text.includes(hidden), 'O PDF do cliente mostrou ' + hidden);
   }

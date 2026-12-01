@@ -67,7 +67,7 @@ test('production routes require the production permission', () => {
 test('quote routes read with quotes:view, write with quotes:operate, and approving also needs production:operate', () => {
   const controller = require('../dist/api/quotes/quotes.js').QuoteController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 10);
+  assert.equal(routes.length, 11);
   const labels = {
     create: 'Criar orçamento', update: 'Editar orçamento', send: 'Enviar orçamento', reject: 'Recusar orçamento', approve: 'Aprovar orçamento', remove: 'Excluir orçamento',
   };

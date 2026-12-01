@@ -5,7 +5,9 @@ import { colorBrands, colorSelections } from './color-choice';
 import { saleEstimate, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
-import { api, Field, Form, Select, today, useClosePanel } from './ui';
+import { localValue } from './slots';
+import { StartPicker } from './start-picker';
+import { api, dateTime, Field, Form, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
 
@@ -33,11 +35,14 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const [expenses, setExpenses] = useState<ExpenseRow[]>(() => (quote?.expenses ?? []).map((row, key) => ({ key, ...row })));
   const [hours, setHours] = useState(() => quote && quote.estimatedMinutes >= 60 ? String(Math.floor(quote.estimatedMinutes / 60)) : '');
   const [minutes, setMinutes] = useState(() => quote && quote.estimatedMinutes % 60 ? String(quote.estimatedMinutes % 60) : '');
+  const [printerId, setPrinterId] = useState(quote?.printer.id ?? '');
+  const [plannedStart, setPlannedStart] = useState(() => quote?.plannedStart ? localValue(new Date(quote.plannedStart)) : '');
   const [discount, setDiscount] = useState(() => quote && Number(quote.discountPercent) > 0 ? quote.discountPercent : '');
   const [paymentId, setPaymentId] = useState(quote?.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => quote?.customFee ? quote.feePercent : '');
   const closePanel = useClosePanel();
   const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
+  const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
   // A quote may keep a printer, method or product that has since left the active lists.
   const printers = quote && !view.printers.some(row => row.id === quote.printer.id) ? [...view.printers, quote.printer] : view.printers;
   const payments = quote?.paymentMethodId && !view.paymentMethods.some(row => row.id === quote.paymentMethodId)
@@ -55,13 +60,13 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={quote ? 'Salvar alterações' : 'Criar orçamento'} cancel="Cancelar" action={async values => {
-    if (!Number.isInteger(estimatedMinutes) || estimatedMinutes <= 0) throw new Error('Informe o tempo de impressão em horas e minutos inteiros.');
+    if (!validTime) throw new Error('Informe o tempo de impressão em horas e minutos inteiros.');
     const text = (name: string) => String(values.get(name) ?? '');
     await api('quotes' + (quote ? '/' + quote.id : ''), {
       customerName: text('customerName'), customerContact: text('customerContact'), title: text('title'), description: text('description'),
       details: details.map(({ label, value }) => ({ label, value })),
       printPlates: wholeOrNull(text('printPlates'), 'as placas'), deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
-      colorBrands: colorBrands(selections),
+      colorBrands: colorBrands(selections), plannedStart: plannedStart ? new Date(plannedStart).toISOString() : null,
       estimatedMinutes, validUntil: text('validUntil'), printerId: text('printerId'), notes: text('notes'),
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
@@ -99,7 +104,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       onClick={() => setDetails(items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, label: '', value: '' }])}>
       <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
     <h3>Produção e prazo</h3>
-    <Select name="printerId" label="Impressora" options={printers} defaultValue={quote?.printer.id} />
+    <Select name="printerId" label="Impressora" options={printers} defaultValue={quote?.printer.id} onChange={setPrinterId} />
     <div className="form-grid">
       <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
       <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
@@ -112,6 +117,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
         setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
       }}>Usar sugestão</button>
     </div>}
+    <StartPicker forecast path="quotes/schedule" printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} />
+    <p className="hint" role="status">{plannedStart && validTime
+      ? <>Término previsto da impressão: <strong>{dateTime(new Date(new Date(plannedStart).getTime() + estimatedMinutes * 60000).toISOString())}</strong>. </> : null}
+      O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
     <div className="form-grid">
       <Field name="deliveryDays" label="Prazo de entrega (dias)" inputMode="numeric" required={false} defaultValue={quote?.deliveryDays?.toString()} />
       <Field name="validUntil" label="Válido até" type="date" defaultValue={quote?.validUntil ?? validitySuggestion(view.quoteValidityDays)}

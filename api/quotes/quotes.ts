@@ -16,7 +16,7 @@ import {
 } from '../production/brands';
 import { InputUse, suggestedExpense } from '../production/expenses';
 import { matchingProductIds, orderSearch } from '../production/order-search';
-import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe } from '../production/orders';
+import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
@@ -27,6 +27,7 @@ const detailField = z.object({
   label: z.string().trim().min(1, 'Informe o nome do detalhe').max(60, 'Use até 60 caracteres no nome do detalhe'),
   value: z.string().trim().min(1, 'Informe o valor do detalhe').max(300, 'Use até 300 caracteres no detalhe'),
 });
+const startField = z.iso.datetime().transform(value => new Date(value));
 const wholeField = (max: number, message: string) => z.number().int(message).min(1, message).max(max, message).nullable().default(null);
 export const quoteFields = z.object({
   customerName: nameField,
@@ -37,6 +38,8 @@ export const quoteFields = z.object({
   printPlates: wholeField(1000, 'Informe as placas em números inteiros, de 1 a 1.000'),
   estimatedMinutes: minutesField,
   deliveryDays: wholeField(365, 'Informe o prazo em dias inteiros, de 1 a 365'),
+  /** A forecast that never books the printer, so it may touch a busy time. Left out on an edit, it stays, and null clears it. */
+  plannedStart: startField.nullable().optional(),
   /** Left out on creation, the validity follows the company settings. */
   validUntil: z.iso.date().optional(),
   printerId: idField,
@@ -48,7 +51,7 @@ export const quoteFields = z.object({
   colorBrands: colorBrandsField.optional(),
 });
 type QuoteData = z.infer<typeof quoteFields>;
-const approveFields = z.object({ plannedStart: z.iso.datetime().transform(value => new Date(value)) });
+const approveFields = z.object({ plannedStart: startField });
 
 const quotePageSize = 50;
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
@@ -163,7 +166,7 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
   return {
     id: quote.id, number: quote.number, status: quote.status, actions: quoteActions(quote.status),
     customerName: quote.customerName, customerContact: quote.customerContact, title: quote.title, description: quote.description,
-    details: quote.details as Detail[], printPlates: quote.printPlates, estimatedMinutes: quote.estimatedMinutes, deliveryDays: quote.deliveryDays,
+    details: quote.details as Detail[], printPlates: quote.printPlates, estimatedMinutes: quote.estimatedMinutes, deliveryDays: quote.deliveryDays, plannedStart: quote.plannedStart,
     validUntil: day(quote.validUntil), expired: day(quote.validUntil) < brazilToday(), notes: quote.notes,
     printer: { id: quote.printer.id, name: quote.printer.name }, user: quote.user,
     createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder,
@@ -186,7 +189,8 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
 const quoteValues = (quote: LoadedQuote) => ({
   'Orçamento': quote.number, 'Situação': quoteStatusNames[quote.status], Cliente: quote.customerName, Contato: quote.customerContact,
   'Título': quote.title, 'Descrição': quote.description, Detalhes: (quote.details as Detail[]).map(row => row.label + ': ' + row.value),
-  Placas: quote.printPlates, 'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays, Validade: day(quote.validUntil),
+  Placas: quote.printPlates, 'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays,
+  'Início previsto': quote.plannedStart?.toISOString() ?? null, Validade: day(quote.validUntil),
   Impressora: quote.printer.name, 'Observação': quote.notes,
   Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   'Marcas por cor': quote.items.flatMap(item => item.product.colorRecipe.map(row => row.colorInput))
@@ -288,6 +292,7 @@ export class QuoteService {
       printerId: printer.id, paymentMethodId,
       customerName: data.customerName, customerContact: data.customerContact, title: data.title, description: data.description,
       details: data.details, printPlates: data.printPlates, estimatedMinutes: data.estimatedMinutes, deliveryDays: data.deliveryDays, notes: data.notes,
+      plannedStart: data.plannedStart === undefined ? current?.plannedStart ?? null : data.plannedStart,
       discountPercent: data.discountPercent ?? current?.discountPercent ?? 0,
       feePercent: data.feePercent === undefined ? current?.feePercent ?? null : data.feePercent,
       items: { create: items },
@@ -372,6 +377,8 @@ export class QuoteService {
     });
   }
 
+  schedule(query: z.infer<typeof scheduleQuery>) { return this.orders.schedule(query); }
+
   /** The letterhead for the customer's PDF. Reading it needs quotes:view, not access to the company settings. */
   letterhead() { return this.company.get(); }
   logo() { return this.company.openLogo(); }
@@ -394,6 +401,11 @@ export class QuoteController {
   @Require('quotes:view')
   @Get()
   overview(@Req() request: Authenticated, @Query() query: unknown) { return this.quotes.overview(parse(listFields, query), seesCosts(request)); }
+
+  /** The same agenda as the orders, which shows only numbers and times, for who quotes a deadline without seeing the production. */
+  @Require('quotes:view')
+  @Get('schedule')
+  schedule(@Query() query: unknown) { return this.quotes.schedule(parse(scheduleQuery, query)); }
 
   @Require('quotes:view')
   @Get('letterhead')

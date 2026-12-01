@@ -1768,8 +1768,24 @@ test('API REST com PostgreSQL', {
     const audit = await waitForAuditEvent({ action: 'Aprovar orçamento' }, event => event.details?.after?.['Ordem de produção'] === approved.productionOrder.number);
     assert.equal(audit.details.after['Situação'], 'Aprovado');
 
+    // A seller reads the agenda without seeing the orders, and only numbers and times leave the API.
+    const agenda = caller => caller('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-05-01T00:00:00.000Z', to: '2099-05-02T00:00:00.000Z' }));
+    expectStatus(await stranger('/quotes/schedule'), 403);
+    expectStatus(await viewer('/quotes/schedule'), 400);
+    expectStatus(await viewer('/production/orders/schedule'), 403);
+    assert.deepEqual(expectStatus(await agenda(viewer), 200).busy, [{ number: approved.productionOrder.number, start: '2099-05-01T10:00:00.000Z', end: '2099-05-01T15:00:00.000Z' }]);
+
+    // A forecast may touch a busy time, stays when an edit leaves it out, and null clears it. It never books the printer.
+    const forecast = '2099-05-01T11:00:00.000Z';
+    expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: 'amanhã' }) }), 400);
+    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: forecast }) }), 201);
+    assert.equal(clash.plannedStart, forecast);
+    const reschedule = extra => seller('/quotes/' + clash.id, { method: 'PATCH', body: body(extra) });
+    assert.equal(expectStatus(await reschedule({}), 200).plannedStart, forecast);
+    assert.equal(expectStatus(await reschedule({ plannedStart: null }), 200).plannedStart, null);
+    assert.equal(expectStatus(await reschedule({ plannedStart: '2099-05-01T20:00:00.000Z' }), 200).plannedStart, '2099-05-01T20:00:00.000Z');
+    assert.equal(expectStatus(await agenda(viewer), 200).busy.length, 1);
     // A busy printer stops the approval, and nothing is saved.
-    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body() }), 201);
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
     const kept = await db.quote.findUniqueOrThrow({ where: { id: clash.id } });
     assert.deepEqual([kept.status, kept.productionOrderId], ['DRAFT', null]);

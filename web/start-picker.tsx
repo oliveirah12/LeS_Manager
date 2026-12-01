@@ -15,10 +15,13 @@ function periodTime(value: string, day: string) {
 }
 const periodText = (period: BusyPeriod, day: string) => periodTime(period.start, day) + ' – ' + periodTime(period.end, day);
 
-/** Picks a day, shows what holds the printer on it, and takes any start outside those periods. */
-export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ignoreOrderId, keepValue }: {
-  printerId: string; minutes: number; value: string; onChange: (value: string) => void; onBlocked: (reason: string) => void;
-  ignoreOrderId?: string; keepValue: boolean;
+/**
+ * Picks a day, shows what holds the printer on it, and takes any start outside those periods.
+ * A forecast books nothing: the start is optional, a busy time only warns, and the day alone is enough to look at the agenda.
+ */
+export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ignoreOrderId, keepValue = false, forecast = false, path = 'production/orders/schedule' }: {
+  printerId: string; minutes: number; value: string; onChange: (value: string) => void; onBlocked?: (reason: string) => void;
+  ignoreOrderId?: string; keepValue?: boolean; forecast?: boolean; path?: string;
 }) {
   const [today] = useState(() => localDay(new Date()));
   const [month, setMonth] = useState(() => {
@@ -33,7 +36,7 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
     printerId, from: days[0].toISOString(), to: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1 + marginDays).toISOString(),
     ...(ignoreOrderId ? { ignoreOrderId } : {}),
   });
-  const { data, error, loading, reload } = useData<{ busy: BusyPeriod[] }>(printerId ? 'production/orders/schedule?' + query : null);
+  const { data, error, loading, reload } = useData<{ busy: BusyPeriod[] }>(printerId ? path + '?' + query : null);
   const busy = data?.busy;
   const openDay = days.find(item => localDay(item) === day);
   const periods = useMemo(() => busy && openDay ? dayPeriods(openDay, busy) : [], [busy, openDay]);
@@ -43,8 +46,8 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
 
   // Another month's agenda says nothing about the chosen time, so the last answer stands until its month is back.
   useEffect(() => {
-    if (keepValue) onBlocked('');
-    else if (busy && openDay) onBlocked(warning);
+    if (keepValue) onBlocked?.('');
+    else if (busy && openDay) onBlocked?.(warning);
   }, [busy, openDay, warning, keepValue]);
 
   const choose = (nextDay: string, nextHour: string) => {
@@ -57,9 +60,10 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
     return { year: next.getFullYear(), month: next.getMonth() };
   });
 
-  return <div className="start-picker" role="group" aria-label="Início previsto">
+  const title = forecast ? 'Agenda e início previsto' : 'Início previsto';
+  return <div className="start-picker" role="group" aria-label={title}>
     <div className="start-picker-head">
-      <strong>Início previsto</strong>
+      <strong>{title}</strong>
       <div className="start-picker-month">
         <button type="button" className="icon-button" aria-label="Mês anterior" onClick={() => move(-1)}><ChevronLeft size={18} aria-hidden="true" /></button>
         <span aria-live="polite">{new Date(month.year, month.month, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</span>
@@ -89,9 +93,13 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
           </li>)}
         </ul> : <p className="hint">Nenhum horário ocupado neste dia.</p>}
       </div>}
-    <label>Horário de início
-      <input name="startTime" type="time" required disabled={!day} aria-invalid={Boolean(warning)} value={hour} onChange={event => choose(day, event.target.value)} />
+    <label>{forecast ? 'Horário de início (opcional)' : 'Horário de início'}
+      <input name="startTime" type="time" required={!forecast} disabled={!day} aria-invalid={Boolean(warning) && !forecast} value={hour} onChange={event => choose(day, event.target.value)} />
+      {forecast && <span className="hint">Sem horário, o dia serve só para consulta e nenhum início é guardado.</span>}
     </label>
-    {warning && <p role="alert" className="alert">{warning}</p>}
+    {forecast && (day || hour) && <button type="button" className="btn ghost small" style={{ justifySelf: 'start' }} onClick={() => choose('', '')}>Limpar início previsto</button>}
+    {warning && (forecast
+      ? <div role="status" className="info">{warning} Você pode salvar, mas precisará de um horário livre para aprovar.</div>
+      : <p role="alert" className="alert">{warning}</p>)}
   </div>;
 }
