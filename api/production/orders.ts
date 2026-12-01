@@ -65,7 +65,7 @@ export const orderInclude = {
       consumption: {
         orderBy: { inputId: 'asc' },
         include: {
-          input: { select: { sku: true, name: true, currentCost: true, lastPurchaseExpense: true, ...productInclude } },
+          input: { select: { sku: true, name: true, brand: { select: { name: true } }, currentCost: true, lastPurchaseExpense: true, ...productInclude } },
           originalInput: { select: { sku: true } },
           colorInput: { select: colorLabelSelect },
         },
@@ -79,13 +79,13 @@ const statusNames = { PLANNED: 'Planejada', PRINTING: 'Em impressão', DONE: 'Co
 /** One line per input, with the exact sums the panel shows. */
 export function orderInputs(order: LoadedOrder) {
   const inputs = new Map<string, {
-    inputId: string; sku: string; name: string; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
+    inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
     parts: { productId: string; planned: Prisma.Decimal; colorInputId: string | null }[]; replaces: string[];
     colors: (ColorKey & { id: string; label: string })[];
   }>();
   for (const row of order.items.flatMap(item => item.consumption)) {
     const line = inputs.get(row.inputId) ?? {
-      inputId: row.inputId, sku: row.input.sku, name: row.input.name, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
+      inputId: row.inputId, sku: row.input.sku, name: row.input.name, brand: row.input.brand?.name ?? null, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
       planned: new Prisma.Decimal(0), used: null, parts: [], replaces: [], colors: [],
     };
     line.planned = line.planned.plus(row.planned);

@@ -18,7 +18,7 @@ export type OrderItem = {
 type SaleValues = { gross: string; discount: string; total: string; fee: string; net: string; partial: boolean; profit?: string; marginPercent?: string | null };
 type Sale = { discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean; values: SaleValues | null };
 export type OrderInput = {
-  inputId: string; sku: string; name: string; symbol: string; familyId: string; planned: string; used: string | null;
+  inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: string; used: string | null;
   parts: { productId: string; planned: string; colorInputId: string | null }[]; replaces: string[];
   colors: { id: string; label: string; typeId: string; groupId: string | null; colorId: string }[];
 };
