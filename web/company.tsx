@@ -3,6 +3,7 @@ import { FileText, ImageIcon, Trash2, Undo2, Upload } from 'lucide-react';
 import { loadReportImage, Report, ReportBrand } from './pdf';
 import { PdfViewer } from './pdf-viewer';
 import { maxImageBytes, usePreview } from './product-image';
+import { quoteItemColumns } from './quote-report';
 import { api, brl, dateTime, Field, fields, Form, Loading, message, notify, PageActions, Section, useData } from './ui';
 
 export type Company = {
@@ -23,10 +24,9 @@ export async function companySample(company: Company): Promise<Report> {
     title: 'Orçamento', status: 'Exemplo', generated: 'Emitido em ' + dateTime(new Date().toISOString()), brand: await companyBrand(company), footer: company.footer,
     sections: [
       { heading: 'Cliente', fields: [['Nome', 'Nome do cliente'], ['Contato', '(00) 00000-0000']] },
-      { heading: 'Pedido', table: { columns: [{ label: 'Descrição', weight: 1 }, { label: 'Detalhes', weight: 2 }], rows: [
-        ['Produto', 'Estatueta decorativa'], ['Quantidade', '32 unidades'], ['Prazo de entrega', '7 dias'],
-      ] } },
-      { heading: 'Valores', total: { lines: [['Valor por unidade', brl('16')], ['Quantidade', '32']], label: 'VALOR TOTAL', value: brl('512') },
+      { heading: 'Produtos', table: { columns: quoteItemColumns, rows: [['1', 'Estatueta decorativa', '32 un', brl('16'), brl('512')]] } },
+      { heading: 'Produção e entrega', fields: [['Tempo estimado de impressão', '5 h 30 min'], ['Prazo de entrega', '7 dias']] },
+      { heading: 'Valores', total: { label: 'VALOR TOTAL', value: brl('512') },
         notes: ['Válido por ' + company.quoteValidityDays + (company.quoteValidityDays === 1 ? ' dia.' : ' dias.')] },
     ],
   };

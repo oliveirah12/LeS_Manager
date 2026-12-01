@@ -108,14 +108,14 @@ test('the customer quote shows the sale and never a cost, input, margin or inter
     '238', '221', '7,77', '7,46', '13,97', '41,37', '46,33', '49,22', '213', '444', '16,13', '9,91']) {
     assert.ok(!text.includes(hidden), 'O PDF do cliente mostrou ' + hidden);
   }
-  const pedido = report.sections.find(section => section.heading === 'Pedido').table.rows;
-  assert.deepEqual(pedido, [
-    ['Produto', 'Estatueta'], ['Tamanho', '15 cm'], ['Cores', 'Dourado'], ['Quantidade', '32 un'], ['Tempo estimado', '2 placas · 5 h 30 min'], ['Prazo de entrega', '7 dias'],
-  ]);
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', '32 un', 'R$ 16,00', 'R$ 512,00']]);
+  assert.deepEqual(section('Detalhes do pedido').table.rows, [['Tamanho', '15 cm'], ['Cores', 'Dourado']]);
+  assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '2 placas · 5 h 30 min'], ['Prazo de entrega', '7 dias']]);
   const total = report.sections.find(section => section.total).total;
   assert.equal(total.label, 'VALOR TOTAL');
   assert.match(total.value, /460,80/);
-  assert.deepEqual(total.lines.map(([label]) => label), ['Valor por unidade', 'Quantidade', 'Subtotal', 'Desconto (10%)']);
+  assert.deepEqual(total.lines.map(([label]) => label), ['Subtotal', 'Desconto (10%)']);
   assert.equal(report.status, 'Válido até 10/12/2026');
   assert.equal(report.footer, 'Obrigado pela preferência');
   assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
@@ -126,13 +126,41 @@ test('a quote with several products lists each line, and no discount means no di
     { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, quantity: '2', salePrice: '10.5', total: '21' },
     { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, quantity: '1', salePrice: '30', total: '30' },
   ];
-  const report = quoteReport(fullQuote({ items, discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
-  const rows = report.sections.find(section => section.heading === 'Pedido').table.rows;
-  assert.deepEqual(rows.slice(0, 2), [['Produto 1', 'Vaso · 2 un'], ['Produto 2', 'Placa · 1 un']]);
-  assert.ok(!rows.some(([label]) => label === 'Prazo de entrega' || label === 'Quantidade'));
-  const total = report.sections.find(section => section.total).total;
-  assert.equal(total.lines.length, 2);
-  assert.ok(!total.lines.some(([label]) => label.startsWith('Desconto')));
+  const report = quoteReport(fullQuote({ items, details: [], discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [
+    ['1', 'Vaso', '2 un', 'R$ 10,50', 'R$ 21,00'], ['2', 'Placa', '1 un', 'R$ 30,00', 'R$ 30,00'],
+  ]);
+  assert.equal(section('Detalhes do pedido'), undefined);
+  assert.deepEqual(section('Produção e entrega').fields, [['Tempo estimado de impressão', '5 h 30 min']]);
+  assert.deepEqual(report.sections.find(item => item.total).total.lines, []);
+});
+
+/** Every text of the PDF with where it starts and ends, read back from the page content. */
+async function placedTexts(bytes) {
+  const { PDFRawStream, StandardFonts, decodePDFRawStream } = require('pdf-lib');
+  const doc = await PDFDocument.load(bytes);
+  const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+  return doc.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFRawStream).flatMap(([, object]) => {
+    const content = Buffer.from(decodePDFRawStream(object).decode()).toString('latin1');
+    return [...content.matchAll(/\/\S+ ([\d.]+) Tf[\s\S]*?1 0 0 1 ([\d.]+) ([\d.]+) Tm\s*<([0-9A-F]+)> Tj/g)].map(([, size, x, , hex]) => {
+      const text = Buffer.from(hex, 'hex').toString('latin1');
+      return { text, start: Number(x), end: Number(x) + font.widthOfTextAtSize(text, Number(size)) };
+    });
+  });
+}
+
+test('a long label beside the total never runs over its value', async () => {
+  const label = 'CHAVEIRO NOME PERSONALIZAVEL EM DUAS LINHAS 60mm - VERMELHO E BRANCO (5 UN)';
+  const texts = await placedTexts(await renderPdf({
+    title: 'Teste', status: 'Teste', generated: 'Hoje',
+    sections: [{ heading: 'Valores', total: { lines: [[label, 'R$ 17,50']], label: 'VALOR TOTAL', value: 'R$ 99,00' } }],
+  }));
+  const value = texts.find(item => item.text === 'R$ 17,50');
+  const parts = texts.filter(item => label.includes(item.text));
+  assert.ok(parts.length > 1);
+  assert.equal(parts.map(item => item.text).join(' '), label);
+  for (const part of parts) assert.ok(part.end < value.start, part.text);
 });
 
 test('text wraps by words and breaks a word only when it is too long', () => {

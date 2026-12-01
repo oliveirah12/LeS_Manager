@@ -194,12 +194,16 @@ export async function renderPdf(report: Report) {
   // Right-aligned block: the supporting lines, then the value on a colored band.
   function drawTotal(total: ReportTotal) {
     const width = Math.min(contentWidth, 240), x = margin + contentWidth - width;
-    const supporting = (total.lines ?? []).map(([label, value]) => [clean(label), clean(value)]);
-    fits(supporting.length * 15 + 34);
-    for (const [label, value] of supporting) {
-      write(label, x + 10, y - 11, 9.5, regular, muted);
-      write(value, margin + contentWidth - 10 - regular.widthOfTextAtSize(value, 9.5), y - 11, 9.5);
-      y -= 15;
+    // The label wraps in the space its value leaves, so a long one never runs over it.
+    const supporting = (total.lines ?? []).map(([label, text]) => {
+      const value = clean(text), valueWidth = regular.widthOfTextAtSize(value, 9.5);
+      return { label: lines(label, width - 30 - valueWidth, 9.5), value, valueWidth };
+    });
+    fits(supporting.reduce((sum, row) => sum + row.label.length * 12 + 3, 0) + 38);
+    for (const { label, value, valueWidth } of supporting) {
+      label.forEach((text, row) => write(text, x + 10, y - 11 - row * 12, 9.5, regular, muted));
+      write(value, margin + contentWidth - 10 - valueWidth, y - 11, 9.5);
+      y -= label.length * 12 + 3;
     }
     y -= 4;
     page.drawRectangle({ x, y: y - 28, width, height: 28, color: brand });
