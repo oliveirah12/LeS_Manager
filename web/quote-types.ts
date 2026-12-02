@@ -20,7 +20,9 @@ export type Quote = {
   id: string; number: number; status: QuoteStatus; actions: QuoteAction[];
   customerName: string; customerContact: string | null; title: string; description: string | null; details: QuoteDetail[];
   printPlates: number | null; estimatedMinutes: number; deliveryDays: number | null; plannedStart: string | null; validUntil: string; expired: boolean; notes: string | null;
-  printer: { id: string; name: string }; user: { name: string }; createdAt: string; sentAt: string | null; decidedAt: string | null;
+  printer: { id: string; name: string }; user: { name: string }; createdAt: string;
+  /** The plate groups: printer, time and an optional forecast start each. */
+  slots: { position: number; plates: number | null; printer: { id: string; name: string }; plannedStart: string | null; minutes: number }[]; sentAt: string | null; decidedAt: string | null;
   productionOrder: { id: string; number: number } | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   items: QuoteItem[]; colors: QuoteColor[]; expenses: { title: string; value: string }[];

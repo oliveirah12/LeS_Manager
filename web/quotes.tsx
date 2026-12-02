@@ -9,6 +9,7 @@ import { PdfViewer } from './pdf-viewer';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
+import { siblingsOf } from './print-groups';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
@@ -159,28 +160,38 @@ function ColorWarnings({ quote }: { quote: Quote }) {
   })}</>;
 }
 
-/** Approving books the printer, so it asks for the start in the same calendar as the orders. */
+/** Approving books the printers, so it asks for the start of each plate group in the same calendar as the orders. */
 function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void; done: (text: string) => Promise<void> }) {
-  // The forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
-  const [forecast] = useState(() => quote.plannedStart && { start: new Date(quote.plannedStart), past: new Date(quote.plannedStart) < new Date() });
-  const [plannedStart, setPlannedStart] = useState(() => forecast && !forecast.past ? localValue(forecast.start) : '');
-  const [blocked, setBlocked] = useState('');
+  // A forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
+  const [now] = useState(() => new Date());
+  const [starts, setStarts] = useState<Record<number, string>>(() => Object.fromEntries(quote.slots.map(slot => [slot.position,
+    slot.plannedStart && new Date(slot.plannedStart) > now ? localValue(new Date(slot.plannedStart)) : ''])));
+  const [blocked, setBlocked] = useState<Record<number, string>>({});
+  const several = quote.slots.length > 1;
+  const timed = quote.slots.map(slot => ({ key: slot.position, printerId: slot.printer.id, start: starts[slot.position], minutes: slot.minutes }));
+  const past = quote.slots.filter(slot => slot.plannedStart && new Date(slot.plannedStart) <= now);
   return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Gera uma ordem de produção planejada com os itens, preços, desconto e despesas." label="Aprovar e criar ordem"
     close={close} action={async () => {
-      if (!plannedStart) throw new Error('Escolha o dia e o horário de início.');
-      if (blocked) throw new Error(blocked);
-      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { plannedStart: new Date(plannedStart).toISOString() });
+      const missing = quote.slots.find(slot => !starts[slot.position]);
+      if (missing) throw new Error('Escolha o dia e o horário de início' + (several ? ' do grupo ' + missing.position : '') + '.');
+      const clash = quote.slots.map(slot => blocked[slot.position]).find(Boolean);
+      if (clash) throw new Error(clash);
+      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { starts: quote.slots.map(slot => new Date(starts[slot.position]).toISOString()) });
       await done('Orçamento aprovado. Ordem #' + approved.productionOrder?.number + ' criada em Produção › Ordens.');
     }}>
     <dl className="dl">
-      <div><dt>Impressora</dt><dd>{quote.printer.name}</dd></div>
-      <div><dt>Tempo estimado</dt><dd>{duration(quote.estimatedMinutes)}</dd></div>
+      <div><dt>{several ? 'Grupos' : 'Impressora'}</dt><dd>{quote.slots.map(slot => (several ? 'Grupo ' + slot.position + ': ' : '') + slot.printer.name
+        + (slot.plates ? ' · ' + slot.plates + (slot.plates === 1 ? ' placa' : ' placas') : '') + ' · ' + duration(slot.minutes)).join('; ')}</dd></div>
       <div><dt>Produtos</dt><dd>{summary(quote)}</dd></div>
     </dl>
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
     <ColorWarnings quote={quote} />
-    {forecast && forecast.past && <div className="info">O início previsto, {dateTime(forecast.start.toISOString())}, já passou. Escolha outro.</div>}
-    <StartPicker printerId={quote.printer.id} minutes={quote.estimatedMinutes} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked} />
+    {past.length > 0 && <div className="info">{past.map(slot => (several ? 'O início previsto do grupo ' + slot.position : 'O início previsto') + ', ' + dateTime(slot.plannedStart!)
+      + ', já passou.').join(' ')} Escolha outro.</div>}
+    {quote.slots.map(slot => <StartPicker key={slot.position} title={several ? 'Início do grupo ' + slot.position : undefined} printerId={slot.printer.id} minutes={slot.minutes}
+      value={starts[slot.position]} onChange={start => setStarts(items => ({ ...items, [slot.position]: start }))} ignoreQuoteId={quote.id}
+      siblings={siblingsOf(timed, slot.position, slot.printer.id)}
+      onBlocked={reason => setBlocked(items => items[slot.position] === reason ? items : { ...items, [slot.position]: reason })} />)}
   </ModalForm>;
 }
 
@@ -208,7 +219,10 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       <div><dt>Título</dt><dd>{quote.title}</dd></div>
       {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
       {quote.details.map((row, index) => <div key={index}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
-      <div><dt>Impressora</dt><dd>{quote.printer.name}</dd></div>
+      <div><dt>{quote.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(quote.slots.map(slot => slot.printer.name))].join(', ') || quote.printer.name}</dd></div>
+      {quote.slots.length > 1 && <div><dt>Grupos de placas</dt><dd>{quote.slots.map(slot => 'Grupo ' + slot.position + ': '
+        + (slot.plates ? slot.plates + (slot.plates === 1 ? ' placa · ' : ' placas · ') : '') + slot.printer.name + ' · ' + duration(slot.minutes)
+        + (slot.plannedStart && quote.status !== 'APPROVED' ? ' · previsto ' + dateTime(slot.plannedStart) : '')).join('; ')}</dd></div>}
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates ? quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ') : ''}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
       {/* After the approval, the order is what says when the print starts. */}

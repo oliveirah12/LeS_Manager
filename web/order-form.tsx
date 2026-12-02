@@ -4,10 +4,9 @@ import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
-import { localValue } from './slots';
-import { StartPicker } from './start-picker';
+import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-groups';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, brl, dateTime, FoldableBlock, Form, FormBlock, quantity, Select, useClosePanel } from './ui';
+import { api, brl, FoldableBlock, Form, FormBlock, quantity, Select, useClosePanel } from './ui';
 
 type Brand = { key: number; inputId: string; planned: string };
 /** The brands of one recipe color across the order, with what each one takes. */
@@ -49,12 +48,8 @@ const orderRows = (order: Order): LineRow[] => order.items.map((item, key) => ({
 /** Creates an order or, when one is given, edits it while it is still planned. */
 export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; order?: Order; seeCosts: boolean; done: (text: string) => Promise<void> }) {
   const [rows, setRows] = useState<LineRow[]>(() => order ? orderRows(order) : [blankLine(0)]);
-  const [plannedStart, setPlannedStart] = useState(() => order ? localValue(new Date(order.plannedStart)) : '');
-  const [printerId, setPrinterId] = useState(order?.printer.id ?? '');
-  const [agenda, setAgenda] = useState(0);
-  const [blocked, setBlocked] = useState('');
-  const [hours, setHours] = useState(() => order && order.estimatedMinutes >= 60 ? String(Math.floor(order.estimatedMinutes / 60)) : '');
-  const [minutes, setMinutes] = useState(() => order && order.estimatedMinutes % 60 ? String(order.estimatedMinutes % 60) : '');
+  const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(order?.slots));
+  const [blocked, setBlocked] = useState<Record<number, string>>({});
   const [discount, setDiscount] = useState(() => order && Number(order.sale.discountPercent) > 0 ? order.sale.discountPercent : '');
   const [paymentId, setPaymentId] = useState(order?.sale.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => order?.sale.customFee ? order.sale.feePercent : '');
@@ -70,14 +65,9 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   // Only new extras: once saved, they are part of the exact inputs.
   const [extras, setExtras] = useState<ExtraRow[]>([]);
   const closePanel = useClosePanel();
-  const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
-  const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
-  const startTime = new Date(plannedStart).getTime();
-  const expectedEnd = validTime && Number.isFinite(startTime) ? new Date(startTime + estimatedMinutes * 60000).toISOString() : null;
-  // The field has no seconds, so an untouched schedule sends the stored start and the API does not read it as a move.
-  const sameSchedule = Boolean(order && printerId === order.printer.id && estimatedMinutes === order.estimatedMinutes && plannedStart === localValue(new Date(order.plannedStart)));
   // An order may keep a printer, method or product that has since left the active lists.
-  const printers = order && !view.printers.some(row => row.id === order.printer.id) ? [...view.printers, order.printer] : view.printers;
+  const printers = [...view.printers, ...(order?.slots ?? []).map(slot => slot.printer)
+    .filter((printer, index, list) => !view.printers.some(row => row.id === printer.id) && list.findIndex(row => row.id === printer.id) === index)];
   const payments = order?.sale.paymentMethodId && !view.paymentMethods.some(row => row.id === order.sale.paymentMethodId)
     ? [...view.paymentMethods, { id: order.sale.paymentMethodId, name: order.sale.paymentName ?? 'Forma inativa', feePercent: order.sale.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(order?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
@@ -131,16 +121,16 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   });
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const timeSuggestion = !hours.trim() && !minutes.trim()
+  const timeSuggestion = groups.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   if (!order && (!view.printers.length || !view.products.length)) return <div className="info">
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
-  return <Form label={order ? 'Salvar alterações' : 'Criar ordem'} cancel="Cancelar" action={async values => {
-    if (!validTime) throw new Error('Informe o tempo de impressão em horas e minutos inteiros.');
-    if (!plannedStart) throw new Error('Escolha o dia e o horário de início.');
-    if (blocked) throw new Error(blocked);
+  return <Form label={order ? 'Salvar alterações' : 'Criar ordem'} cancel="Cancelar" action={async () => {
+    const slots = groupsPayload(groups, false);
+    const clash = groups.map(group => blocked[group.key]).find(Boolean);
+    if (clash) throw new Error(clash);
     // The split lives in a panel outside the form, so the browser does not check its fields.
     if (colors.some(group => splits[group.id]?.some(brand => !brand.inputId || !brand.planned.trim())))
       throw new Error('Complete a divisão das cores: cada marca precisa do insumo e da quantidade.');
@@ -155,7 +145,7 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
     } : {};
     await api('production/orders' + (order ? '/' + order.id : ''), {
       ...edits, colorBrands: colorBrands(selections),
-      printerId: values.get('printerId'), plannedStart: sameSchedule ? order!.plannedStart : new Date(plannedStart).toISOString(), estimatedMinutes, notes,
+      slots, notes,
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
@@ -163,30 +153,13 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
         ...(row.salePrice.trim() ? { salePrice: row.salePrice.trim() } : seeCosts || order ? { salePrice: null } : {}),
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
       })),
-    }, order ? 'PATCH' : 'POST').catch(error => {
-      // Someone may have taken this time after the calendar loaded, so it reads the agenda again.
-      setAgenda(version => version + 1);
-      throw error;
-    });
+    }, order ? 'PATCH' : 'POST');
     await done(order ? 'Ordem atualizada.' : 'Ordem criada.');
     closePanel?.();
   }}>
     <FormBlock title="Impressora e agenda">
-      <Select name="printerId" label="Impressora" options={printers} defaultValue={order?.printer.id} onChange={setPrinterId} />
-      <div className="form-grid">
-        <label>Tempo de impressão (horas)<input name="hours" inputMode="numeric" placeholder="10" value={hours} onChange={event => setHours(event.target.value)} /></label>
-        <label>Minutos<input name="minutes" inputMode="numeric" placeholder="0" value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
-      </div>
-      {timeSuggestion !== null && <div className="section-head">
-        <span className="hint">Pela ficha técnica: <strong>{Math.floor(timeSuggestion / 60)} h {timeSuggestion % 60} min</strong></span>
-        <button type="button" className="btn secondary small" onClick={() => {
-          setHours(String(Math.floor(timeSuggestion / 60)));
-          setMinutes(timeSuggestion % 60 ? String(timeSuggestion % 60) : '');
-        }}>Usar sugestão</button>
-      </div>}
-      <StartPicker key={agenda} printerId={printerId} minutes={validTime ? estimatedMinutes : 0} value={plannedStart} onChange={setPlannedStart} onBlocked={setBlocked}
-        ignoreOrderId={order?.id} keepValue={sameSchedule} />
-      <p className="hint" role="status">{expectedEnd ? <>Término previsto: <strong>{dateTime(expectedEnd)}</strong></> : 'Informe o início e o tempo para calcular o término.'}</p>
+      <PrintGroups groups={groups} setGroups={setGroups} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
+        blocked={blocked} setBlocked={setBlocked} />
     </FormBlock>
     <FormBlock title="Produtos e cores">
       <ProductLines rows={rows} setRows={setRows} products={products} estimates={order?.budget?.items} seeCosts={seeCosts} scope="esta ordem"

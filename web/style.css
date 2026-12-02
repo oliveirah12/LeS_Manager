@@ -560,6 +560,14 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .calendar-day.outside { color: var(--muted); }
 .calendar-day.today { font-weight: 700; text-decoration: underline; }
 .calendar-day.taken::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); transform: translateX(-50%); }
+/* An open quote books nothing, so its mark is a hollow ring beside the solid dot of the orders. */
+.calendar-day.forecast::before { content: ''; position: absolute; left: 50%; bottom: 3px; width: 6px; height: 6px; box-sizing: border-box; border: 1.5px solid var(--brand); border-radius: 50%; transform: translateX(-50%); }
+.calendar-day.taken.forecast::after { transform: translateX(-130%); }
+.calendar-day.taken.forecast::before { transform: translateX(30%); }
+.calendar-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; }
+.calendar-legend .dot { display: inline-block; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; }
+.calendar-legend .dot.taken { background: var(--warn); }
+.calendar-legend .dot.forecast { border: 1.5px solid var(--brand); margin-left: 8px; }
 .calendar-day.chosen, .calendar-day.chosen:hover { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
 .calendar-day.in-range { border-color: var(--brand-soft); background: var(--brand-soft); color: var(--brand-text); }
 .calendar-day:disabled { opacity: .35; cursor: not-allowed; }
@@ -576,6 +584,7 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .start-picker-agenda { display: grid; gap: 6px; }
 .start-picker-busy { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .start-picker-busy li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.start-picker-busy li.forecast { border-style: dashed; color: var(--muted); }
 .start-picker-busy li.blocking { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); font-weight: 600; }
 
 /* ---------- Production order actions ---------- */
@@ -655,3 +664,9 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .product-colors { display: grid; gap: 6px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .product-colors-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .product-colors-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+/* Plate groups: the form lists what was decided, and the panel gives each group its own block and calendar. */
+.print-groups { display: grid; gap: 8px; }
+.print-groups-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.print-groups-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.print-group legend { padding: 0 4px; font-weight: 600; }

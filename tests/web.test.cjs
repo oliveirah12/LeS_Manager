@@ -5,7 +5,7 @@ const { require: load } = require('tsx/cjs/api');
 const {
   accessible, applyFilters, brl, compareDecimal, decimal, displayDate, fileSize, marginShortfall, nextSort, pageFromHash, sortParam, sortRows, suggestedConsumption, suggestedMinutes, suggestedPrice, yesNo,
 } = load('../web/format.ts', __filename);
-const { clashingPeriods, dayPeriods, localValue, monthDays } = load('../web/slots.ts', __filename);
+const { clashingPeriods, dayPeriods, groupsFrom, groupsPayload, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
 const { Prisma } = require('@prisma/client');
 const { salePricing } = require('../dist/api/stock/cost.js');
 
@@ -551,4 +551,45 @@ test('a product block shows each color with its brand and what needs a look', ()
     { id: 'c2', label: 'PLA · Branco', decided: 'Marca X · PLA-PT · PLA preto', warning: 'Faltam 25,5 g' },
     { id: 'c3', label: 'PETG · Azul', decided: 'Sem marca disponível', warning: 'Sem marca' },
   ]);
+});
+
+test('plate groups come from what was saved, and an untouched group sends its saved start back', () => {
+  const saved = [
+    { plates: 2, printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90 },
+    { plates: null, printer: { id: 'b' }, plannedStart: null, minutes: 45 },
+  ];
+  const groups = groupsFrom(saved);
+  assert.deepEqual(groups.map(group => [group.plates, group.printerId, group.hours, group.minutes]), [['2', 'a', '1', '30'], ['', 'b', '', '45']]);
+  assert.deepEqual(groupsPayload(groups, true), [
+    { plates: 2, printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z' },
+    { plates: null, printerId: 'b', minutes: 45, plannedStart: null },
+  ]);
+  // A moved group is sent with its new start, read in the browser's time zone.
+  const moved = groupsPayload([{ ...groups[0], minutes: '40' }], true)[0];
+  assert.equal(moved.plannedStart, new Date(groups[0].start).toISOString());
+  assert.deepEqual(groupsFrom(undefined).map(group => [group.printerId, group.start]), [['', '']]);
+});
+
+test('an order needs every group complete, and a quote only its printer and time', () => {
+  const group = { key: 0, plates: '', printerId: 'a', hours: '1', minutes: '', start: '' };
+  assert.throws(() => groupsPayload([group], false), /Escolha o dia e o horário de início\./);
+  assert.throws(() => groupsPayload([group, { ...group, key: 1, start: '2099-06-01T10:00' }].reverse(), false), /início do grupo 2/);
+  assert.throws(() => groupsPayload([{ ...group, hours: '', minutes: '' }], true), /tempo de impressão/);
+  assert.throws(() => groupsPayload([{ ...group, printerId: '' }], true), /impressora/);
+  assert.throws(() => groupsPayload([{ ...group, plates: '1,5' }], true), /placas/);
+  assert.deepEqual(groupsPayload([{ ...group, plates: ' 3 ' }], true), [{ plates: 3, printerId: 'a', minutes: 60, plannedStart: null }]);
+});
+
+test('the calendar of a group shows the other groups of the same document on its printer', () => {
+  const groups = [
+    { key: 0, printerId: 'a', start: '2099-06-01T10:00', minutes: 60 },
+    { key: 1, printerId: 'a', start: '2099-06-01T12:00', minutes: 30 },
+    { key: 2, printerId: 'b', start: '2099-06-01T10:00', minutes: 30 },
+    { key: 3, printerId: 'a', start: '', minutes: 30 },
+  ];
+  const others = siblingsOf(groups, 0, 'a');
+  assert.deepEqual(others.map(period => [period.group, period.own, period.end]), [[2, true, new Date('2099-06-01T12:30').toISOString()]]);
+  assert.equal(periodName(others[0]), 'o grupo 2 deste documento');
+  assert.equal(periodName({ number: 7, group: 3, start: '', end: '' }), 'a ordem #7 (grupo 3)');
+  assert.equal(periodName({ number: 7, start: '', end: '' }), 'a ordem #7');
 });
