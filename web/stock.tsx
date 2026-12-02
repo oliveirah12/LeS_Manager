@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeftRight, ClipboardList, Download, Eye, FileSpreadsheet, PackageMinus, Plus, SlidersHorizontal } from 'lucide-react';
 import { costBaseLabel, CostItem, costTypeLabel, costValue } from './costs';
+import { DateRangeField } from './date-range';
 import { PricingSection } from './pricing';
 import {
   api, Badge, baseUnit, brl, by, dateTime, Field, fields, FileField, Filters, Form, Kit, Loading, matches, message, Modal, ModalForm, PageActions,
@@ -177,8 +178,7 @@ function HistoryTab({ products }: { products: Product[] }) {
     <Filters active={active} apply={values => { setFilters(values); setCursors([]); }} clear={() => { setFilters({}); setCursors([]); }}>
       <Select name="productId" label="Produto" required={false} placeholder="Todos" options={productOptions(products)} defaultValue={filters.productId} />
       <Select name="kind" label="Movimento" required={false} placeholder="Todos" options={Object.entries(labels).map(([id, name]) => ({ id, name }))} defaultValue={filters.kind} />
-      <Field name="from" label="De" type="date" required={false} defaultValue={filters.from} />
-      <Field name="to" label="Até" type="date" required={false} defaultValue={filters.to} />
+      <DateRangeField label="Data" from={filters.from} to={filters.to} />
     </Filters>
     {message(history.error)}
     {history.loading && !history.data ? <Loading label="Carregando movimentações…" /> : history.data && <Table empty="Nenhuma movimentação encontrada."

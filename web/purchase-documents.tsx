@@ -1,5 +1,6 @@
 import { ChangeEvent, useRef, useState } from 'react';
 import { Download, Trash2, Upload } from 'lucide-react';
+import { DateRangeField } from './date-range';
 import { fileSize } from './format';
 import {
   api, Badge, by, dateTime, Field, Filters, Loading, message, notify, Select, sortParam, SortState, Table, useData,
@@ -136,8 +137,7 @@ export function PurchaseDocuments({ edit }: { edit: boolean }) {
   return <>
     <Filters active={active} apply={values => { setFilters(values); setPage(1); }} clear={() => { setFilters({}); setPage(1); }}>
       <Select name="supplierId" label="Fornecedor" required={false} placeholder="Todos" options={options.data?.suppliers ?? []} defaultValue={filters.supplierId} />
-      <Field name="from" label="De" type="date" required={false} defaultValue={filters.from} />
-      <Field name="to" label="Até" type="date" required={false} defaultValue={filters.to} />
+      <DateRangeField label="Data da compra" from={filters.from} to={filters.to} />
       <Field name="number" label="Número" required={false} placeholder="Documento ou compra" defaultValue={filters.number} />
       <Select name="type" label="Tipo" required={false} placeholder="Todos" options={typeOptions} defaultValue={filters.type} />
       <Select name="productId" label="Produto" required={false} placeholder="Todos" options={options.data?.products ?? []} defaultValue={filters.productId} />

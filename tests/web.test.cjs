@@ -501,3 +501,20 @@ test('values from the address are checked before a screen uses them', () => {
   assert.deepEqual(readHash('#/x?periodo=2026-10-01..2026-10-31', 'periodo', dateRange, fallback), { from: '2026-10-01', to: '2026-10-31' });
   assert.deepEqual(readHash('#/x?periodo=2026-10-31..2026-10-01', 'periodo', dateRange, fallback), fallback);
 });
+
+const { rangePresets, rangeSummary } = load('../web/format.ts', __filename);
+
+test('the period button names the chosen days, even with an open end', () => {
+  assert.equal(rangeSummary({ from: '2026-11-01', to: '2026-11-30' }), '01/11/2026 – 30/11/2026');
+  assert.equal(rangeSummary({ from: '2026-11-05', to: '2026-11-05' }), '05/11/2026');
+  assert.equal(rangeSummary({ from: '2026-11-01', to: '' }), 'A partir de 01/11/2026');
+  assert.equal(rangeSummary({ from: '', to: '2026-11-30' }), 'Até 30/11/2026');
+  assert.equal(rangeSummary({ from: '', to: '' }), 'Qualquer data');
+});
+
+test('period shortcuts end today and cross month and year turns', () => {
+  const [month, week, thirty] = rangePresets('2026-01-03').map(preset => preset.range);
+  assert.deepEqual(month, { from: '2026-01-01', to: '2026-01-03' });
+  assert.deepEqual(week, { from: '2025-12-28', to: '2026-01-03' });
+  assert.deepEqual(thirty, { from: '2025-12-05', to: '2026-01-03' });
+});

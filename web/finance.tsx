@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { CalendarRange, CheckCircle2, ChevronRight, PlugZap, RefreshCw, Settings } from 'lucide-react';
+import { RangeCalendars } from './date-range';
+import { rangePresets } from './format';
 import {
   api, Badge, brl, by, dateTime, displayDate, Empty, Field, FileField, fields, Loading, matches, message, ModalForm, notify, PageActions, relativeTime,
   SearchInput, Segmented, Select, Table, today, useData,
@@ -19,16 +21,18 @@ type Connection = { provider: string; configured: false } | {
   certificate: { subject: string; expiresAt: string }; updatedAt: string; updatedBy: string;
 };
 
-const shift = (date: string, days: number) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
-const presets = () => {
-  const now = today();
-  return [
-    { id: 'month', name: 'Este mês', range: { from: now.slice(0, 8) + '01', to: now } },
-    { id: '7', name: 'Últimos 7 dias', range: { from: shift(now, -6), to: now } },
-    { id: '30', name: 'Últimos 30 dias', range: { from: shift(now, -29), to: now } },
-  ];
-};
+const presets = () => rangePresets(today());
 const credit = (row: Transaction) => row.direction === 'C';
+
+/** The period's two calendars inside a form, carried by hidden fields. */
+function PeriodFields({ initial }: { initial: Range }) {
+  const [value, setValue] = useState(initial);
+  return <>
+    <input type="hidden" name="from" value={value.from} />
+    <input type="hidden" name="to" value={value.to} />
+    <RangeCalendars value={value} onChange={setValue} />
+  </>;
+}
 
 export function Finance({ page, edit, admin, openStatement, openIntegration }: {
   page: Page; edit: boolean; admin: boolean; openStatement: () => void; openIntegration: () => void;
@@ -227,18 +231,11 @@ function Statement({ provider, reconciling, edit }: { provider: Provider; reconc
 
     {dialog === 'period' && <ModalForm title="Período" label="Aplicar" close={() => setDialog(undefined)} action={async values => {
       const { from, to } = fields(values);
+      if (!from || !to) throw new Error('Escolha o primeiro e o último dia.');
       if (from > to || Date.parse(to) - Date.parse(from) >= 90 * 86400000) throw new Error('Selecione um período de até 90 dias.');
       setRange({ from, to });
     }}>
-      <div className="actions">{presets().map(preset => <button type="button" key={preset.id} className="btn secondary small" onClick={event => {
-        const form = event.currentTarget.form!;
-        (form.elements.namedItem('from') as HTMLInputElement).value = preset.range.from;
-        (form.elements.namedItem('to') as HTMLInputElement).value = preset.range.to;
-      }}>{preset.name}</button>)}</div>
-      <div className="form-grid">
-        <Field name="from" label="De" type="date" defaultValue={range.from} />
-        <Field name="to" label="Até" type="date" defaultValue={range.to} />
-      </div>
+      <PeriodFields initial={range} />
       <p className="hint">Até 90 dias por consulta.</p>
     </ModalForm>}
     {dialog === 'sync' && <SyncForm provider={provider} range={range} close={() => setDialog(undefined)} done={reload} />}

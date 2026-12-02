@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Wrench, X } from 'lucide-react';
 import type { ColorChoice, ColoredProduct } from './color-choice';
+import { DateRangeField } from './date-range';
 import { decimal, duration, productsSummary, suggestedConsumption } from './format';
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
@@ -153,8 +154,7 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
       <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
       <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
-      <Field name="from" label="Início de" type="date" required={false} defaultValue={filters.from} />
-      <Field name="to" label="Início até" type="date" required={false} defaultValue={filters.to} />
+      <DateRangeField label="Início" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
     {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem de produção.'}

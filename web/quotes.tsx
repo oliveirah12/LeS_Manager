@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
+import { DateRangeField } from './date-range';
 import { decimal, duration, productsSummary } from './format';
 import { loadReportImage } from './pdf';
 import { PdfViewer } from './pdf-viewer';
@@ -12,7 +13,7 @@ import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Field, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
 } from './ui';
 
 const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
@@ -94,8 +95,7 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar orçamentos" placeholder="Buscar por cliente, título, produto ou nº" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
       <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
-      <Field name="from" label="Criado de" type="date" required={false} defaultValue={filters.from} />
-      <Field name="to" label="Criado até" type="date" required={false} defaultValue={filters.to} />
+      <DateRangeField label="Criado em" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
     {!data ? loading && <Loading label="Carregando orçamentos…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhum orçamento encontrado.' : 'Nenhum orçamento.'}

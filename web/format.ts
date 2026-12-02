@@ -246,3 +246,19 @@ export function saleEstimate(rows: { quantity: string; salePrice: string }[], di
   const fee = total * number(feePercent) / 100;
   return { gross, discount, total, fee, net: total - fee };
 }
+
+/** A period of whole days, as "YYYY-MM-DD". Either end may be empty in a filter. */
+export type DayRange = { from: string; to: string };
+const shiftDay = (day: string, days: number) => new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
+/** Quick choices for a period ending today, given as "YYYY-MM-DD". */
+export const rangePresets = (now: string) => [
+  { id: 'month', name: 'Este mês', range: { from: now.slice(0, 8) + '01', to: now } },
+  { id: '7', name: 'Últimos 7 dias', range: { from: shiftDay(now, -6), to: now } },
+  { id: '30', name: 'Últimos 30 dias', range: { from: shiftDay(now, -29), to: now } },
+];
+/** The text of the button that opens the period calendars. */
+export function rangeSummary({ from, to }: DayRange) {
+  if (from && to) return from === to ? displayDate(from) : displayDate(from) + ' – ' + displayDate(to);
+  if (from) return 'A partir de ' + displayDate(from);
+  return to ? 'Até ' + displayDate(to) : 'Qualquer data';
+}

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { MonthGrid, useMonth } from './month-grid';
 import { BusyPeriod, clashingPeriods, dayPeriods, localDay, monthDays } from './slots';
 import { useData } from './ui';
 
-const weekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 /** Days read past the grid, so a long print started on its last days still sees the orders ahead. The API allows 62 days in all. */
 const marginDays = 20;
 
@@ -23,11 +22,7 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
   printerId: string; minutes: number; value: string; onChange: (value: string) => void; onBlocked?: (reason: string) => void;
   ignoreOrderId?: string; keepValue?: boolean; forecast?: boolean; path?: string;
 }) {
-  const [today] = useState(() => localDay(new Date()));
-  const [month, setMonth] = useState(() => {
-    const anchor = value ? new Date(value) : new Date();
-    return { year: anchor.getFullYear(), month: anchor.getMonth() };
-  });
+  const { month, move } = useMonth(value.slice(0, 10));
   const [day, setDay] = useState(value.slice(0, 10));
   const [hour, setHour] = useState(value.slice(11, 16));
   const days = useMemo(() => monthDays(month.year, month.month), [month]);
@@ -55,32 +50,13 @@ export function StartPicker({ printerId, minutes, value, onChange, onBlocked, ig
     setHour(nextHour);
     onChange(nextDay && nextHour ? nextDay + 'T' + nextHour : '');
   };
-  const move = (step: number) => setMonth(current => {
-    const next = new Date(current.year, current.month + step, 1);
-    return { year: next.getFullYear(), month: next.getMonth() };
-  });
 
   const title = forecast ? 'Agenda e início previsto' : 'Início previsto';
   return <div className="start-picker" role="group" aria-label={title}>
-    <div className="start-picker-head">
-      <strong>{title}</strong>
-      <div className="start-picker-month">
-        <button type="button" className="icon-button" aria-label="Mês anterior" onClick={() => move(-1)}><ChevronLeft size={18} aria-hidden="true" /></button>
-        <span aria-live="polite">{new Date(month.year, month.month, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</span>
-        <button type="button" className="icon-button" aria-label="Próximo mês" onClick={() => move(1)}><ChevronRight size={18} aria-hidden="true" /></button>
-      </div>
-    </div>
-    <div className="start-picker-days">
-      {weekdays.map(name => <span key={name} className="start-picker-weekday" aria-hidden="true">{name}</span>)}
-      {days.map(item => {
-        const key = localDay(item);
-        const taken = busy ? dayPeriods(item, busy).length : 0;
-        const classes = ['start-picker-day', item.getMonth() !== month.month && 'outside', key === today && 'today', key === day && 'chosen', taken > 0 && 'taken'];
-        return <button type="button" key={key} className={classes.filter(Boolean).join(' ')} aria-pressed={key === day}
-          aria-label={item.toLocaleDateString('pt-BR', { dateStyle: 'long' }) + (taken ? ', ' + taken + (taken === 1 ? ' ordem' : ' ordens') : '')}
-          onClick={() => choose(key, hour)}>{item.getDate()}</button>;
-      })}
-    </div>
+    <MonthGrid title={title} month={month} move={move} pick={key => choose(key, hour)} look={(item, key) => {
+      const taken = busy ? dayPeriods(item, busy).length : 0;
+      return { classes: [key === day && 'chosen', taken > 0 && 'taken'], pressed: key === day, label: taken ? taken + (taken === 1 ? ' ordem' : ' ordens') : undefined };
+    }} />
     {error && <p role="alert" className="alert">{error} <button type="button" className="btn ghost small" onClick={() => void reload()}>Tentar de novo</button></p>}
     {!printerId ? <p className="hint">Escolha a impressora para ver a agenda.</p>
       : !day ? <p className="hint">Escolha um dia para ver os horários ocupados.</p>

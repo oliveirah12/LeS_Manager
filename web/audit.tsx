@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Badge, dateTime, Field, Filters, Loading, message, PageActions, Select, sortParam, SortState, Table, useData } from './ui';
+import { DateRangeField } from './date-range';
+import { Badge, dateTime, Filters, Loading, message, PageActions, Select, sortParam, SortState, Table, useData } from './ui';
 import { record, sorting, useUrlState } from './url-state';
 
 type Values = Record<string, string | number | boolean | null | string[]>;
@@ -58,8 +59,7 @@ export function Audit() {
       <Select name="action" label="Ação" required={false} placeholder="Todas" options={(options.data?.actions ?? []).map(action => ({ id: action, name: action }))} defaultValue={filters.action} />
       <Select name="result" label="Resultado" required={false} placeholder="Todos"
         options={[{ id: 'success', name: 'Concluído' }, { id: 'denied', name: 'Negado' }, { id: 'error', name: 'Falhou' }]} defaultValue={filters.result} />
-      <Field name="from" label="De" type="date" required={false} defaultValue={filters.from} />
-      <Field name="to" label="Até" type="date" required={false} defaultValue={filters.to} />
+      <DateRangeField label="Data" from={filters.from} to={filters.to} />
     </Filters>
     {message(options.error)}{message(error)}
     {loading && !data ? <Loading label="Carregando auditoria…" /> : data && <Table empty="Nenhum evento encontrado."
