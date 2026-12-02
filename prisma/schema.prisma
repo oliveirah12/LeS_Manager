@@ -63,6 +63,13 @@ enum QuoteStatus {
   REJECTED
 }
 
+/// How an extra input of a quote is shared among its products. TOTAL keeps it off the price of each piece.
+enum ExtraAllocation {
+  VALUE
+  EQUAL
+  TOTAL
+}
+
 model Profile {
   id          String   @id @default(uuid())
   name        String   @unique
@@ -198,6 +205,7 @@ model Product {
   costs         ProductCost[]
   quoteItems    QuoteItem[]
   quoteColors   QuoteColorBrand[]
+  quoteExtras   QuoteInput[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -302,6 +310,8 @@ model Printer {
   orders     ProductionOrder[]
   products   Product[]
   quotes     Quote[]
+  slots      ProductionSlot[]
+  quoteSlots QuoteSlot[]
 }
 
 /// Single row with the values shared by every production order.
@@ -367,6 +377,7 @@ model ProductionOrder {
   items            ProductionItem[]
   movements        Movement[]
   quote            Quote?
+  slots            ProductionSlot[]
   @@index([status])
   @@index([printerId])
   @@index([paymentMethodId])
@@ -411,6 +422,8 @@ model Quote {
   items             QuoteItem[]
   expenses          QuoteExpense[]
   colorBrands       QuoteColorBrand[]
+  inputs            QuoteInput[]
+  slots             QuoteSlot[]
   @@index([status])
   @@index([createdAt])
 }
@@ -440,6 +453,34 @@ model QuoteColorBrand {
   @@index([colorInputId])
   @@index([inputId])
 }
+/// An input outside the recipes, such as a bag, in the input's base unit. The customer never sees it.
+/// It prices the quote by its allocation and becomes consumption of the order on approval.
+model QuoteInput {
+  quoteId    String
+  quote      Quote           @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  inputId    String
+  input      Product         @relation(fields: [inputId], references: [id])
+  quantity   Decimal         @db.Decimal(30, 12)
+  allocation ExtraAllocation
+  @@id([quoteId, inputId])
+  @@index([inputId])
+}
+
+/// A planned print session of a quote. The start is only a forecast: it shows in the agenda but never books the printer.
+model QuoteSlot {
+  id           String    @id @default(uuid())
+  quoteId      String
+  quote        Quote     @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  position     Int
+  plates       Int?
+  printerId    String
+  printer      Printer   @relation(fields: [printerId], references: [id])
+  plannedStart DateTime?
+  minutes      Int
+  @@unique([quoteId, position])
+  @@index([printerId, plannedStart])
+}
+
 model QuoteExpense {
   id      String  @id @default(uuid())
   quoteId String
@@ -486,6 +527,28 @@ model PaymentMethod {
   active     Boolean           @default(true)
   orders     ProductionOrder[]
   quotes     Quote[]
+}
+
+/// One print session of an order: some plates on a printer at a time. The order's own printer, start and time sum the sessions up:
+/// the printer of the first, the earliest start and the total minutes. The agenda reads the sessions.
+model ProductionSlot {
+  id           String          @id @default(uuid())
+  orderId      String
+  order        ProductionOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  position     Int
+  plates       Int?
+  printerId    String
+  printer      Printer         @relation(fields: [printerId], references: [id])
+  plannedStart DateTime
+  minutes      Int
+  expectedEnd  DateTime
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  /// Frozen when the session ends: the minutes charged and their cost on this session's printer.
+  printMinutes Int?
+  machineCost  Decimal?        @db.Decimal(30, 12)
+  @@unique([orderId, position])
+  @@index([printerId, plannedStart])
 }
 
 model ProductionItem {

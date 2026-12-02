@@ -6,6 +6,23 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.12.0',
+    date: '2026-12-02',
+    title: 'Placas em grupos, insumos extras e filtros guardados',
+    changes: [
+      'Ordens e orçamentos podem imprimir as placas em grupos, cada um com sua impressora, tempo e início. O formulário mostra só o resumo, e o botão Agendar placas abre um painel com um calendário por grupo.',
+      'Na aprovação do orçamento, escolha o início de cada grupo. Na lista de ordens, Iniciar grupo e Terminar grupo liberam cada impressora. Os insumos ficam reservados desde o primeiro grupo, e o último grupo termina junto com a conclusão da ordem.',
+      'A agenda marca as ordens com uma bolinha cheia e os orçamentos abertos com uma bolinha vazada. A previsão de orçamento não reserva a impressora nem bloqueia horários.',
+      'O orçamento aceita insumos extras, como um saquinho que não está na ficha técnica. O custo pode ser dividido pelo valor dos produtos, em partes iguais ou entrar só no total. O cliente não vê os extras, e eles viram consumo da ordem na aprovação.',
+      'A ordem de produção também aceita insumos extras. Um extra igual a um insumo da ficha soma na mesma linha.',
+      'No orçamento e na ordem, as cores ficam no bloco de cada produto, e as marcas são escolhidas num painel. Uma cor usada em vários produtos tem uma só marca, e o painel avisa.',
+      'O botão ? ao lado da margem explica a conta com os números do produto.',
+      'Os filtros de data agora usam dois calendários, De e Até, com atalhos de período.',
+      'Filtros, buscas, ordem, página e abas ficam no endereço da tela, então continuam depois de recarregar a página.',
+      'Os painéis só fecham pelos botões. Clicar fora ou apertar Esc não descarta mais o que foi digitado.',
+    ],
+  },
+  {
     version: '0.11.0',
     date: '2026-11-30',
     title: 'Marcas, agenda e formulários em blocos',

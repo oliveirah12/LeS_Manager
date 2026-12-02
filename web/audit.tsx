@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Badge, dateTime, Field, Filters, Loading, message, PageActions, Select, sortParam, SortState, Table, useData } from './ui';
+import { DateRangeField } from './date-range';
+import { Badge, dateTime, Filters, Loading, message, PageActions, Select, sortParam, SortState, Table, useData } from './ui';
+import { record, sorting, useUrlState } from './url-state';
 
 type Values = Record<string, string | number | boolean | null | string[]>;
 type Details = { before?: Values; after?: Values; context?: Values };
@@ -10,6 +12,7 @@ type AuditEvent = {
 };
 type AuditPage = { events: AuditEvent[]; nextCursor: string | null };
 type Filters = { userId?: string; action?: string; from?: string; to?: string; result?: string };
+const auditFields = ['userId', 'action', 'from', 'to', 'result'] as const;
 
 function Outcome({ status }: { status: number | null }) {
   if (status === null) return <Badge>Em andamento</Badge>;
@@ -39,10 +42,10 @@ function Changes({ details }: { details: Details | null }) {
 }
 
 export function Audit() {
-  const [filters, setFilters] = useState<Filters>({});
+  const [filters, setFilters] = useUrlState('filtro', record(auditFields), {}) as [Filters, (value: Filters) => void];
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
-  const [sort, setSort] = useState<SortState>(null);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, null);
   const options = useData<{ actions: string[]; users: { id: string; name: string }[] }>('audit/filters');
   const query = new URLSearchParams(Object.entries({ ...filters, cursor, sort: sortParam(sort) }).filter((entry): entry is [string, string] => !!entry[1]));
   const { data, error, loading, reload } = useData<AuditPage>('audit' + (query.size ? '?' + query : ''));
@@ -52,12 +55,11 @@ export function Audit() {
     <PageActions><button type="button" className="btn secondary" disabled={loading} onClick={() => { if (cursor) setCursors([]); else void reload(); }}>
       <RefreshCw size={16} aria-hidden="true" />Atualizar</button></PageActions>
     <Filters active={active} apply={values => { setFilters(values); setCursors([]); }} clear={() => { setFilters({}); setCursors([]); }}>
-      <Select name="userId" label="Usuário" required={false} placeholder="Todos" options={options.data?.users ?? []} />
-      <Select name="action" label="Ação" required={false} placeholder="Todas" options={(options.data?.actions ?? []).map(action => ({ id: action, name: action }))} />
+      <Select name="userId" label="Usuário" required={false} placeholder="Todos" options={options.data?.users ?? []} defaultValue={filters.userId} />
+      <Select name="action" label="Ação" required={false} placeholder="Todas" options={(options.data?.actions ?? []).map(action => ({ id: action, name: action }))} defaultValue={filters.action} />
       <Select name="result" label="Resultado" required={false} placeholder="Todos"
-        options={[{ id: 'success', name: 'Concluído' }, { id: 'denied', name: 'Negado' }, { id: 'error', name: 'Falhou' }]} />
-      <Field name="from" label="De" type="date" required={false} />
-      <Field name="to" label="Até" type="date" required={false} />
+        options={[{ id: 'success', name: 'Concluído' }, { id: 'denied', name: 'Negado' }, { id: 'error', name: 'Falhou' }]} defaultValue={filters.result} />
+      <DateRangeField label="Data" from={filters.from} to={filters.to} />
     </Filters>
     {message(options.error)}{message(error)}
     {loading && !data ? <Loading label="Carregando auditoria…" /> : data && <Table empty="Nenhum evento encontrado."

@@ -549,21 +549,42 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 
 /* ---------- Production start calendar ---------- */
 .start-picker { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
-.start-picker-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.start-picker-month { display: flex; align-items: center; gap: 4px; }
-.start-picker-month span { display: inline-block; min-width: 136px; text-align: center; }
-.start-picker-month span::first-letter { text-transform: uppercase; }
-.start-picker-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
-.start-picker-weekday { padding: 2px 0; color: var(--muted); font-size: 12px; text-align: center; }
-.start-picker-day { position: relative; min-height: 36px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
-.start-picker-day:hover { background: var(--hover); }
-.start-picker-day.outside { color: var(--muted); }
-.start-picker-day.today { font-weight: 700; text-decoration: underline; }
-.start-picker-day.taken::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); transform: translateX(-50%); }
-.start-picker-day.chosen, .start-picker-day.chosen:hover { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+.calendar-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.calendar-month { display: flex; align-items: center; gap: 4px; }
+.calendar-month span { display: inline-block; min-width: 136px; text-align: center; }
+.calendar-month span::first-letter { text-transform: uppercase; }
+.calendar-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.calendar-weekday { padding: 2px 0; color: var(--muted); font-size: 12px; text-align: center; }
+.calendar-day { position: relative; min-height: 36px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.calendar-day:hover { background: var(--hover); }
+.calendar-day.outside { color: var(--muted); }
+.calendar-day.today { font-weight: 700; text-decoration: underline; }
+.calendar-day.taken::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); transform: translateX(-50%); }
+/* An open quote books nothing, so its mark is a hollow ring beside the solid dot of the orders. */
+.calendar-day.forecast::before { content: ''; position: absolute; left: 50%; bottom: 3px; width: 6px; height: 6px; box-sizing: border-box; border: 1.5px solid var(--brand); border-radius: 50%; transform: translateX(-50%); }
+.calendar-day.taken.forecast::after { transform: translateX(-130%); }
+.calendar-day.taken.forecast::before { transform: translateX(30%); }
+.calendar-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0; }
+.calendar-legend .dot { display: inline-block; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; }
+.calendar-legend .dot.taken { background: var(--warn); }
+.calendar-legend .dot.forecast { border: 1.5px solid var(--brand); margin-left: 8px; }
+.calendar-day.chosen, .calendar-day.chosen:hover { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+.calendar-day.in-range { border-color: var(--brand-soft); background: var(--brand-soft); color: var(--brand-text); }
+.calendar-day:disabled { opacity: .35; cursor: not-allowed; }
+.calendar-day:disabled:hover { background: var(--surface); }
+
+/* ---------- Period filters ---------- */
+.date-range-field { display: grid; gap: 6px; min-width: 0; }
+.date-range-field .label { font-size: .9rem; font-weight: 600; }
+.date-range-field .btn { justify-content: flex-start; width: 100%; font-weight: 400; }
+.date-range-field .btn.empty { color: var(--muted); }
+.date-range { display: grid; gap: 12px; }
+.date-range-calendars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px; }
+.date-range-calendar { display: grid; align-content: start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
 .start-picker-agenda { display: grid; gap: 6px; }
 .start-picker-busy { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .start-picker-busy li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.start-picker-busy li.forecast { border-style: dashed; color: var(--muted); }
 .start-picker-busy li.blocking { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); font-weight: 600; }
 
 /* ---------- Production order actions ---------- */
@@ -623,3 +644,29 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .pdf-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pdf-actions .btn { justify-content: center; text-decoration: none; }
 .pdf-frame { width: 100%; height: min(70dvh, 760px); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); }
+
+/* ---------- Margin help ---------- */
+.hint.with-help { display: flex; align-items: center; gap: 4px; }
+.help-button { flex: none; width: 26px; height: 26px; padding: 0; color: var(--muted); }
+.help-button:hover { color: var(--text); }
+.margin-help { display: grid; gap: 12px; }
+.margin-help p, .margin-help ul { margin: 0; }
+.margin-help ul { display: grid; gap: 6px; padding-left: 18px; }
+.margin-help h3 { margin: 4px 0 0; font-size: .95rem; }
+.margin-help-formula { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); font-weight: 600; text-align: center; }
+.margin-help-table { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); border-collapse: separate; border-spacing: 0; }
+.margin-help-table th { padding: 8px 12px; text-align: left; color: var(--muted); font-size: .85rem; }
+.margin-help-table td { padding: 8px 12px; }
+.margin-help-table .end { text-align: right; }
+
+/* ---------- Products of a quote or order, each in its block ---------- */
+.product-line { gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
+.product-colors { display: grid; gap: 6px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.product-colors-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.product-colors-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+/* Plate groups: the form lists what was decided, and the panel gives each group its own block and calendar. */
+.print-groups { display: grid; gap: 8px; }
+.print-groups-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.print-groups-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.print-group legend { padding: 0 4px; font-weight: 600; }

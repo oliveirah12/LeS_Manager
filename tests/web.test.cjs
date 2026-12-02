@@ -5,7 +5,7 @@ const { require: load } = require('tsx/cjs/api');
 const {
   accessible, applyFilters, brl, compareDecimal, decimal, displayDate, fileSize, marginShortfall, nextSort, pageFromHash, sortParam, sortRows, suggestedConsumption, suggestedMinutes, suggestedPrice, yesNo,
 } = load('../web/format.ts', __filename);
-const { clashingPeriods, dayPeriods, localValue, monthDays } = load('../web/slots.ts', __filename);
+const { clashingPeriods, dayPeriods, groupsFrom, groupsPayload, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
 const { Prisma } = require('@prisma/client');
 const { salePricing } = require('../dist/api/stock/cost.js');
 
@@ -466,4 +466,130 @@ test('finds the screen from the address', () => {
   assert.equal(pageFromHash('', paths), 'home');
   assert.equal(pageFromHash('#/desconhecida', paths), undefined);
   assert.equal(pageFromHash('#/%E0%A4%A', paths), undefined);
+  assert.equal(pageFromHash('#/estoque?aba=kits&busca=a%3Fb', paths), 'stock');
+});
+
+const { dateRange, hashPath, pageNumber, readHash, record, sorting, text, writeHash } = load('../web/url-state.ts', __filename);
+
+test('screen filters survive in the address and leave the path alone', () => {
+  const filters = record(['status', 'from']);
+  let hash = writeHash('#/orcamentos', 'filtro', filters, {}, { status: 'SENT', from: '2026-11-01' });
+  hash = writeHash(hash, 'busca', text(), '', 'caneca & cia');
+  assert.equal(hash, '#/orcamentos?filtro.status=SENT&filtro.from=2026-11-01&busca=caneca+%26+cia');
+  assert.equal(hashPath(hash), '#/orcamentos');
+  assert.deepEqual(readHash(hash, 'filtro', filters, {}), { status: 'SENT', from: '2026-11-01' });
+  assert.equal(readHash(hash, 'busca', text(), ''), 'caneca & cia');
+  // Clearing writes the default, which leaves the address clean.
+  hash = writeHash(hash, 'filtro', filters, {}, {});
+  assert.equal(writeHash(hash, 'busca', text(), '', ''), '#/orcamentos');
+});
+
+test('values from the address are checked before a screen uses them', () => {
+  const hash = '#/x?filtro.status=SENT&filtro.page=9&aba=nada&pagina=0&ordem=a:sideways&periodo=2026-02-30..2026-03-01';
+  assert.deepEqual(readHash(hash, 'filtro', record(['status']), {}), { status: 'SENT' });
+  assert.deepEqual(readHash(hash, 'filtro', record(), {}), { status: 'SENT', page: '9' });
+  assert.equal(readHash(hash, 'aba', text(['users', 'profiles']), 'users'), 'users');
+  assert.equal(readHash(hash, 'pagina', pageNumber, 1), 1);
+  assert.equal(readHash('#/x?pagina=3', 'pagina', pageNumber, 1), 3);
+  assert.equal(readHash(hash, 'ordem', sorting, null), null);
+  assert.deepEqual(readHash('#/x?ordem=number:asc', 'ordem', sorting, null), { key: 'number', direction: 'asc' });
+  // An unsorted choice stays unsorted even when the screen sorts by default.
+  const newest = { key: 'number', direction: 'desc' };
+  assert.equal(readHash(writeHash('#/x', 'ordem', sorting, newest, null), 'ordem', sorting, newest), null);
+  const fallback = { from: '2026-11-01', to: '2026-11-30' };
+  assert.deepEqual(readHash(hash, 'periodo', dateRange, fallback), fallback);
+  assert.deepEqual(readHash('#/x?periodo=2026-10-01..2026-10-31', 'periodo', dateRange, fallback), { from: '2026-10-01', to: '2026-10-31' });
+  assert.deepEqual(readHash('#/x?periodo=2026-10-31..2026-10-01', 'periodo', dateRange, fallback), fallback);
+});
+
+const { rangePresets, rangeSummary } = load('../web/format.ts', __filename);
+
+test('the period button names the chosen days, even with an open end', () => {
+  assert.equal(rangeSummary({ from: '2026-11-01', to: '2026-11-30' }), '01/11/2026 – 30/11/2026');
+  assert.equal(rangeSummary({ from: '2026-11-05', to: '2026-11-05' }), '05/11/2026');
+  assert.equal(rangeSummary({ from: '2026-11-01', to: '' }), 'A partir de 01/11/2026');
+  assert.equal(rangeSummary({ from: '', to: '2026-11-30' }), 'Até 30/11/2026');
+  assert.equal(rangeSummary({ from: '', to: '' }), 'Qualquer data');
+});
+
+test('period shortcuts end today and cross month and year turns', () => {
+  const [month, week, thirty] = rangePresets('2026-01-03').map(preset => preset.range);
+  assert.deepEqual(month, { from: '2026-01-01', to: '2026-01-03' });
+  assert.deepEqual(week, { from: '2025-12-28', to: '2026-01-03' });
+  assert.deepEqual(thirty, { from: '2025-12-05', to: '2026-01-03' });
+});
+
+const { marginExample, percent } = load('../web/format.ts', __filename);
+
+test('the margin help shows the price, the profit and the markup that means the same', () => {
+  const example = marginExample(4.48, 90);
+  assert.equal(example.price.toFixed(2), '44.80');
+  assert.equal(example.profit.toFixed(2), '40.32');
+  assert.equal(percent(example.markup), '900%');
+  assert.equal(percent(example.marginForMarkup), '47,37%');
+  // The suggested price from the form wins, so the help and the screen agree to the cent.
+  assert.equal(marginExample(4.479, 90, 0, 44.79).price, 44.79);
+  // A percentage on the sale shrinks the divisor and the margin a markup needs.
+  const withFee = marginExample(10, 30, 5);
+  assert.equal(withFee.price.toFixed(2), '15.38');
+  assert.equal(percent(withFee.marginForMarkup), '18,08%');
+  assert.equal(marginExample(10, 96, 5), null);
+  assert.equal(marginExample(0, 30), null);
+});
+
+const { selectionLines } = load('../web/color-brands.tsx', __filename);
+
+test('a product block shows each color with its brand and what needs a look', () => {
+  const color = (id, label) => ({ id, label, symbol: 'g', brands: [] });
+  const brand = { id: 'b', sku: 'PLA-PT', name: 'PLA preto', brand: 'Marca X', free: '100' };
+  assert.deepEqual(selectionLines([
+    { color: color('c1', 'PLA · Preto'), brands: [brand], brand, products: ['Caneca'], missing: null },
+    { color: color('c2', 'PLA · Branco'), brands: [brand], brand, products: ['Caneca'], missing: 25.5 },
+    { color: color('c3', 'PETG · Azul'), brands: [], brand: undefined, products: ['Caneca'], missing: null },
+  ]), [
+    { id: 'c1', label: 'PLA · Preto', decided: 'Marca X · PLA-PT · PLA preto', warning: undefined },
+    { id: 'c2', label: 'PLA · Branco', decided: 'Marca X · PLA-PT · PLA preto', warning: 'Faltam 25,5 g' },
+    { id: 'c3', label: 'PETG · Azul', decided: 'Sem marca disponível', warning: 'Sem marca' },
+  ]);
+});
+
+test('plate groups come from what was saved, and an untouched group sends its saved start back', () => {
+  const saved = [
+    { plates: 2, printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90 },
+    { plates: null, printer: { id: 'b' }, plannedStart: null, minutes: 45 },
+  ];
+  const groups = groupsFrom(saved);
+  assert.deepEqual(groups.map(group => [group.plates, group.printerId, group.hours, group.minutes]), [['2', 'a', '1', '30'], ['', 'b', '', '45']]);
+  assert.deepEqual(groupsPayload(groups, true), [
+    { plates: 2, printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z' },
+    { plates: null, printerId: 'b', minutes: 45, plannedStart: null },
+  ]);
+  // A moved group is sent with its new start, read in the browser's time zone.
+  const moved = groupsPayload([{ ...groups[0], minutes: '40' }], true)[0];
+  assert.equal(moved.plannedStart, new Date(groups[0].start).toISOString());
+  assert.deepEqual(groupsFrom(undefined).map(group => [group.printerId, group.start]), [['', '']]);
+});
+
+test('an order needs every group complete, and a quote only its printer and time', () => {
+  const group = { key: 0, plates: '', printerId: 'a', hours: '1', minutes: '', start: '' };
+  assert.throws(() => groupsPayload([group], false), /Escolha o dia e o horário de início\./);
+  assert.throws(() => groupsPayload([group, { ...group, key: 1, start: '2099-06-01T10:00' }].reverse(), false), /início do grupo 2/);
+  assert.throws(() => groupsPayload([{ ...group, hours: '', minutes: '' }], true), /tempo de impressão/);
+  assert.throws(() => groupsPayload([{ ...group, printerId: '' }], true), /impressora/);
+  assert.throws(() => groupsPayload([{ ...group, plates: '1,5' }], true), /placas/);
+  assert.deepEqual(groupsPayload([{ ...group, plates: ' 3 ' }], true), [{ plates: 3, printerId: 'a', minutes: 60, plannedStart: null }]);
+});
+
+test('the calendar of a group shows the other groups of the same document on its printer', () => {
+  const groups = [
+    { key: 0, printerId: 'a', start: '2099-06-01T10:00', minutes: 60 },
+    { key: 1, printerId: 'a', start: '2099-06-01T12:00', minutes: 30 },
+    { key: 2, printerId: 'b', start: '2099-06-01T10:00', minutes: 30 },
+    { key: 3, printerId: 'a', start: '', minutes: 30 },
+  ];
+  const others = siblingsOf(groups, 0, 'a');
+  assert.deepEqual(others.map(period => [period.group, period.own, period.end]), [[2, true, new Date('2099-06-01T12:30').toISOString()]]);
+  assert.equal(periodName(others[0]), 'o grupo 2 deste documento');
+  assert.equal(periodName({ number: 7, group: 3, start: '', end: '' }), 'a ordem #7 (grupo 3)');
+  assert.equal(periodName({ number: 7, start: '', end: '' }), 'a ordem #7');
 });

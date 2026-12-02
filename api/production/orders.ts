@@ -11,19 +11,26 @@ import { Database, dayRange, idField, nonnegative, parse, positive, serial, sort
 import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
+import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
 import { PlanRow, planExpenses, setInputTotals, splitColor, substituteInputs } from './plan';
 import { orderSale, saleFields, saleResult } from './sale';
-import { busyWithin, findClash, Period, possibleClashes, scheduleFields } from './schedule';
+import { busyWithin, findClash, Period } from './schedule';
+import {
+  forecastFields, forecastWhere, forecastWithin, machineCostOf, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
+  slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
+} from './slots';
 
 const dateField = z.iso.datetime().transform(value => new Date(value));
 export const minutesField = z.number().int().positive().max(1000000);
 const expenseTitle = z.string().trim().min(1, 'Informe o título da despesa').max(120);
 export const manualExpenses = z.array(z.object({ title: expenseTitle, value: nonnegative })).max(50);
 const orderFields = {
-  printerId: idField, plannedStart: dateField, estimatedMinutes: minutesField,
+  /** One printer, start and time, or `slots` when the plates print in groups. */
+  printerId: idField.optional(), plannedStart: dateField.optional(), estimatedMinutes: minutesField.optional(),
+  slots: orderSlotsField,
   notes: z.string().trim().max(500).optional(),
   ...saleFields,
   items: z.array(z.object({
@@ -31,6 +38,8 @@ const orderFields = {
   })).min(1).max(50),
   /** Reaches the recipe colors of products entering the order. The ones already in it change through `colorSplits`. */
   colorBrands: colorBrandsField.default([]),
+  /** Inputs outside the recipes. On an edit they are added to what the order already consumes. */
+  extraInputs: extraInputsField,
 };
 const createFields = z.object({ ...orderFields, manualExpenses: manualExpenses.default([]) });
 export type OrderCreate = z.infer<typeof createFields>;
@@ -46,7 +55,10 @@ export const updateFields = z.object({
     colorInputId: idField, lines: z.array(z.object({ inputId: idField, planned: positive })).min(1).max(20),
   })).max(50).default([]),
 });
-const startFields = z.object({ startedAt: dateField.optional() });
+/** Without a group, the first one still waiting starts. */
+const startFields = z.object({ startedAt: dateField.optional(), position: z.number().int().min(1).max(20).optional() });
+const slotFinishFields = z.object({ finishedAt: dateField });
+const positionField = z.coerce.number().int().min(1).max(20);
 const usedField = z.array(z.object({ inputId: idField, used: nonnegative })).max(200);
 export const finishFields = z.object({
   finishedAt: dateField, printMinutes: minutesField.optional(), absorbLoss: z.boolean().default(false), shipOut: z.boolean().default(false),
@@ -57,6 +69,7 @@ type Finish = z.infer<typeof finishFields>;
 
 export const orderInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true } },
   expenses: { orderBy: { title: 'asc' } },
   items: {
     orderBy: { productId: 'asc' },
@@ -141,6 +154,11 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     createdAt: order.createdAt, plannedStart: order.plannedStart, estimatedMinutes: order.estimatedMinutes, expectedEnd: order.expectedEnd,
     startedAt: order.startedAt, finishedAt: order.finishedAt, printMinutes: order.printMinutes, absorbLoss: order.absorbLoss,
     printer: { id: order.printer.id, name: order.printer.name }, inputs: orderInputs(order),
+    slots: order.slots.map(slot => ({
+      position: slot.position, plates: slot.plates, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+      expectedEnd: slot.expectedEnd, startedAt: slot.startedAt, finishedAt: slot.finishedAt, printMinutes: slot.printMinutes,
+      ...(seeCosts ? { machineCost: slot.machineCost } : {}),
+    })),
     sale: presentSale(order, seeCosts, estimatedCost ?? order.totalCost),
     expenses: currentExpenses(order).filter(row => row.source === 'MANUAL' || row.edited || row.value.gt(0)).map(row => ({
       id: row.id, source: row.source, inputId: row.inputId, title: row.title, value: row.value, edited: row.edited, suggested: row.suggested,
@@ -167,7 +185,7 @@ function orderBudget(order: LoadedOrder, energyRate: Prisma.Decimal) {
   const budget = productionBudget({
     items: order.items.map(item => ({ productId: item.productId, planned: item.planned })), rows: costingRows(order),
     minutes: order.estimatedMinutes, hourCost: printerHourCost(order.printer.powerWatts, energyRate, order.printer.hourlyCost),
-    expenses: currentExpenses(order),
+    machineCost: slotsMachineCost(order.slots, energyRate), expenses: currentExpenses(order),
   });
   const missing = order.items.flatMap(item => item.consumption).filter(row => row.input.currentCost === null).map(row => row.input.sku);
   return {
@@ -182,7 +200,12 @@ function orderBudget(order: LoadedOrder, energyRate: Prisma.Decimal) {
 /** Everything a conclusion decides, shared by the preview and the real finish so both show the same numbers. */
 function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
   if (order.status !== 'PRINTING' || !order.startedAt) throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
-  if (data.finishedAt <= order.startedAt) throw new BadRequestException('O término precisa ser depois do início.');
+  if (order.slots.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todos os grupos de placas antes de concluir a ordem.');
+  const running = order.slots.filter(slot => !slot.finishedAt);
+  if (running.some(slot => data.finishedAt <= slot.startedAt!)) throw new BadRequestException('O término precisa ser depois do início.');
+  if (data.printMinutes !== undefined && running.length > 1) {
+    throw new BadRequestException('Mais de um grupo ainda imprime. Termine os outros antes ou deixe o tempo pelo relógio.');
+  }
   if (data.items.some(row => !order.items.some(item => item.productId === row.productId))) throw new BadRequestException('Produto fora da ordem.');
   const inputs = orderInputs(order);
   if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
@@ -194,9 +217,14 @@ function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
   const used = new Map(inputs.map(input => [
     input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? input.planned),
   ]));
-  const printMinutes = data.printMinutes ?? Math.max(1, Math.round((data.finishedAt.getTime() - order.startedAt.getTime()) / 60000));
-  const hourCost = printerHourCost(order.printer.powerWatts, energyRate, order.printer.hourlyCost);
-  const machineCost = hourCost.times(printMinutes).div(60).toDecimalPlaces(12);
+  // Each group running now ends with the order. Groups finished before keep the minutes and cost frozen then.
+  const slots = running.map(slot => {
+    const minutes = data.printMinutes ?? elapsedMinutes(slot.startedAt!, data.finishedAt);
+    return { id: slot.id, printMinutes: minutes, machineCost: machineCostOf(slot.printer, energyRate, minutes) };
+  });
+  const done = order.slots.filter(slot => slot.finishedAt);
+  const printMinutes = [...done, ...slots].reduce((sum, slot) => sum + slot.printMinutes!, 0);
+  const machineCost = sumValues([...done.map(slot => slot.machineCost!), ...slots.map(slot => slot.machineCost)]).toDecimalPlaces(12);
   const expenses = resolveExpenses(order.expenses, inputUses(order, used));
   const costing = productionCosting({ items, rows: costingRows(order), used, machineCost, absorbLoss: data.absorbLoss, expenses });
   // Only good pieces can be sold, so a loss lowers the sale of the order.
@@ -204,8 +232,10 @@ function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
   const sale = orderSale(costing.items.map(item => ({
     quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
   })), order.discountPercent, feePercent);
-  return { printMinutes, machineCost, used, costing, sale, feePercent, expenses };
+  return { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots };
 }
+
+const elapsedMinutes = (start: Date, end: Date) => Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000));
 
 export const recipeProductInclude = {
   type: true, recipe: { include: { input: true } }, colorRecipe: { include: { colorInput: { select: colorLabelSelect } } },
@@ -254,6 +284,7 @@ const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => inpu
 /** Readable picture of a planned order, so the audit shows what an edit changed. */
 const planValues = (order: LoadedOrder) => ({
   Impressora: order.printer.name, 'Início previsto': order.plannedStart.toISOString(), 'Tempo (min)': order.estimatedMinutes, 'Observação': order.notes,
+  Grupos: slotValues(order.slots),
   Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
   Insumos: inputValues(order),
   Despesas: currentExpenses(order).filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
@@ -275,7 +306,7 @@ type OrderSort = OrderList['sort'];
 function orderWhere({ status, printerId, from, to }: OrderList, found: { number: number | null; productIds: string[] } | null): Prisma.ProductionOrderWhereInput {
   const start = dayRange(from, to);
   return {
-    ...(status ? { status } : {}), ...(printerId ? { printerId } : {}),
+    ...(status ? { status } : {}), ...(printerId ? { slots: { some: { printerId } } } : {}),
     AND: [
       ...(start ? [{ OR: [{ startedAt: start }, { startedAt: null, plannedStart: start }] }] : []),
       ...(found ? [{ OR: [
@@ -288,7 +319,7 @@ function orderWhere({ status, printerId, from, to }: OrderList, found: { number:
 const panelDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' });
 const maxScheduleDays = 62;
 export const scheduleQuery = z.object({
-  printerId: idField, from: dateField, to: dateField, ignoreOrderId: idField.optional(),
+  printerId: idField, from: dateField, to: dateField, ignoreOrderId: idField.optional(), ignoreQuoteId: idField.optional(),
 }).refine(({ from, to }) => to > from && to.getTime() - from.getTime() <= maxScheduleDays * 86_400_000, 'Período inválido para a agenda.');
 
 @Injectable()
@@ -306,16 +337,26 @@ export class ProductionOrderService {
     return tx.productionSettings.findUniqueOrThrow({ where: { id: 'default' } }).then(settings => settings.energyRate);
   }
 
-  private ordersAround(tx: Prisma.TransactionClient, printerId: string, period: Period, ignoreId?: string) {
-    return tx.productionOrder.findMany({
-      where: { printerId, ...(ignoreId ? { id: { not: ignoreId } } : {}), ...possibleClashes(period) }, select: scheduleFields, orderBy: { number: 'asc' },
+  /** Every group of every order that may hold the printer in the period. */
+  private async ordersAround(tx: Prisma.TransactionClient, printerId: string, period: Period, ignoreId?: string) {
+    const slots = await tx.productionSlot.findMany({
+      where: { printerId, ...(ignoreId ? { orderId: { not: ignoreId } } : {}), ...possibleSlotClashes(period) },
+      select: slotScheduleFields, orderBy: [{ order: { number: 'asc' } }, { position: 'asc' }],
     });
+    return slots.map(slotAsOrder);
   }
 
-  /** Only numbers and times leave here, so the calendar reveals nothing about costs, products or customers. */
-  async schedule({ printerId, from, to, ignoreOrderId }: z.infer<typeof scheduleQuery>) {
+  /**
+   * Only numbers and times leave here, so the calendar reveals nothing about costs, products or customers.
+   * Open quotes come apart as a forecast: they book nothing and never block a start.
+   */
+  async schedule({ printerId, from, to, ignoreOrderId, ignoreQuoteId }: z.infer<typeof scheduleQuery>) {
     const window = { start: from, end: to };
-    return { busy: busyWithin(await this.ordersAround(this.db, printerId, window, ignoreOrderId), window, new Date()) };
+    const [orders, quotes] = await Promise.all([
+      this.ordersAround(this.db, printerId, window, ignoreOrderId),
+      this.db.quoteSlot.findMany({ where: forecastWhere(printerId, window, ignoreQuoteId), select: forecastFields }),
+    ]);
+    return { busy: busyWithin(orders, window, new Date()), forecast: forecastWithin(quotes, window) };
   }
 
   /** Runs inside the serializable transaction, so two people cannot book the same time at once. */
@@ -323,8 +364,25 @@ export class ProductionOrderService {
     const period = { start, end: new Date(start.getTime() + minutes * 60000) };
     const clash = findClash(await this.ordersAround(tx, printerId, period, ignoreId), period, new Date());
     if (clash) {
-      throw new ConflictException('A impressora está ocupada pela ordem #' + clash.order.number + ', de ' + panelDate.format(clash.busy.start) + ' até ' + panelDate.format(clash.busy.end) + '.');
+      const name = 'pela ordem #' + clash.order.number + (clash.order.group ? ' (grupo ' + clash.order.group + ')' : '');
+      throw new ConflictException('A impressora está ocupada ' + name + ', de ' + panelDate.format(clash.busy.start) + ' até ' + panelDate.format(clash.busy.end) + '.');
     }
+  }
+
+  /**
+   * Checks the groups of an order: active printers (an inactive one only stays where it was), no overlap among them,
+   * and a free printer for each group that moved. Orders saved before this rule may overlap, and keeping their time stays allowed.
+   */
+  private async requireSlots(tx: Prisma.TransactionClient, slots: SlotPlan[], current?: LoadedOrder) {
+    requireApartSlots(slots);
+    const printers = await tx.printer.findMany({ where: { id: { in: [...new Set(slots.map(slot => slot.printerId))] } } });
+    for (const slot of slots) {
+      const printer = printers.find(row => row.id === slot.printerId);
+      if (!printer || (!printer.active && !current?.slots.some(row => row.printerId === printer.id))) throw new ConflictException('Escolha uma impressora ativa.');
+      const kept = current?.slots.some(row => row.printerId === slot.printerId && row.plannedStart.getTime() === slot.plannedStart.getTime() && row.minutes === slot.minutes);
+      if (!kept) await this.requireFreeSlot(tx, slot.printerId, slot.plannedStart, slot.minutes, current?.id);
+    }
+    return printers;
   }
 
   /** The start is the real one once printing began. Prisma cannot sort by that fallback, so only the dates are read to pick the page. */
@@ -389,28 +447,34 @@ export class ProductionOrderService {
   async createIn(tx: Prisma.TransactionClient, data: OrderCreate, userId: string, seeCosts: boolean) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Inclua cada produto apenas uma vez.');
-    const printer = await tx.printer.findUnique({ where: { id: data.printerId } });
-    if (!printer?.active) throw new ConflictException('Escolha uma impressora ativa.');
-    await this.requireFreeSlot(tx, printer.id, data.plannedStart, data.estimatedMinutes);
+    const slots = slotsOf(data);
+    const printers = await this.requireSlots(tx, slots);
+    const printer = printers.find(row => row.id === slots[0].printerId)!;
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
     const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
     const brands = await brandPicker(tx, products, data.colorBrands);
-    const items = data.items.map(item => {
+    const extras = await requireExtras(tx, data.extraInputs, ids);
+    const lines = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       return {
         productId: product.id, planned: storedDecimal(item.quantity),
         // The registered price and margin are the starting point. Changing them here affects only this order.
         salePrice: item.salePrice === undefined ? product.salePrice : item.salePrice && storedDecimal(item.salePrice),
         marginPercent: !seeCosts || item.marginPercent === undefined ? product.marginPercent : item.marginPercent,
-        consumption: { create: recipeConsumption(product, item.quantity, brands.pick) },
+        recipe: recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })),
       };
     });
-    const expectedEnd = new Date(data.plannedStart.getTime() + data.estimatedMinutes * 60000);
+    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs));
+    const items = lines.map(({ recipe, ...line }) => ({
+      ...line,
+      consumption: { create: consumption.filter(row => row.productId === line.productId)
+        .map(row => ({ inputId: row.inputId, planned: row.planned, colorInputId: row.colorInputId })) },
+    }));
     const needed = new Map<string, InputUse & { sku: string }>();
     for (const item of items) {
       const product = products.find(row => row.id === item.productId)!;
       for (const row of item.consumption.create) {
-        const input = product.recipe.find(line => line.inputId === row.inputId)?.input ?? brands.members.get(row.inputId)!;
+        const input = product.recipe.find(line => line.inputId === row.inputId)?.input ?? brands.members.get(row.inputId) ?? extras.find(line => line.id === row.inputId)!;
         needed.set(row.inputId, { sku: input.sku, unitExpense: input.lastPurchaseExpense, quantity: (needed.get(row.inputId)?.quantity ?? new Prisma.Decimal(0)).plus(row.planned) });
       }
     }
@@ -420,15 +484,14 @@ export class ProductionOrderService {
     ];
     const order = await tx.productionOrder.create({
       data: {
-        printerId: printer.id, userId, notes: data.notes || null, plannedStart: data.plannedStart,
-        estimatedMinutes: data.estimatedMinutes, expectedEnd, items: { create: items },
+        ...slotSummary(slots), slots: { create: slotRows(slots) }, userId, notes: data.notes || null, items: { create: items },
         discountPercent: data.discountPercent ?? 0, paymentMethodId: payment?.id ?? null, feePercent: data.feePercent ?? null,
         expenses: { create: expenses },
       },
       include: orderInclude,
     });
     auditChange(null, {
-      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED,
+      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Grupos: slotValues(order.slots),
       Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(), Insumos: inputValues(order),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': payment?.name ?? null,
       Despesas: expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
@@ -445,11 +508,8 @@ export class ProductionOrderService {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       if (order.status !== 'PLANNED') throw new ConflictException('Só uma ordem planejada pode ser editada.');
-      const printer = await tx.printer.findUnique({ where: { id: data.printerId } });
-      if (!printer || (!printer.active && printer.id !== order.printerId)) throw new ConflictException('Escolha uma impressora ativa.');
-      // Orders saved before this rule may already overlap, and that must not stop an edit that keeps their time.
-      const moved = printer.id !== order.printerId || data.plannedStart.getTime() !== order.plannedStart.getTime() || data.estimatedMinutes !== order.estimatedMinutes;
-      if (moved) await this.requireFreeSlot(tx, printer.id, data.plannedStart, data.estimatedMinutes, order.id);
+      const slots = slotsOf(data);
+      await this.requireSlots(tx, slots, order);
       const payment = data.paymentMethodId === undefined ? order.paymentMethod : await this.paymentMethod(tx, data.paymentMethodId, order.paymentMethodId);
       const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
       const brands = await brandPicker(tx, products.filter(product => !order.items.some(row => row.productId === product.id)), data.colorBrands);
@@ -466,8 +526,10 @@ export class ProductionOrderService {
       });
       const splitRows = await this.applyColorSplits(tx, baseRows, data.colorSplits);
       const exactRows = splitRows.filter(row => !row.colorInputId);
+      await requireExtras(tx, data.extraInputs, ids);
       const known = await tx.product.findMany({
-        where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values()])] } }, include: { type: true, unit: true },
+        where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values(), ...data.extraInputs.map(row => row.inputId)])] } },
+        include: { type: true, unit: true },
       });
       for (const [inputId, substituteId] of replacements) {
         const original = known.find(row => row.id === inputId);
@@ -484,7 +546,12 @@ export class ProductionOrderService {
       if (typedTotals.size !== data.inputs.length) throw new BadRequestException('Informe uma quantidade por insumo.');
       if ([...typedTotals.keys()].some(inputId => !swapped.some(row => row.inputId === inputId))) throw new BadRequestException('Insumo fora da ordem.');
       // Typed totals and swaps reach only exact inputs. A color changes through its brands.
-      const rows = [...setInputTotals(swapped, typedTotals), ...splitRows.filter(row => row.colorInputId)];
+      const salePrice = (item: typeof data.items[number]) => {
+        const before = order.items.find(row => row.productId === item.productId);
+        return item.salePrice === undefined ? before ? before.salePrice : products.find(row => row.id === item.productId)!.salePrice : item.salePrice && storedDecimal(item.salePrice);
+      };
+      const extraRows = allocateExtras(data.items.map(item => ({ productId: item.productId, planned: quantities.get(item.productId)!, salePrice: salePrice(item) })), data.extraInputs);
+      const rows = mergeExtras([...setInputTotals(swapped, typedTotals), ...splitRows.filter(row => row.colorInputId)], extraRows);
       requireDistinctLines(rows, new Map(known.map(row => [row.id, row.sku])));
       const uses = new Map<string, InputUse>();
       for (const row of rows) {
@@ -504,7 +571,7 @@ export class ProductionOrderService {
         const product = products.find(row => row.id === item.productId)!;
         return {
           productId: item.productId, planned: quantities.get(item.productId)!,
-          salePrice: item.salePrice === undefined ? before ? before.salePrice : product.salePrice : item.salePrice && storedDecimal(item.salePrice),
+          salePrice: salePrice(item),
           marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
           consumption: { create: rows.filter(row => row.productId === item.productId).map(row => ({
             inputId: row.inputId, planned: row.planned, originalInputId: row.originalInputId, colorInputId: row.colorInputId,
@@ -517,8 +584,7 @@ export class ProductionOrderService {
       const updated = await tx.productionOrder.update({
         where: { id },
         data: {
-          printerId: printer.id, plannedStart: data.plannedStart, estimatedMinutes: data.estimatedMinutes,
-          expectedEnd: new Date(data.plannedStart.getTime() + data.estimatedMinutes * 60000),
+          ...slotSummary(slots), slots: { deleteMany: {}, create: slotRows(slots) },
           notes: data.notes === undefined ? order.notes : data.notes || null,
           discountPercent: data.discountPercent ?? order.discountPercent, paymentMethodId: payment?.id ?? null,
           feePercent: data.feePercent === undefined ? order.feePercent : data.feePercent,
@@ -562,29 +628,64 @@ export class ProductionOrderService {
     return method;
   }
 
-  /** Starting reserves the inputs, so two running prints never count on the same balance. */
+  /**
+   * Starting reserves the inputs, so two running prints never count on the same balance. The first group reserves them all,
+   * and each next group only marks its own printer as busy.
+   */
   start(id: string, data: z.infer<typeof startFields>, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PLANNED') throw new ConflictException('Só uma ordem planejada pode ser iniciada.');
-      if (!order.printer.active) throw new ConflictException('A impressora desta ordem está inativa.');
-      for (const input of orderInputs(order)) {
-        const product = await tx.product.findUniqueOrThrow({ where: { id: input.inputId } });
-        const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id));
-        if (!product.active) throw new ConflictException('O insumo ' + product.sku + ' está inativo.');
-        if (free.lt(input.planned)) {
-          throw new ConflictException('Saldo insuficiente de ' + product.sku + ': faltam ' + input.planned.minus(free).toFixed() + ' ' + input.symbol + '.');
-        }
-      }
+      if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Só uma ordem planejada ou em impressão pode iniciar um grupo.');
+      const slot = data.position === undefined ? order.slots.find(row => !row.startedAt) : order.slots.find(row => row.position === data.position);
+      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
+      if (slot.startedAt) throw new ConflictException('Este grupo já foi iniciado.');
+      if (!slot.printer.active) throw new ConflictException('A impressora deste grupo está inativa.');
+      if (order.status === 'PLANNED') await this.requireInputs(tx, order);
       const startedAt = data.startedAt ?? new Date();
-      auditChange({ 'Situação': statusNames.PLANNED }, { 'Situação': statusNames.PRINTING });
+      const expectedEnd = new Date(startedAt.getTime() + slot.minutes * 60000);
+      await tx.productionSlot.update({ where: { id: slot.id }, data: { startedAt, expectedEnd } });
+      const group = order.slots.length > 1 ? 'Grupo ' + slot.position : null;
+      auditChange(
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PLANNED } : {}), ...(group ? { [group]: 'Aguardando' } : {}) },
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PRINTING } : {}), ...(group ? { [group]: 'Imprimindo' } : {}) },
+      );
+      const ends = order.slots.map(row => row.id === slot.id ? expectedEnd : row.expectedEnd);
       const updated = await tx.productionOrder.update({
         where: { id },
-        data: { status: 'PRINTING', startedAt, expectedEnd: new Date(startedAt.getTime() + order.estimatedMinutes * 60000) },
+        data: { status: 'PRINTING', startedAt: order.startedAt ?? startedAt, expectedEnd: new Date(Math.max(...ends.map(end => end.getTime()))) },
         include: orderInclude,
       });
       return presentOrder(updated, seeCosts);
     });
+  }
+
+  /** A group that ends before the others frees its printer. The last one ends with the order, when pieces and losses are counted. */
+  finishSlot(id: string, position: number, data: z.infer<typeof slotFinishFields>, seeCosts: boolean) {
+    return serial(this.db, async tx => {
+      const order = await this.load(tx, id);
+      if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão tem grupos para terminar.');
+      const slot = order.slots.find(row => row.position === position);
+      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
+      if (!slot.startedAt || slot.finishedAt) throw new ConflictException('Este grupo não está imprimindo.');
+      if (order.slots.every(row => row.id === slot.id || row.finishedAt)) throw new ConflictException('Este é o último grupo: conclua a ordem para terminá-lo.');
+      if (data.finishedAt <= slot.startedAt) throw new BadRequestException('O término precisa ser depois do início.');
+      const printMinutes = elapsedMinutes(slot.startedAt, data.finishedAt);
+      const machineCost = machineCostOf(slot.printer, await this.energyRate(tx), printMinutes);
+      await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes, machineCost } });
+      auditChange({ ['Grupo ' + position]: 'Imprimindo' }, { ['Grupo ' + position]: 'Terminado', 'Tempo (min)': printMinutes });
+      return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
+    });
+  }
+
+  private async requireInputs(tx: Prisma.TransactionClient, order: LoadedOrder) {
+    for (const input of orderInputs(order)) {
+      const product = await tx.product.findUniqueOrThrow({ where: { id: input.inputId } });
+      const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id));
+      if (!product.active) throw new ConflictException('O insumo ' + product.sku + ' está inativo.');
+      if (free.lt(input.planned)) {
+        throw new ConflictException('Saldo insuficiente de ' + product.sku + ': faltam ' + input.planned.minus(free).toFixed() + ' ' + input.symbol + '.');
+      }
+    }
   }
 
   /** An operator without stock:view still reviews pieces and time before finishing, just without the values. */
@@ -623,8 +724,11 @@ export class ProductionOrderService {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       const energyRate = await this.energyRate(tx);
-      const { printMinutes, machineCost, used, costing, sale, feePercent, expenses } = closing(order, energyRate, data);
+      const { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots } = closing(order, energyRate, data);
       await this.consume(tx, order, used, userId);
+      for (const slot of slots) {
+        await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes: slot.printMinutes, machineCost: slot.machineCost } });
+      }
       for (const row of costing.rows) {
         await tx.productionConsumption.update({
           where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } },
@@ -731,6 +835,14 @@ export class ProductionOrderController {
   @HttpCode(200)
   start(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
     return this.orders.start(parse(idField, id), parse(startFields, body), seesCosts(request));
+  }
+
+  @Require('production:operate')
+  @Audit('Terminar grupo da ordem de produção')
+  @Post(':id/slots/:position/finish')
+  @HttpCode(200)
+  finishSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
+    return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(slotFinishFields, body), seesCosts(request));
   }
 
   @Require('production:operate')

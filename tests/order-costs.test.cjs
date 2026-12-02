@@ -18,6 +18,11 @@ const order = (status = 'PRINTING') => ({
   expenses: [{ id: 'e', source: 'INPUT', inputId: 'pla', title: 'Despesas de compra · PLA', value: d(0), edited: false }],
   powerWatts: d(200), energyRate: d(1), hourlyCost: d(2), machineCost: d(3), totalCost: d(4), lossCost: d(1),
   printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
+  slots: [{
+    id: 'slot', position: 1, plates: null, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date,
+    startedAt: status === 'PLANNED' ? null : date, finishedAt: null, printMinutes: null, machineCost: null,
+    printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
+  }],
   items: [{
     orderId: 'order', productId: 'piece', planned: d(2), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
     product: { sku: 'PECA', name: 'Peça', unit },
@@ -189,4 +194,30 @@ test('the forms get the most available brand first, and balances only with stock
   const hidden = { choices: await colorChoices(brandDb, [product], false), product: productColors(product, false) };
   assert.deepEqual(hidden.product, { exactInputIds: ['x'], colors: [{ id: 'red' }] });
   assert.doesNotMatch(JSON.stringify(hidden), /free|needed|cost/i);
+});
+
+const { allocateExtras, mergeExtras } = require('../dist/api/production/extras.js');
+
+test('an extra input is shared by value, in equal parts, and by value again for the total', () => {
+  const items = [{ productId: 'a', planned: d(2), salePrice: d(30) }, { productId: 'b', planned: d(1), salePrice: d(40) }];
+  const shares = allocation => allocateExtras(items, [{ inputId: 'bag', quantity: d(5), allocation }]).map(row => [row.productId, row.planned.toFixed()]);
+  assert.deepEqual(shares('VALUE'), [['a', '3'], ['b', '2']]);
+  assert.deepEqual(shares('EQUAL'), [['a', '2.5'], ['b', '2.5']]);
+  // The stock needs a product to issue from, so a quote's TOTAL extra follows the value in the order.
+  assert.deepEqual(shares('TOTAL'), [['a', '3'], ['b', '2']]);
+  // Without prices, a split by value falls back to equal parts, and the sum stays exact.
+  const free = allocateExtras(items.map(item => ({ ...item, salePrice: null })), [{ inputId: 'bag', quantity: d(1), allocation: 'VALUE' }]);
+  assert.deepEqual(free.map(row => row.planned.toFixed()), ['0.5', '0.5']);
+  const thirds = allocateExtras([...items, { productId: 'c', planned: d(1), salePrice: d(60) }], [{ inputId: 'bag', quantity: d(1), allocation: 'EQUAL' }]);
+  assert.equal(thirds.reduce((sum, row) => sum.plus(row.planned), d(0)).toFixed(), '1');
+});
+
+test('an extra adds to the line the product already has for that input, an exact one first', () => {
+  const row = (productId, inputId, planned, colorInputId = null) => ({ productId, inputId, planned: d(planned), originalInputId: null, colorInputId });
+  const merged = mergeExtras([row('a', 'pla', 10), row('a', 'brand', 4, 'black'), row('b', 'brand', 6, 'black')], [
+    { productId: 'a', inputId: 'pla', planned: d(2) }, { productId: 'b', inputId: 'brand', planned: d(1) }, { productId: 'b', inputId: 'bag', planned: d(3) },
+  ]);
+  assert.deepEqual(merged.map(line => [line.productId, line.inputId, line.planned.toFixed(), line.colorInputId]), [
+    ['a', 'pla', '12', null], ['a', 'brand', '4', 'black'], ['b', 'brand', '7', 'black'], ['b', 'bag', '3', null],
+  ]);
 });

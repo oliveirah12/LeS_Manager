@@ -1701,6 +1701,51 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(consumption.map(row => [row.inputId, row.colorInputId, row.planned.toString()]), [[brandAProduct.id, colorInputId, '250']]);
   });
 
+  await t.test('orçamentos: insumos extras entram no custo pelo rateio e viram consumo da ordem', async () => {
+    const [inputType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
+    const typed = async (name, typeId) => {
+      const product = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return product;
+    };
+    const filament = await typed('EXT-FILAMENTO', inputType);
+    const bag = await typed('EXT-SAQUINHO', inputType);
+    const keychain = await typed('EXT-CHAVEIRO', printedType);
+    const cup = await typed('EXT-CANECA', printedType);
+    expectStatus(await movement(filament.id, unit.id, 'PURCHASE', '1000', '0.1'), 201);
+    expectStatus(await movement(bag.id, unit.id, 'PURCHASE', '100', '0.5'), 201);
+    for (const [product, quantity] of [[keychain, '10'], [cup, '20']]) {
+      expectStatus(await admin('/catalog/products/' + product.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity }] } }), 200);
+    }
+    const printer = expectStatus(await post('/production/printers', { name: sku('EXT-IMPRESSORA'), powerWatts: '200', hourlyCost: '1' }), 201);
+    const body = allocation => ({
+      customerName: 'Cliente Extra', title: 'Chaveiros e canecas', estimatedMinutes: 60, printerId: printer.id,
+      items: [{ productId: keychain.id, quantity: '2', salePrice: '30' }, { productId: cup.id, quantity: '1', salePrice: '40' }],
+      extraInputs: [{ inputId: bag.id, quantity: '5', allocation }],
+    });
+    const budgetOf = async quote => expectStatus(await admin('/quotes?search=' + quote.number), 200).quotes.find(row => row.id === quote.id).budget;
+    const sum = items => items.reduce((total, item) => total + Number(item.totalCost), 0);
+
+    // An input twice, or a product that is not an input, never becomes an extra.
+    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [...body('VALUE').extraInputs, ...body('EQUAL').extraInputs] } }), 400);
+    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [{ inputId: cup.id, quantity: '1', allocation: 'VALUE' }] } }), 409);
+    const shared = expectStatus(await admin('/quotes', { method: 'POST', body: body('VALUE') }), 201);
+    assert.deepEqual(shared.extraInputs.map(row => [row.sku, row.quantity, row.allocation]), [[bag.sku, '5', 'VALUE']]);
+    const total = expectStatus(await admin('/quotes', { method: 'POST', body: body('TOTAL') }), 201);
+    const [sharedBudget, totalBudget] = [await budgetOf(shared), await budgetOf(total)];
+    // Both cost the same 5 bags × R$ 0,50, but only the shared one reaches the cost of each piece.
+    assert.equal(Number(sharedBudget.totalCost).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
+    assert.equal(sum(sharedBudget.items).toFixed(6), Number(sharedBudget.totalCost).toFixed(6));
+    assert.equal((sum(totalBudget.items) + 2.5).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
+    const audit = await waitForAuditEvent({ action: 'Criar orçamento' }, event => event.details?.after?.['Orçamento'] === shared.number);
+    assert.deepEqual(audit.details.after['Insumos extras'], [bag.sku + ' × 5 ' + shared.extraInputs[0].symbol + ' · por produto, pelo valor']);
+
+    // On approval the bags become consumption of the order, split by the value of each product: 60 and 40.
+    const approved = expectStatus(await admin('/quotes/' + total.id + '/approve', { method: 'POST', body: { plannedStart: '2099-07-01T10:00:00.000Z' } }), 200);
+    const consumption = await db.productionConsumption.findMany({ where: { orderId: approved.productionOrder.id, inputId: bag.id } });
+    assert.deepEqual(consumption.map(row => [row.productId === keychain.id ? 'chaveiro' : 'caneca', row.planned.toFixed()]).sort(), [['caneca', '2'], ['chaveiro', '3']]);
+  });
+
   await t.test('orçamentos: acessos, custo oculto, aprovação gera a ordem e exclusão só do recusado', async () => {
     const [filamentType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
     const typed = async (name, typeId) => {
@@ -1785,11 +1830,38 @@ test('API REST com PostgreSQL', {
     assert.equal(expectStatus(await reschedule({ plannedStart: null }), 200).plannedStart, null);
     assert.equal(expectStatus(await reschedule({ plannedStart: '2099-05-01T20:00:00.000Z' }), 200).plannedStart, '2099-05-01T20:00:00.000Z');
     assert.equal(expectStatus(await agenda(viewer), 200).busy.length, 1);
+    // Open quotes come apart as a forecast, so the calendar marks them differently. A forecast never blocks an order.
+    assert.deepEqual(expectStatus(await agenda(viewer), 200).forecast.filter(row => row.number === clash.number).map(row => row.start), ['2099-05-01T20:00:00.000Z']);
+    assert.equal(expectStatus(await agenda(viewer), 200).forecast.length >= 1, true);
+
+    // Plates may print in groups: each with its printer, time and an optional start. The quote sums them up.
+    const groups = [
+      { plates: 2, printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z' },
+      { plates: 1, printerId: printer.id, minutes: 30, plannedStart: null },
+    ];
+    const grouped = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: groups }) }), 201);
+    assert.deepEqual([grouped.estimatedMinutes, grouped.printPlates, grouped.plannedStart, grouped.slots.length], [90, 3, '2099-06-01T10:00:00.000Z', 2]);
+    // The approval asks for one start per group, and two groups of one order never overlap on a printer.
+    expectStatus(await action(approver, grouped.id, 'approve', { plannedStart: '2099-06-01T10:00:00.000Z' }), 400);
+    expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-01T10:30:00.000Z'] }), 409);
+    const split = expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-02T08:00:00.000Z'] }), 200);
+    const slots = await db.productionSlot.findMany({ where: { orderId: split.productionOrder.id }, orderBy: { position: 'asc' } });
+    assert.deepEqual(slots.map(row => [row.position, row.plates, row.minutes, row.plannedStart.toISOString()]), [
+      [1, 2, 60, '2099-06-01T10:00:00.000Z'], [2, 1, 30, '2099-06-02T08:00:00.000Z'],
+    ]);
+    const groupAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
+    assert.deepEqual(expectStatus(groupAgenda, 200).busy.map(row => [row.number, row.group, row.start]), [
+      [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
+    ]);
+    // A group only ends on its own while the order prints, and never the last one, which ends with the conclusion.
+    const finishGroup = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
+    expectStatus(await finishGroup(1, '2099-06-01T11:00:00.000Z'), 409);
+    expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);
     // A busy printer stops the approval, and nothing is saved.
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
     const kept = await db.quote.findUniqueOrThrow({ where: { id: clash.id } });
     assert.deepEqual([kept.status, kept.productionOrderId], ['DRAFT', null]);
-    assert.equal(await db.productionOrder.count({ where: { printerId: printer.id } }), 1);
+    assert.equal(await db.productionOrder.count({ where: { printerId: printer.id } }), 2);
 
     expectStatus(await seller('/quotes/' + clash.id, { method: 'DELETE' }), 409);
     expectStatus(await action(seller, clash.id, 'reject'), 200);

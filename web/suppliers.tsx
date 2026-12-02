@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, Badge, by, Field, fields, Loading, matches, message, Modal, ModalForm, notify, PageActions, SearchInput, Table, useData } from './ui';
+import { text, useUrlState } from './url-state';
 
 type Supplier = { id: string; name: string; document: string | null; contact: string | null; active: boolean; purchases: number; deleteBlock: string | null };
 
@@ -8,7 +9,7 @@ export function Suppliers({ edit }: { edit: boolean }) {
   const { data, error, loading, reload } = useData<Supplier[]>('suppliers');
   const [supplier, setSupplier] = useState<Supplier | null>();
   const [removal, setRemoval] = useState<Supplier>();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useUrlState('busca', text(), '');
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setSupplier(null)}><Plus size={16} aria-hidden="true" />Novo fornecedor</button></PageActions>}
     {message(error)}

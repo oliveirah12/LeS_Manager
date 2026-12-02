@@ -210,9 +210,9 @@ export function nextSort(current: SortState, key: string): SortState {
 }
 export const sortParam = (sort: SortState) => sort ? sort.key + ':' + sort.direction : undefined;
 
-/** Finds the screen whose path matches the address hash, ignoring case, slashes at the ends and URL encoding. */
+/** Finds the screen whose path matches the address hash, ignoring case, slashes at the ends, URL encoding and the screen's filters after "?". */
 export function pageFromHash<P extends string>(hash: string, paths: Record<P, string>): P | undefined {
-  let path = hash.replace(/^#\/?/, '').replace(/\/+$/, '');
+  let path = hash.replace(/\?.*$/s, '').replace(/^#\/?/, '').replace(/\/+$/, '');
   try { path = decodeURIComponent(path).toLowerCase(); } catch { return undefined; }
   return (Object.keys(paths) as P[]).find(page => paths[page] === path);
 }
@@ -245,4 +245,41 @@ export function saleEstimate(rows: { quantity: string; salePrice: string }[], di
   const total = gross - discount;
   const fee = total * number(feePercent) / 100;
   return { gross, discount, total, fee, net: total - fee };
+}
+
+/** A period of whole days, as "YYYY-MM-DD". Either end may be empty in a filter. */
+export type DayRange = { from: string; to: string };
+const shiftDay = (day: string, days: number) => new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
+/** Quick choices for a period ending today, given as "YYYY-MM-DD". */
+export const rangePresets = (now: string) => [
+  { id: 'month', name: 'Este mês', range: { from: now.slice(0, 8) + '01', to: now } },
+  { id: '7', name: 'Últimos 7 dias', range: { from: shiftDay(now, -6), to: now } },
+  { id: '30', name: 'Últimos 30 dias', range: { from: shiftDay(now, -29), to: now } },
+];
+/** The text of the button that opens the period calendars. */
+export function rangeSummary({ from, to }: DayRange) {
+  if (from && to) return from === to ? displayDate(from) : displayDate(from) + ' – ' + displayDate(to);
+  if (from) return 'A partir de ' + displayDate(from);
+  return to ? 'Até ' + displayDate(to) : 'Qualquer data';
+}
+
+/** A percentage for reading, with up to 2 decimals: 47.368 becomes "47,37%". */
+export const percent = (value: number) => value.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%';
+
+/**
+ * The numbers behind the margin help, for reading only: the API keeps the exact price.
+ * The margin is the share of the sale price left as profit, so price = cost ÷ (1 − margin − Σ% on the sale).
+ * The suggested price, when known, replaces the computed one so both screens show the same value.
+ */
+export function marginExample(cost: number, marginPercent: number, salePercent = 0, suggested?: number | null) {
+  const divisor = 1 - (marginPercent + salePercent) / 100;
+  if (!(cost > 0) || !(marginPercent >= 0) || !(divisor > 0)) return null;
+  const price = suggested && suggested > 0 ? suggested : cost / divisor;
+  return {
+    price, profit: price * marginPercent / 100,
+    /** The markup over cost that reaches this same price. */
+    markup: (price / cost - 1) * 100,
+    /** The margin to type for a markup of the typed number over cost: 90% over cost is a 47,37% margin, less what the sale costs. */
+    marginForMarkup: marginPercent / (100 + marginPercent) * 100 - salePercent,
+  };
 }

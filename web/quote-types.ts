@@ -9,7 +9,7 @@ export type QuoteItem = {
 };
 export type QuoteBudget = {
   machineCost: string; expenseCost: string; materialCost: string; totalCost: string; partialCost: boolean; missingCost: string[];
-  items: { productId: string; totalCost: string; unitCost: string; pricedCost: string | null; suggestedPrice: string | null; realMargin: string | null; belowTargetMargin: boolean }[];
+  items: { productId: string; totalCost: string; unitCost: string; pricedCost: string | null; salePercent: string; suggestedPrice: string | null; realMargin: string | null; belowTargetMargin: boolean }[];
 };
 /** A color of the recipes and its brand. The block says why the brand cannot be used today, and the balance only comes with stock:view. */
 export type QuoteColor = {
@@ -20,10 +20,13 @@ export type Quote = {
   id: string; number: number; status: QuoteStatus; actions: QuoteAction[];
   customerName: string; customerContact: string | null; title: string; description: string | null; details: QuoteDetail[];
   printPlates: number | null; estimatedMinutes: number; deliveryDays: number | null; plannedStart: string | null; validUntil: string; expired: boolean; notes: string | null;
-  printer: { id: string; name: string }; user: { name: string }; createdAt: string; sentAt: string | null; decidedAt: string | null;
+  printer: { id: string; name: string }; user: { name: string }; createdAt: string;
+  /** The plate groups: printer, time and an optional forecast start each. */
+  slots: { position: number; plates: number | null; printer: { id: string; name: string }; plannedStart: string | null; minutes: number }[]; sentAt: string | null; decidedAt: string | null;
   productionOrder: { id: string; number: number } | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   items: QuoteItem[]; colors: QuoteColor[]; expenses: { title: string; value: string }[];
+  extraInputs: { inputId: string; sku: string; name: string; symbol: string; quantity: string; allocation: 'VALUE' | 'EQUAL' | 'TOTAL' }[];
   sale: { gross: string; discount: string; total: string; fee: string; net: string; profit?: string; marginPercent?: string | null } | null;
   budget: QuoteBudget | null;
 };
@@ -31,5 +34,7 @@ export type QuotesView = {
   quotes: Quote[]; page: number; pageSize: number; total: number; quoteValidityDays: number;
   printers: { id: string; name: string }[]; paymentMethods: { id: string; name: string; feePercent: string | null }[];
   colors: ColorChoice[];
+  /** Active inputs that can be extras. */
+  inputs: { id: string; sku: string; name: string; symbol: string }[];
   products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null })[];
 };

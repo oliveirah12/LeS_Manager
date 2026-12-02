@@ -4,6 +4,7 @@ import {
   api, Badge, by, dateTime, Field, fields, Form, Identity, Loading, message, Modal, ModalForm, notify, PageActions, PasswordField, Section, Segmented, Select, Table,
   Tabs, Title, useData,
 } from './ui';
+import { text, useUrlState } from './url-state';
 
 type Profile = { id: string; name: string; permissions: string[] };
 type User = { id: string; name: string; email: string; active: boolean; pending: boolean; profileId: string; activationExpires: string | null };
@@ -86,7 +87,7 @@ function permissionSummary(profile: Profile) {
 export function Administration({ onUserChanged }: { onUserChanged: (id: string) => Promise<void> }) {
   const profiles = useData<Profile[]>('access/profiles');
   const users = useData<User[]>('access/users');
-  const [tab, setTab] = useState<'users' | 'profiles'>('users');
+  const [tab, setTab] = useUrlState('aba', text(['users', 'profiles'] as const), 'users');
   const [profile, setProfile] = useState<Profile | null>();
   const [user, setUser] = useState<User | null>();
   const [renew, setRenew] = useState<User>();

@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Wrench, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Square, Wrench, X } from 'lucide-react';
 import type { ColorChoice, ColoredProduct } from './color-choice';
+import { DateRangeField } from './date-range';
 import { decimal, duration, productsSummary, suggestedConsumption } from './format';
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
+import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
 } from './ui';
@@ -22,7 +24,13 @@ export type OrderInput = {
   parts: { productId: string; planned: string; colorInputId: string | null }[]; replaces: string[];
   colors: { id: string; label: string; typeId: string; groupId: string | null; colorId: string }[];
 };
+/** A plate group of the order: its own printer, start and time, and its progress. */
+export type OrderSlot = {
+  position: number; plates: number | null; printer: { id: string; name: string }; plannedStart: string; minutes: number; expectedEnd: string;
+  startedAt: string | null; finishedAt: string | null; printMinutes: number | null; machineCost?: string | null;
+};
 export type Order = {
+  slots: OrderSlot[];
   id: string; number: number; revision: number; status: Status; notes: string | null; printer: { id: string; name: string }; user: { name: string };
   plannedStart: string; estimatedMinutes: number; expectedEnd: string; startedAt: string | null; finishedAt: string | null; printMinutes: number | null;
   powerWatts?: string | null; energyRate?: string | null; hourlyCost?: string | null;
@@ -47,7 +55,7 @@ type Preview = {
   printMinutes: number; machineCost?: string; expenseCost?: string; totalCost?: string; lossCost?: string; partialCost?: boolean; items: PreviewItem[];
   sale: (SaleValues & { feePercent: string; paymentName: string | null }) | null;
 };
-type OrderDialog = 'edit' | 'start' | 'finish' | 'cancel' | 'details' | 'correct' | 'pdf';
+type OrderDialog = 'edit' | 'start' | 'finish' | 'finishGroup' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
 const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
@@ -55,6 +63,7 @@ const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }>
 };
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
+const filterFields = ['status', 'printerId', 'from', 'to'] as const;
 const localValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const iso = (value: FormDataEntryValue | null) => new Date(String(value)).toISOString();
 
@@ -81,15 +90,23 @@ function OrderProducts({ order }: { order: Order }) {
   </div>;
 }
 
+const waitingGroups = (order: Order) => order.slots.filter(slot => !slot.startedAt);
+/** A running group that may end alone: the last group still open ends with the order. */
+const finishableGroups = (order: Order) => order.slots.filter(slot => slot.startedAt && !slot.finishedAt)
+  .filter(slot => order.slots.some(other => other.position !== slot.position && !other.finishedAt));
+const groupName = (slot: OrderSlot) => 'Grupo ' + slot.position + (slot.plates ? ' · ' + slot.plates + (slot.plates === 1 ? ' placa' : ' placas') : '') + ' · ' + slot.printer.name;
+const groupStatus = (slot: OrderSlot) => slot.finishedAt ? 'Terminado' : slot.startedAt ? 'Imprimindo' : 'Aguardando';
+
 /** The next step of the order keeps its name, and the rest are icons in fixed places so the rows line up. */
 function OrderActions({ order, edit, correct, open }: {
   order: Order; edit: boolean; correct: boolean; open: (kind: OrderDialog, order: Order) => void;
 }) {
   const next = edit && order.status === 'PLANNED' ? { kind: 'start', label: 'Iniciar', Icon: Play } as const
+    : edit && order.status === 'PRINTING' && waitingGroups(order).length ? { kind: 'start', label: 'Iniciar grupo', Icon: Play } as const
     : edit && order.status === 'PRINTING' ? { kind: 'finish', label: 'Concluir', Icon: CheckCircle2 } as const
     : correct && order.status === 'DONE' ? { kind: 'correct', label: 'Corrigir', Icon: Wrench } as const : null;
   const cancelable = edit && (order.status === 'PLANNED' || order.status === 'PRINTING');
-  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finishGroup', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' ordem ' + order.number} onClick={() => open(kind, order)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
     {next && <button type="button" className="btn secondary small order-action-next" aria-label={next.label + ' ordem ' + order.number} onClick={() => open(next.kind, order)}>
@@ -97,17 +114,18 @@ function OrderActions({ order, edit, correct, open }: {
     {side('details', 'Ver', Eye)}
     {side('pdf', 'PDF', FileText)}
     {edit && order.status === 'PLANNED' && side('edit', 'Editar', Pencil)}
+    {edit && order.status === 'PRINTING' && finishableGroups(order).length > 0 && side('finishGroup', 'Terminar grupo', Square)}
     {cancelable && side('cancel', 'Cancelar', X)}
   </div>;
 }
 
 export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; correct: boolean; seeCosts: boolean }) {
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<SortState>(newestFirst);
-  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [page, setPage] = useUrlState('pagina', pageNumber, 1);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
   const [filtersForm, setFiltersForm] = useState(0);
-  const [typed, setTyped] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useUrlState('busca', text(), '');
+  const [typed, setTyped] = useState(search);
   // Waits for a pause in the typing, so the server is not asked once per letter.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -149,10 +167,9 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova ordem</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar ordens" placeholder="Buscar por produto, SKU ou nº da ordem" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} />
-      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} />
-      <Field name="from" label="Início de" type="date" required={false} />
-      <Field name="to" label="Início até" type="date" required={false} />
+      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
+      <DateRangeField label="Início" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
     {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem de produção.'}
@@ -180,13 +197,27 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
     {data && dialog?.kind === 'new' && <Modal wide title="Nova ordem de produção" close={() => setDialog(undefined)}><OrderForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar ordem #' + dialog.order.number} subtitle="Nada muda no estoque até a impressão começar." close={() => setDialog(undefined)}>
       <OrderForm view={data} order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'start' && <ModalForm title={'Iniciar ordem #' + dialog.order.number} subtitle="Os insumos ficam reservados até a conclusão." label="Iniciar impressão"
-      close={() => setDialog(undefined)} action={async values => {
-        await api('production/orders/' + dialog.order.id + '/start', { startedAt: iso(values.get('startedAt')) });
-        await done('Impressão iniciada.');
+    {dialog?.kind === 'start' && <ModalForm title={(dialog.order.status === 'PLANNED' ? 'Iniciar ordem #' : 'Iniciar grupo da ordem #') + dialog.order.number}
+      subtitle={dialog.order.status === 'PLANNED' ? 'Os insumos de todos os grupos ficam reservados até a conclusão.' : 'Os insumos já estão reservados desde o primeiro grupo.'}
+      label="Iniciar impressão" close={() => setDialog(undefined)} action={async values => {
+        const position = values.get('position');
+        await api('production/orders/' + dialog.order.id + '/start', { startedAt: iso(values.get('startedAt')), ...(position ? { position: Number(position) } : {}) });
+        await done(dialog.order.slots.length > 1 ? 'Grupo iniciado.' : 'Impressão iniciada.');
       }}>
+      {dialog.order.slots.length > 1 && <Select name="position" label="Grupo" defaultValue={String(waitingGroups(dialog.order)[0]?.position ?? '')}
+        options={waitingGroups(dialog.order).map(slot => ({ id: String(slot.position), name: groupName(slot) + ' · previsto ' + dateTime(slot.plannedStart) }))} />}
       <Field name="startedAt" label="Início real" type="datetime-local" defaultValue={localValue()} />
-      <InputsTable inputs={dialog.order.inputs} />
+      {dialog.order.status === 'PLANNED' && <InputsTable inputs={dialog.order.inputs} />}
+    </ModalForm>}
+    {dialog?.kind === 'finishGroup' && <ModalForm title={'Terminar grupo da ordem #' + dialog.order.number} label="Terminar grupo" close={() => setDialog(undefined)}
+      subtitle="Libera a impressora do grupo. Peças e insumos são conferidos na conclusão da ordem, junto com o último grupo."
+      action={async values => {
+        await api('production/orders/' + dialog.order.id + '/slots/' + values.get('position') + '/finish', { finishedAt: iso(values.get('finishedAt')) });
+        await done('Grupo terminado.');
+      }}>
+      <Select name="position" label="Grupo" defaultValue={String(finishableGroups(dialog.order)[0]?.position ?? '')}
+        options={finishableGroups(dialog.order).map(slot => ({ id: String(slot.position), name: groupName(slot) + ' · iniciado ' + dateTime(slot.startedAt!) }))} />
+      <Field name="finishedAt" label="Término real" type="datetime-local" defaultValue={localValue()} />
     </ModalForm>}
     {dialog?.kind === 'finish' && <Modal wide title={'Concluir ordem #' + dialog.order.number} close={() => setDialog(undefined)}>
       <FinishOrder order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
@@ -249,7 +280,10 @@ function FinishOrder({ order, seeCosts, done }: { order: Order; seeCosts: boolea
       }}>
         <div className="form-grid">
           <Field name="finishedAt" label="Término real" type="datetime-local" defaultValue={localValue()} />
-          <Field name="printMinutes" label="Tempo cobrado (min)" inputMode="numeric" required={false} hint="Vazio: diferença entre início e término." />
+          {order.slots.filter(slot => !slot.finishedAt).length > 1
+            ? <p className="hint">Mais de um grupo ainda imprime, então o tempo de cada um vem do relógio: do início real de cada grupo até este término.</p>
+            : <Field name="printMinutes" label={order.slots.length > 1 ? 'Tempo cobrado do último grupo (min)' : 'Tempo cobrado (min)'} inputMode="numeric" required={false}
+              hint="Vazio: diferença entre início e término." />}
         </div>
         <h3>Peças perdidas (opcional)</h3>
         {order.items.map(item => <div className="form-grid" key={item.productId}>
@@ -310,7 +344,7 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
   const finished = order.items.some(item => item.good !== null);
   return <div className="stack">
     <dl className="dl">
-      <div><dt>Impressora</dt><dd>{order.printer.name}</dd></div>
+      <div><dt>{order.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(order.slots.map(slot => slot.printer.name))].join(', ') || order.printer.name}</dd></div>
       <div><dt>Criada por</dt><dd>{order.user.name}</dd></div>
       <div><dt>Início previsto</dt><dd>{dateTime(order.plannedStart)}</dd></div>
       <div><dt>Término previsto</dt><dd>{dateTime(order.expectedEnd)}</dd></div>
@@ -324,6 +358,14 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
       {seeCosts && order.lossCost != null && <div><dt>Valor da perda</dt><dd>{brl(order.lossCost)}{order.absorbLoss ? ' (embutida nas peças boas)' : ''}</dd></div>}
       {order.notes && <div><dt>Observação</dt><dd>{order.notes}</dd></div>}
     </dl>
+    {order.slots.length > 1 && <Table responsive={false} columns={['Grupo', 'Impressora', 'Início', { label: 'Tempo', end: true }, 'Situação']}
+      rows={order.slots.map(slot => [
+        by(slot.position, 'Grupo ' + slot.position + (slot.plates ? ' · ' + slot.plates + (slot.plates === 1 ? ' placa' : ' placas') : '')),
+        by(slot.printer.name, slot.printer.name),
+        by(slot.startedAt ?? slot.plannedStart, dateTime(slot.startedAt ?? slot.plannedStart) + (slot.startedAt ? '' : ' (previsto)')),
+        by(slot.printMinutes ?? slot.minutes, duration(slot.printMinutes ?? slot.minutes)),
+        by(groupStatus(slot), groupStatus(slot)),
+      ])} />}
     {order.budget && <BudgetSummary budget={order.budget} minutes={order.estimatedMinutes} />}
     {order.sale.values && <SaleSummary sale={order.sale.values} paymentName={order.sale.paymentName} feePercent={order.sale.feePercent} seeCosts={seeCosts} />}
     <Table responsive={false} columns={['Produto', { label: 'Ordem', end: true },

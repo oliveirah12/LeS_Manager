@@ -134,6 +134,12 @@ export class ProductionCorrectionService {
       if (extra.lt(0)) await move({ productId: input.inputId, quantity: extra.neg(), kind: 'PRODUCTION_ADJUST_IN', unitCost: frozen });
     }
 
+    // Groups on different printers froze one cost each, and a single printer, power or rate would rewrite them all.
+    const grouped = order.slots.length > 1;
+    const machineFields = [data.printerId, data.printMinutes, data.powerWatts, data.energyRate, data.hourlyCost];
+    if (grouped && machineFields.some(value => value !== undefined)) {
+      throw new ConflictException('Esta ordem imprimiu em grupos de placas. A correção não muda impressora, tempo nem valores da máquina.');
+    }
     let printer = order.printer;
     if (data.printerId && data.printerId !== order.printerId) {
       const chosen = await tx.printer.findUnique({ where: { id: data.printerId } });
@@ -145,7 +151,7 @@ export class ProductionCorrectionService {
     const hourlyCost = data.hourlyCost ?? (changedPrinter ? printer.hourlyCost : order.hourlyCost!);
     const energyRate = data.energyRate ?? order.energyRate!;
     const printMinutes = data.printMinutes ?? order.printMinutes!;
-    const machineCost = printerHourCost(powerWatts, energyRate, hourlyCost).times(printMinutes).div(60).toDecimalPlaces(12);
+    const machineCost = grouped ? order.machineCost! : printerHourCost(powerWatts, energyRate, hourlyCost).times(printMinutes).div(60).toDecimalPlaces(12);
     const absorbLoss = data.absorbLoss ?? order.absorbLoss;
 
     const typedExpenses = new Map(data.inputExpenses.map(row => [row.inputId, storedDecimal(row.value)]));
@@ -329,6 +335,11 @@ export class ProductionCorrectionService {
         },
       });
       auditChange(flat(plan.before), flat(plan.after));
+      if (order.slots.length === 1) {
+        await tx.productionSlot.update({
+          where: { id: order.slots[0].id }, data: { printerId: plan.printer.id, printMinutes: plan.printMinutes, machineCost: plan.machineCost },
+        });
+      }
       const updated = await tx.productionOrder.update({
         where: { id },
         data: {

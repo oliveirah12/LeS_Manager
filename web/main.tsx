@@ -14,6 +14,7 @@ import { Costs } from './costs';
 import { Finance } from './finance';
 import { Home } from './home';
 import { pageFromHash } from './format';
+import { hashPath } from './url-state';
 import { ProductionOrders } from './orders';
 import { PaymentMethods } from './payment-methods';
 import { Printers } from './production';
@@ -247,7 +248,8 @@ function App() {
   // Unknown, old or unauthorized addresses fall back to the canonical one without a new history entry.
   useEffect(() => {
     if (!identity || !screen || !active) return;
-    if (location.hash !== hashOf(active)) history.replaceState(null, '', hashOf(active));
+    // The query after "?" holds the screen's filters, so only the path is rewritten.
+    if (hashPath(location.hash) !== hashOf(active)) history.replaceState(null, '', hashOf(active));
     if (shownPage.current && shownPage.current !== screen.id) {
       heading.current?.focus({ preventScroll: true });
       scrollTo({ top: 0 });
@@ -260,7 +262,7 @@ function App() {
     const group = allowed.find(item => item.pages.some(itemPage => itemPage.id === shown));
     if (group && group.pages.length > 1) setExpanded(previous => ({ ...previous, [group.id]: true }));
     setMenuOpen(false);
-    if (location.hash === hashOf(page)) requestAnimationFrame(() => heading.current?.focus());
+    if (hashPath(location.hash) === hashOf(page)) requestAnimationFrame(() => heading.current?.focus());
     else location.hash = hashOf(page);
   }
   function signedOut(message = '') {

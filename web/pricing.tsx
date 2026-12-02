@@ -2,6 +2,7 @@ import { ReactNode, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { costValue, type CostItem } from './costs';
 import { marginShortfall, suggestedPrice } from './format';
+import { MarginHelp } from './margin-help';
 import { api, brl, Form, Loading, message, quantity, Select, Table, useClosePanel, useData } from './ui';
 
 export type LinkedCost = Pick<CostItem, 'id' | 'name' | 'mode' | 'base' | 'value' | 'active'>;
@@ -81,6 +82,8 @@ export function PricingFields({ base, options, draft, change }: {
       ? <span className="hint">Informe o tempo por peça e a impressora na ficha técnica.</span>
       : <span className="num" title={base.printer ? base.printer.name + ' · ' + quantity(base.printMinutes) + ' min' : undefined}>{brl(base.machineCost)}</span>],
   ] : [['Custo médio', <span className="num">{brl(base.baseCost)}</span>]];
+  // What the price must cover before the margin: the base plus the linked costs that do not depend on the sale.
+  const costBeforeSale = baseValue + active.filter(cost => cost.mode === 'VALUE' || cost.base === 'COST').reduce((sum, cost) => sum + (amount(cost) ?? 0), 0);
   const choices = options.filter(option => !costs.some(cost => cost.id === option.id));
   return <>
     <label>{'Estoque mínimo (' + base.symbol + ')'}
@@ -107,7 +110,8 @@ export function PricingFields({ base, options, draft, change }: {
     <div className="form-grid">
       <label>Margem desejada (%)
         <input name="marginPercent" inputMode="decimal" value={margin} onChange={event => set({ margin: event.target.value })} />
-        <span className="hint">Parte do preço que fica como lucro, depois de todos os custos.</span>
+        <span className="hint with-help">Parte do preço que fica como lucro, depois de todos os custos.
+          <MarginHelp cost={base.baseCost === null ? null : costBeforeSale} margin={margin} salePercent={saleShare(draft)} suggested={suggestion} /></span>
       </label>
       <label>{'Preço de venda por ' + base.symbol + ' (R$)'}
         <input name="salePrice" inputMode="decimal" value={price} onChange={event => set({ price: event.target.value })} />
