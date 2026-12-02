@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { MarginHelp } from './margin-help';
 import { brl, Select } from './ui';
@@ -12,10 +12,13 @@ type Estimate = { productId: string; suggestedPrice: string | null; belowTargetM
 export type ExpenseRow = { key: number; title: string; value: string };
 type PaymentOption = { id: string; name: string; feePercent: string | null };
 
-/** Choosing a product brings its registered price and margin, which stay editable for this document only. */
-export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false }: {
+/**
+ * Each product in its own block. Choosing a product brings its registered price and margin, which stay editable for
+ * this document only, and `colors` draws the product's colors at the bottom of its block.
+ */
+export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false, colors }: {
   rows: LineRow[]; setRows: Dispatch<SetStateAction<LineRow[]>>; products: LineProduct[]; estimates?: Estimate[]; seeCosts: boolean;
-  scope: string; priceRequired?: boolean;
+  scope: string; priceRequired?: boolean; colors?: (row: LineRow, label: string) => ReactNode;
 }) {
   const change = (key: number, values: Partial<LineRow>) => setRows(items => items.map(item => item.key === key ? { ...item, ...values } : item));
   function choose(key: number, productId: string) {
@@ -27,7 +30,7 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
       const product = products.find(item => item.id === row.productId);
       const options = products.filter(item => item.id === row.productId || !rows.some(other => other.productId === item.id));
       const estimate = estimates.find(item => item.productId === row.productId);
-      return <div className="stack" style={{ gap: 8 }} key={row.key}>
+      return <div className="stack product-line" role="group" aria-label={'Produto ' + (index + 1)} key={row.key}>
         <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto' }}>
           <Select name={'product' + row.key} label={'Produto ' + (index + 1)} options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))} defaultValue={row.productId}
             onChange={value => choose(row.key, value)} />
@@ -46,6 +49,7 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
             onChange={event => change(row.key, { marginPercent: event.target.value })} /><span className="hint with-help">Vale só para {scope}.
             <MarginHelp cost={estimate?.pricedCost ?? estimate?.unitCost} margin={row.marginPercent} salePercent={Number(estimate?.salePercent ?? 0)} /></span></label>}
         </div>
+        {product && colors?.(row, product.sku + ' · ' + product.name)}
       </div>;
     })}
     <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={rows.length >= products.length}

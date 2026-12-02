@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { ColorBrands } from './color-brands';
+import { ColorBrands, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, LineRow, ProductLines, SaleFields } from './order-sections';
@@ -90,9 +90,15 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       <label>Descrição<textarea name="description" rows={3} maxLength={2000} defaultValue={quote?.description ?? undefined} /></label>
     </FormBlock>
     <FormBlock title="Produtos e cores">
-      <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired />
-      <ColorBrands selections={selections} chosen={brands} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
-        hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
+      <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired
+        colors={(row, label) => {
+          const product = view.products.find(item => item.id === row.productId);
+          const own = selections.filter(({ color }) => product?.colors?.some(item => item.id === color.id));
+          return <ProductColors product={label} lines={selectionLines(own)}>
+            <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
+              hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
+          </ProductColors>;
+        }} />
     </FormBlock>
     <FoldableBlock title="Detalhes para o cliente" filled={details.length > 0} hint="Linhas livres da tabela do PDF, como tamanho e personalização."
       summary={details.length ? details.map(row => row.label.trim()).filter(Boolean).join(', ') || 'Em preenchimento' : 'Nenhum detalhe'}>

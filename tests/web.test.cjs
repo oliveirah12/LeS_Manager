@@ -536,3 +536,19 @@ test('the margin help shows the price, the profit and the markup that means the 
   assert.equal(marginExample(10, 96, 5), null);
   assert.equal(marginExample(0, 30), null);
 });
+
+const { selectionLines } = load('../web/color-brands.tsx', __filename);
+
+test('a product block shows each color with its brand and what needs a look', () => {
+  const color = (id, label) => ({ id, label, symbol: 'g', brands: [] });
+  const brand = { id: 'b', sku: 'PLA-PT', name: 'PLA preto', brand: 'Marca X', free: '100' };
+  assert.deepEqual(selectionLines([
+    { color: color('c1', 'PLA · Preto'), brands: [brand], brand, products: ['Caneca'], missing: null },
+    { color: color('c2', 'PLA · Branco'), brands: [brand], brand, products: ['Caneca'], missing: 25.5 },
+    { color: color('c3', 'PETG · Azul'), brands: [], brand: undefined, products: ['Caneca'], missing: null },
+  ]), [
+    { id: 'c1', label: 'PLA · Preto', decided: 'Marca X · PLA-PT · PLA preto', warning: undefined },
+    { id: 'c2', label: 'PLA · Branco', decided: 'Marca X · PLA-PT · PLA preto', warning: 'Faltam 25,5 g' },
+    { id: 'c3', label: 'PETG · Azul', decided: 'Sem marca disponível', warning: 'Sem marca' },
+  ]);
+});
