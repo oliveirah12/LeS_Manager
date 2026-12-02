@@ -1,5 +1,5 @@
 import {
-  Body, ConflictException, Controller, Delete, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req, StreamableFile,
+  BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req, StreamableFile,
 } from '@nestjs/common';
 import { Prisma, QuoteStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -17,6 +17,7 @@ import {
 import { InputUse, suggestedExpense } from '../production/expenses';
 import { allocateExtras, allocationNames, extraInputsField, requireExtras } from '../production/extras';
 import { matchingProductIds, orderSearch } from '../production/order-search';
+import { quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slotValues } from '../production/slots';
 import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
@@ -37,13 +38,15 @@ export const quoteFields = z.object({
   description: optionalText(2000),
   details: z.array(detailField).max(20).default([]),
   printPlates: wholeField(1000, 'Informe as placas em números inteiros, de 1 a 1.000'),
-  estimatedMinutes: minutesField,
+  /** One printer and time, or `slots` when the plates print in groups. */
+  estimatedMinutes: minutesField.optional(),
+  slots: quoteSlotsField,
   deliveryDays: wholeField(365, 'Informe o prazo em dias inteiros, de 1 a 365'),
   /** A forecast that never books the printer, so it may touch a busy time. Left out on an edit, it stays, and null clears it. */
   plannedStart: startField.nullable().optional(),
   /** Left out on creation, the validity follows the company settings. */
   validUntil: z.iso.date().optional(),
-  printerId: idField,
+  printerId: idField.optional(),
   notes: optionalText(500),
   ...saleFields,
   items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive, marginPercent: marginField.nullable().optional() })).min(1).max(50),
@@ -54,7 +57,8 @@ export const quoteFields = z.object({
   extraInputs: extraInputsField,
 });
 type QuoteData = z.infer<typeof quoteFields>;
-const approveFields = z.object({ plannedStart: startField });
+/** One start per group, in order. `plannedStart` alone serves a quote with a single group. */
+const approveFields = z.object({ plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional() });
 
 const quotePageSize = 50;
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
@@ -79,6 +83,7 @@ const quoteInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } },
   expenses: { orderBy: { title: 'asc' } }, items: { orderBy: { productId: 'asc' }, include: { product: quotedProduct } },
   colorBrands: { orderBy: { colorInputId: 'asc' }, include: { input: { select: memberSelect } } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true } },
   inputs: {
     orderBy: { inputId: 'asc' },
     include: { input: { select: { sku: true, name: true, currentCost: true, lastPurchaseExpense: true, unit: productInclude.unit } } },
@@ -131,7 +136,7 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
   for (const row of rows) uses.set(row.inputId, { unitExpense: row.unitExpense, quantity: (uses.get(row.inputId)?.quantity ?? new Prisma.Decimal(0)).plus(row.planned) });
   const budget = productionBudget({
     items: quote.items.map(item => ({ productId: item.productId, planned: item.quantity })), rows, minutes: quote.estimatedMinutes,
-    hourCost: printerHourCost(quote.printer.powerWatts, energyRate, quote.printer.hourlyCost),
+    hourCost: printerHourCost(quote.printer.powerWatts, energyRate, quote.printer.hourlyCost), machineCost: slotsMachineCost(quote.slots, energyRate),
     expenses: [
       ...[...uses].map(([inputId, use]) => ({ inputId, value: suggestedExpense(use) })),
       ...quote.expenses.map(row => ({ inputId: null, value: row.value })),
@@ -191,6 +196,9 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
     details: quote.details as Detail[], printPlates: quote.printPlates, estimatedMinutes: quote.estimatedMinutes, deliveryDays: quote.deliveryDays, plannedStart: quote.plannedStart,
     validUntil: day(quote.validUntil), expired: day(quote.validUntil) < brazilToday(), notes: quote.notes,
     printer: { id: quote.printer.id, name: quote.printer.name }, user: quote.user,
+    slots: quote.slots.map(slot => ({
+      position: slot.position, plates: slot.plates, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+    })),
     createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder,
     discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, paymentName: quote.paymentMethod?.name ?? null,
     feePercent: quoteFee(quote), customFee: quote.feePercent !== null,
@@ -216,7 +224,7 @@ const quoteValues = (quote: LoadedQuote) => ({
   'Título': quote.title, 'Descrição': quote.description, Detalhes: (quote.details as Detail[]).map(row => row.label + ': ' + row.value),
   Placas: quote.printPlates, 'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays,
   'Início previsto': quote.plannedStart?.toISOString() ?? null, Validade: day(quote.validUntil),
-  Impressora: quote.printer.name, 'Observação': quote.notes,
+  Impressora: quote.printer.name, Grupos: slotValues(quote.slots), 'Observação': quote.notes,
   Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   'Marcas por cor': quote.items.flatMap(item => item.product.colorRecipe.map(row => row.colorInput))
     .flatMap(color => quote.colorBrands.filter(row => row.colorInputId === color.id).map(row => colorLabel(color) + ': ' + row.input.sku))
@@ -296,8 +304,13 @@ export class QuoteService {
   private async lines(tx: Prisma.TransactionClient, data: QuoteData, seeCosts: boolean, current?: LoadedQuote) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new ConflictException('Inclua cada produto apenas uma vez.');
-    const printer = await tx.printer.findUnique({ where: { id: data.printerId } });
-    if (!printer || (!printer.active && printer.id !== current?.printerId)) throw new ConflictException('Escolha uma impressora ativa.');
+    // A forecast books nothing, so groups may overlap here. The approval checks each printer's agenda.
+    const slots = quoteSlotsOf(data, current?.plannedStart ?? null);
+    const printers = await tx.printer.findMany({ where: { id: { in: [...new Set(slots.map(slot => slot.printerId))] } } });
+    for (const slot of slots) {
+      const printer = printers.find(row => row.id === slot.printerId);
+      if (!printer || (!printer.active && !current?.slots.some(row => row.printerId === printer.id))) throw new ConflictException('Escolha uma impressora ativa.');
+    }
     const paymentMethodId = data.paymentMethodId === undefined ? current?.paymentMethodId ?? null : data.paymentMethodId;
     if (paymentMethodId) {
       const method = await tx.paymentMethod.findUnique({ where: { id: paymentMethodId } });
@@ -319,10 +332,10 @@ export class QuoteService {
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
     await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
     return {
-      printerId: printer.id, paymentMethodId,
+      ...quoteSlotSummary(slots, data.printPlates), paymentMethodId,
       customerName: data.customerName, customerContact: data.customerContact, title: data.title, description: data.description,
-      details: data.details, printPlates: data.printPlates, estimatedMinutes: data.estimatedMinutes, deliveryDays: data.deliveryDays, notes: data.notes,
-      plannedStart: data.plannedStart === undefined ? current?.plannedStart ?? null : data.plannedStart,
+      details: data.details, deliveryDays: data.deliveryDays, notes: data.notes,
+      slots: { create: slots.map((slot, index) => ({ position: index + 1, ...slot })) },
       discountPercent: data.discountPercent ?? current?.discountPercent ?? 0,
       feePercent: data.feePercent === undefined ? current?.feePercent ?? null : data.feePercent,
       items: { create: items },
@@ -352,6 +365,7 @@ export class QuoteService {
       await tx.quoteExpense.deleteMany({ where: { quoteId: id } });
       await tx.quoteColorBrand.deleteMany({ where: { quoteId: id } });
       await tx.quoteInput.deleteMany({ where: { quoteId: id } });
+      await tx.quoteSlot.deleteMany({ where: { quoteId: id } });
       const quote = await tx.quote.update({
         where: { id }, data: { ...values, ...(data.validUntil ? { validUntil: new Date(data.validUntil) } : {}) }, include: quoteInclude,
       });
@@ -379,11 +393,13 @@ export class QuoteService {
    * The planned order takes the quote's printer, time, items, brands, extra inputs, prices, margins, discount, payment and expenses.
    * Both are saved in one transaction, so a busy printer or an inactive product leaves the quote as it was.
    */
-  approve(id: string, plannedStart: Date, userId: string, seeCosts: boolean) {
+  approve(id: string, { plannedStart, starts }: z.infer<typeof approveFields>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const before = await this.load(tx, id, 'approve');
+      const chosen = starts ?? (plannedStart ? [plannedStart] : []);
+      if (chosen.length !== before.slots.length) throw new BadRequestException('Informe o início de cada grupo de placas.');
       const order = await this.orders.createIn(tx, {
-        printerId: before.printerId, plannedStart, estimatedMinutes: before.estimatedMinutes,
+        slots: before.slots.map((slot, index) => ({ plates: slot.plates, printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index] })),
         notes: ('Orçamento #' + before.number + ' · ' + before.customerName).slice(0, 500),
         discountPercent: before.discountPercent, paymentMethodId: before.paymentMethodId, feePercent: before.feePercent,
         items: before.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent })),
@@ -484,7 +500,7 @@ export class QuoteController {
   @Post(':id/approve')
   @HttpCode(200)
   approve(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.quotes.approve(parse(idField, id), parse(approveFields, body).plannedStart, request.identity.id, seesCosts(request));
+    return this.quotes.approve(parse(idField, id), parse(approveFields, body), request.identity.id, seesCosts(request));
   }
 
   @Require('quotes:operate')

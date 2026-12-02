@@ -167,12 +167,13 @@ export function productionCosting({ items, rows, used, machineCost, absorbLoss, 
  * Estimate of an order that has not run: planned inputs at their current cost and the estimated machine time.
  * It is never stored, so it follows every change in cost, printer or energy rate until the order finishes.
  */
-export function productionBudget({ items, rows, minutes, hourCost, expenses = [] }: {
-  items: Omit<CostingItem, 'lost'>[]; rows: CostingRow[]; minutes: number; hourCost: Prisma.Decimal; expenses?: CostingExpense[];
+/** `machineCost` replaces the hour of one printer when the plates print in groups on different printers. */
+export function productionBudget({ items, rows, minutes, hourCost, expenses = [], machineCost: groups }: {
+  items: Omit<CostingItem, 'lost'>[]; rows: CostingRow[]; minutes: number; hourCost: Prisma.Decimal; expenses?: CostingExpense[]; machineCost?: Prisma.Decimal;
 }) {
   const used = new Map<string, Prisma.Decimal>();
   for (const row of rows) used.set(row.inputId, (used.get(row.inputId) ?? new Prisma.Decimal(0)).plus(row.planned));
-  const machineCost = hourCost.times(minutes).div(60).toDecimalPlaces(12);
+  const machineCost = groups ?? hourCost.times(minutes).div(60).toDecimalPlaces(12);
   const costing = productionCosting({
     items: items.map(item => ({ ...item, lost: new Prisma.Decimal(0) })), rows, used, machineCost, absorbLoss: false, expenses,
   });

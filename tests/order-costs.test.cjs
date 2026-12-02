@@ -18,6 +18,11 @@ const order = (status = 'PRINTING') => ({
   expenses: [{ id: 'e', source: 'INPUT', inputId: 'pla', title: 'Despesas de compra · PLA', value: d(0), edited: false }],
   powerWatts: d(200), energyRate: d(1), hourlyCost: d(2), machineCost: d(3), totalCost: d(4), lossCost: d(1),
   printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
+  slots: [{
+    id: 'slot', position: 1, plates: null, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date,
+    startedAt: status === 'PLANNED' ? null : date, finishedAt: null, printMinutes: null, machineCost: null,
+    printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
+  }],
   items: [{
     orderId: 'order', productId: 'piece', planned: d(2), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
     product: { sku: 'PECA', name: 'Peça', unit },

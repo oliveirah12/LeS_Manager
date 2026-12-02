@@ -40,6 +40,7 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   const quote = colorBrands => ({
     id: 'q', number: 1, status: 'DRAFT', details: [], estimatedMinutes: 60, validUntil: new Date('2099-01-01'), printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) },
     user: { name: 'U' }, productionOrder: null, discountPercent: d(0), paymentMethod: null, paymentMethodId: null, feePercent: null, expenses: [], colorBrands, inputs: [],
+    slots: [{ position: 1, plates: null, printerId: 'i', plannedStart: null, minutes: 60, printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) } }],
     items: [{ productId: 'p', quantity: d(10), salePrice: d(9), marginPercent: null, product }],
   });
   const overview = (stored, seeCosts) => new QuoteService({

@@ -1830,11 +1830,39 @@ test('API REST com PostgreSQL', {
     assert.equal(expectStatus(await reschedule({ plannedStart: null }), 200).plannedStart, null);
     assert.equal(expectStatus(await reschedule({ plannedStart: '2099-05-01T20:00:00.000Z' }), 200).plannedStart, '2099-05-01T20:00:00.000Z');
     assert.equal(expectStatus(await agenda(viewer), 200).busy.length, 1);
+    // Open quotes come apart as a forecast, so the calendar marks them differently. A forecast never blocks an order.
+    assert.deepEqual(expectStatus(await agenda(viewer), 200).forecast.filter(row => row.number === clash.number).map(row => row.start), ['2099-05-01T20:00:00.000Z']);
+    assert.equal(expectStatus(await agenda(viewer), 200).forecast.length >= 1, true);
+
+    // Plates may print in groups: each with its printer, time and an optional start. The quote sums them up.
+    const groups = [
+      { plates: 2, printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z' },
+      { plates: 1, printerId: printer.id, minutes: 30, plannedStart: null },
+    ];
+    const grouped = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: groups }) }), 201);
+    assert.deepEqual([grouped.estimatedMinutes, grouped.printPlates, grouped.plannedStart, grouped.slots.length], [90, 3, '2099-06-01T10:00:00.000Z', 2]);
+    // The approval asks for one start per group, and two groups of one order never overlap on a printer.
+    expectStatus(await action(approver, grouped.id, 'approve', { plannedStart: '2099-06-01T10:00:00.000Z' }), 400);
+    expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-01T10:30:00.000Z'] }), 409);
+    const split = expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-02T08:00:00.000Z'] }), 200);
+    const slots = await db.productionSlot.findMany({ where: { orderId: split.productionOrder.id }, orderBy: { position: 'asc' } });
+    assert.deepEqual(slots.map(row => [row.position, row.plates, row.minutes, row.plannedStart.toISOString()]), [
+      [1, 2, 60, '2099-06-01T10:00:00.000Z'], [2, 1, 30, '2099-06-02T08:00:00.000Z'],
+    ]);
+    const groupAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
+    assert.deepEqual(expectStatus(groupAgenda, 200).busy.map(row => [row.number, row.group, row.start]), [
+      [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
+    ]);
+    // A group only ends on its own while the order prints, and never the last one, which ends with the conclusion.
+    const finishGroup = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
+    expectStatus(await finishGroup(1, '2099-06-01T11:00:00.000Z'), 409);
+    expectStatus(await finishGroup(9, '2099-06-01T11:00:00.000Z'), 404);
+    expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);
     // A busy printer stops the approval, and nothing is saved.
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
     const kept = await db.quote.findUniqueOrThrow({ where: { id: clash.id } });
     assert.deepEqual([kept.status, kept.productionOrderId], ['DRAFT', null]);
-    assert.equal(await db.productionOrder.count({ where: { printerId: printer.id } }), 1);
+    assert.equal(await db.productionOrder.count({ where: { printerId: printer.id } }), 2);
 
     expectStatus(await seller('/quotes/' + clash.id, { method: 'DELETE' }), 409);
     expectStatus(await action(seller, clash.id, 'reject'), 200);
