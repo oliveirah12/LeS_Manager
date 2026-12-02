@@ -7,10 +7,12 @@ import {
   Product, productOptions, quantity, SearchInput, Segmented, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
   useData, notify,
 } from './ui';
+import { record, sorting, text, useUrlState } from './url-state';
 
 type History = { id: string; product: Product; user: { name: string }; createdAt: string; quantity: string; unitCost: string | null; kind: string; reason: string; kit?: { sku: string } };
 type HistoryPage = { movements: History[]; nextCursor: string | null };
 type HistoryFilters = { productId?: string; kind?: string; from?: string; to?: string };
+const historyFields = ['productId', 'kind', 'from', 'to'] as const;
 type CountPreview = { id: string; rows: { product: { sku: string; name: string; unit: Product['unit'] }; expected: string; counted: string; difference: string }[] };
 type InitialPreview = {
   id: string;
@@ -31,7 +33,7 @@ const labels: Record<string, string> = { PURCHASE: 'Compra', OUT: 'Saída', ADJU
 
 export function Stock({ edit, importInitial }: { edit: boolean; importInitial: boolean }) {
   const stock = useData<StockView>('stock');
-  const [tab, setTab] = useState<'balances' | 'kits' | 'history'>('balances');
+  const [tab, setTab] = useUrlState('aba', text(['balances', 'kits', 'history'] as const), 'balances');
   const [dialog, setDialog] = useState<Dialog>();
   const [version, setVersion] = useState(0);
   const data = stock.data;
@@ -83,8 +85,8 @@ export function Stock({ edit, importInitial }: { edit: boolean; importInitial: b
 function Balances({ data, edit, move, configure }: {
   data: StockView; edit: boolean; move: (product: Product) => void; configure: (product: StockProduct) => void;
 }) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'empty' | 'below'>('all');
+  const [query, setQuery] = useUrlState('busca', text(), '');
+  const [filter, setFilter] = useUrlState('saldo', text(['all', 'empty', 'below'] as const), 'all');
   const rows = data.products.filter(product => matches(query, product.sku, product.name) &&
     (filter === 'all' || (filter === 'below' ? product.belowMinimum : Number(product.quantity) === 0)));
   return <div className="tab-panel" role="tabpanel">
@@ -145,7 +147,7 @@ function KitDetails({ kit }: { kit: StockKit }) {
 }
 
 function Kits({ data, edit, out, details }: { data: StockView; edit: boolean; out: (kit: Kit) => void; details: (kit: StockKit) => void }) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useUrlState('busca-kit', text(), '');
   const rows = data.kits.filter(kit => matches(query, kit.sku, kit.name));
   return <div className="tab-panel" role="tabpanel">
     <div className="toolbar"><SearchInput value={query} onChange={setQuery} placeholder="Buscar kit" /></div>
@@ -164,19 +166,19 @@ function Kits({ data, edit, out, details }: { data: StockView; edit: boolean; ou
 }
 
 function HistoryTab({ products }: { products: Product[] }) {
-  const [filters, setFilters] = useState<HistoryFilters>({});
+  const [filters, setFilters] = useUrlState('filtro', record(historyFields), {}) as [HistoryFilters, (value: HistoryFilters) => void];
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
-  const [sort, setSort] = useState<SortState>(null);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, null);
   const query = new URLSearchParams(Object.entries({ ...filters, cursor, sort: sortParam(sort) }).filter((entry): entry is [string, string] => !!entry[1]));
   const history = useData<HistoryPage>('stock/movements' + (query.size ? '?' + query : ''));
   const active = Object.values(filters).filter(Boolean).length;
   return <div className="tab-panel" role="tabpanel">
     <Filters active={active} apply={values => { setFilters(values); setCursors([]); }} clear={() => { setFilters({}); setCursors([]); }}>
-      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={productOptions(products)} />
-      <Select name="kind" label="Movimento" required={false} placeholder="Todos" options={Object.entries(labels).map(([id, name]) => ({ id, name }))} />
-      <Field name="from" label="De" type="date" required={false} />
-      <Field name="to" label="Até" type="date" required={false} />
+      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={productOptions(products)} defaultValue={filters.productId} />
+      <Select name="kind" label="Movimento" required={false} placeholder="Todos" options={Object.entries(labels).map(([id, name]) => ({ id, name }))} defaultValue={filters.kind} />
+      <Field name="from" label="De" type="date" required={false} defaultValue={filters.from} />
+      <Field name="to" label="Até" type="date" required={false} defaultValue={filters.to} />
     </Filters>
     {message(history.error)}
     {history.loading && !history.data ? <Loading label="Carregando movimentações…" /> : history.data && <Table empty="Nenhuma movimentação encontrada."

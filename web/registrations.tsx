@@ -4,6 +4,7 @@ import {
   api, applyFilters, Badge, by, decimal, Field, fields, Loading, matches, message, Modal, ModalForm, notify, PageActions, SearchInput, Select, Table, TableFilter,
   TableFilters, Unit, useData, yesNo, yesNoOptions,
 } from './ui';
+import { record, text, useUrlState } from './url-state';
 
 export const referenceKinds = [
   { id: 'GRUPO', name: 'Grupo', label: 'Grupos', field: 'groupId' },
@@ -36,8 +37,8 @@ const unitFilters = (families: Family[]): TableFilter<MeasureUnit>[] => [
 function ProductTypes({ types, edit, reload }: { types: ProductType[]; edit: boolean; reload: () => Promise<unknown> }) {
   const [type, setType] = useState<ProductType | null>();
   const [removal, setRemoval] = useState<ProductType>();
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [query, setQuery] = useUrlState('busca', text(), '');
+  const [selected, setSelected] = useUrlState('filtro', record(), {}) as [Record<string, string>, (value: Record<string, string>) => void];
   const flag = (active: boolean) => by(active ? 'Sim' : 'Não', active ? <Badge tone="ok">Sim</Badge> : <span className="muted">Não</span>);
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setType(null)}><Plus size={16} aria-hidden="true" />Novo tipo</button></PageActions>}
@@ -86,8 +87,8 @@ export function Registrations({ page, edit, admin }: { page: RegistrationPage; e
   const [family, setFamily] = useState<Family>();
   const [unit, setUnit] = useState<MeasureUnit>();
   const [removal, setRemoval] = useState<Removal>();
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [query, setQuery] = useUrlState('busca', text(), '');
+  const [selected, setSelected] = useUrlState('filtro', record(), {}) as [Record<string, string>, (value: Record<string, string>) => void];
   const measureActions = (open: () => void, target: Removal) => <div className="actions">
     <button type="button" className="btn secondary small" onClick={open}><Pencil size={14} aria-hidden="true" />Editar</button>
     <button type="button" className={'btn ghost small' + (target.block ? ' unavailable' : '')} title={target.block ?? undefined}

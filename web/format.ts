@@ -210,9 +210,9 @@ export function nextSort(current: SortState, key: string): SortState {
 }
 export const sortParam = (sort: SortState) => sort ? sort.key + ':' + sort.direction : undefined;
 
-/** Finds the screen whose path matches the address hash, ignoring case, slashes at the ends and URL encoding. */
+/** Finds the screen whose path matches the address hash, ignoring case, slashes at the ends, URL encoding and the screen's filters after "?". */
 export function pageFromHash<P extends string>(hash: string, paths: Record<P, string>): P | undefined {
-  let path = hash.replace(/^#\/?/, '').replace(/\/+$/, '');
+  let path = hash.replace(/\?.*$/s, '').replace(/^#\/?/, '').replace(/\/+$/, '');
   try { path = decodeURIComponent(path).toLowerCase(); } catch { return undefined; }
   return (Object.keys(paths) as P[]).find(page => paths[page] === path);
 }

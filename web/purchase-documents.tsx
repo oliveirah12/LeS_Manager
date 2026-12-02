@@ -4,6 +4,7 @@ import { fileSize } from './format';
 import {
   api, Badge, by, dateTime, Field, Filters, Loading, message, notify, Select, sortParam, SortState, Table, useData,
 } from './ui';
+import { pageNumber, record, sorting, useUrlState } from './url-state';
 
 type DocumentType = 'INVOICE' | 'RECEIPT' | 'PAYMENT_PROOF' | 'QUOTE' | 'OTHER';
 type PurchaseFile = { id: string; originalName: string; mimeType: string; sizeBytes: number; createdAt: string; author: string; type: DocumentType };
@@ -100,11 +101,13 @@ export function PurchaseAttachments({ purchaseId, edit }: { purchaseId: string; 
   </section>;
 }
 
+const documentFields = ['supplierId', 'from', 'to', 'number', 'type', 'productId'] as const;
+
 /** Search across the documents of every purchase. Filters, sorting and paging all run on the server. */
 export function PurchaseDocuments({ edit }: { edit: boolean }) {
-  const [filters, setFilters] = useState<Record<string, string>>({});
-  const [sort, setSort] = useState<SortState>(null);
-  const [page, setPage] = useState(1);
+  const [filters, setFilters] = useUrlState('filtro', record(documentFields), {});
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, null);
+  const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const options = useData<Options>('purchase-documents/filters');
@@ -132,12 +135,12 @@ export function PurchaseDocuments({ edit }: { edit: boolean }) {
 
   return <>
     <Filters active={active} apply={values => { setFilters(values); setPage(1); }} clear={() => { setFilters({}); setPage(1); }}>
-      <Select name="supplierId" label="Fornecedor" required={false} placeholder="Todos" options={options.data?.suppliers ?? []} />
-      <Field name="from" label="De" type="date" required={false} />
-      <Field name="to" label="Até" type="date" required={false} />
-      <Field name="number" label="Número" required={false} placeholder="Documento ou compra" />
-      <Select name="type" label="Tipo" required={false} placeholder="Todos" options={typeOptions} />
-      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={options.data?.products ?? []} />
+      <Select name="supplierId" label="Fornecedor" required={false} placeholder="Todos" options={options.data?.suppliers ?? []} defaultValue={filters.supplierId} />
+      <Field name="from" label="De" type="date" required={false} defaultValue={filters.from} />
+      <Field name="to" label="Até" type="date" required={false} defaultValue={filters.to} />
+      <Field name="number" label="Número" required={false} placeholder="Documento ou compra" defaultValue={filters.number} />
+      <Select name="type" label="Tipo" required={false} placeholder="Todos" options={typeOptions} defaultValue={filters.type} />
+      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={options.data?.products ?? []} defaultValue={filters.productId} />
     </Filters>
     {message(options.error)}{message(failure || error)}
     {!data ? loading && <Loading label="Carregando documentos…" /> : <Table empty="Nenhum documento encontrado."

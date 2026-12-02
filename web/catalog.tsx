@@ -9,6 +9,7 @@ import {
   api, applyFilters, Badge, baseUnit, brl, by, Field, fields, Form, FormBlock, Kit, Loading, matches, message, Modal, ModalForm, notify, PageActions, Product, productOptions,
   quantity, SearchInput, Segmented, Select, StockKit, StockView, Table, TableFilter, TableFilters, Title, unitOptions, useClosePanel, useData, yesNo, yesNoOptions,
 } from './ui';
+import { record, text, useUrlState } from './url-state';
 
 type CatalogView = StockView & RegistrationData;
 type Situation = 'active' | 'inactive' | 'all';
@@ -52,9 +53,9 @@ export function Catalog({ page, edit, seeStock = false, editStock = false }: {
   const [status, setStatus] = useState<Status>();
   const [removal, setRemoval] = useState<Removal>();
   const [recipe, setRecipe] = useState<Product>();
-  const [query, setQuery] = useState('');
-  const [situation, setSituation] = useState<Situation>('active');
-  const [selected, setSelected] = useState<Record<string, string>>({});
+  const [query, setQuery] = useUrlState('busca', text(), '');
+  const [situation, setSituation] = useUrlState<Situation>('situacao', text(['active', 'inactive', 'all'] as const), 'active');
+  const [selected, setSelected] = useUrlState('filtro', record(), {}) as [Record<string, string>, (value: Record<string, string>) => void];
   const [details, setDetails] = useState<DetailTarget>();
   const detailsButton = (kind: DetailTarget['kind'], row: { id: string; sku: string }) => <button type="button" className="btn ghost small"
     aria-label={'Detalhes de ' + row.sku} onClick={() => setDetails({ kind, id: row.id, sku: row.sku })}><Eye size={14} aria-hidden="true" />Detalhes</button>;

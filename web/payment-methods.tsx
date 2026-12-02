@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, Badge, by, decimal, Field, fields, Loading, matches, message, Modal, ModalForm, notify, PageActions, SearchInput, Table, useData } from './ui';
+import { text, useUrlState } from './url-state';
 
 type PaymentMethod = { id: string; name: string; feePercent: string | null; active: boolean; orders: number; deleteBlock: string | null };
 
@@ -8,7 +9,7 @@ export function PaymentMethods({ edit }: { edit: boolean }) {
   const { data, error, loading, reload } = useData<PaymentMethod[]>('payment-methods');
   const [method, setMethod] = useState<PaymentMethod | null>();
   const [removal, setRemoval] = useState<PaymentMethod>();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useUrlState('busca', text(), '');
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setMethod(null)}><Plus size={16} aria-hidden="true" />Nova forma</button></PageActions>}
     {message(error)}

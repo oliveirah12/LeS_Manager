@@ -10,6 +10,7 @@ import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
+import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, by, dateTime, displayDate, Field, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
 } from './ui';
@@ -19,6 +20,7 @@ const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'bran
 };
 const statusOptions = (Object.keys(statuses) as QuoteStatus[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'number', direction: 'desc' } as const;
+const filterFields = ['status', 'from', 'to'] as const;
 type QuoteDialog = Exclude<QuoteAction, 'edit'> | 'edit' | 'details' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: QuoteDialog; quote: Quote };
 const summary = (quote: Quote) => productsSummary(quote.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })));
@@ -42,12 +44,12 @@ function QuoteActions({ quote, edit, approve, open }: { quote: Quote; edit: bool
 }
 
 export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: boolean; seeCosts: boolean }) {
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<SortState>(newestFirst);
-  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [page, setPage] = useUrlState('pagina', pageNumber, 1);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
   const [filtersForm, setFiltersForm] = useState(0);
-  const [typed, setTyped] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useUrlState('busca', text(), '');
+  const [typed, setTyped] = useState(search);
   // Waits for a pause in the typing, so the server is not asked once per letter.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -91,9 +93,9 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Novo orçamento</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar orçamentos" placeholder="Buscar por cliente, título, produto ou nº" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} />
-      <Field name="from" label="Criado de" type="date" required={false} />
-      <Field name="to" label="Criado até" type="date" required={false} />
+      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <Field name="from" label="Criado de" type="date" required={false} defaultValue={filters.from} />
+      <Field name="to" label="Criado até" type="date" required={false} defaultValue={filters.to} />
     </Filters>
     {message(error)}
     {!data ? loading && <Loading label="Carregando orçamentos…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhum orçamento encontrado.' : 'Nenhum orçamento.'}

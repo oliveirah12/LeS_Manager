@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, Badge, brl, by, decimal, Field, fields, Loading, matches, message, Modal, ModalForm, notify, PageActions, SearchInput, Select, Table, useData } from './ui';
+import { text, useUrlState } from './url-state';
 
 export type CostItem = { id: string; name: string; mode: 'VALUE' | 'PERCENT'; base: 'COST' | 'SALE'; value: string; active: boolean };
 type Row = CostItem & { purchases: number; products: number; deleteBlock: string | null };
@@ -16,7 +17,7 @@ export function Costs({ edit }: { edit: boolean }) {
   const [cost, setCost] = useState<Row | null>();
   const [mode, setMode] = useState('VALUE');
   const [removal, setRemoval] = useState<Row>();
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useUrlState('busca', text(), '');
   const open = (row: Row | null) => { setMode(row?.mode ?? 'VALUE'); setCost(row); };
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => open(null)}><Plus size={16} aria-hidden="true" />Novo custo</button></PageActions>}

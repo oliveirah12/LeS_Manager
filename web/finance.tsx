@@ -4,6 +4,7 @@ import {
   api, Badge, brl, by, dateTime, displayDate, Empty, Field, FileField, fields, Loading, matches, message, ModalForm, notify, PageActions, relativeTime,
   SearchInput, Segmented, Select, Table, today, useData,
 } from './ui';
+import { dateRange, text, useUrlState } from './url-state';
 
 type Balance = { available: string; updatedAt: string };
 type Provider = { id: string; name: string };
@@ -32,7 +33,7 @@ const credit = (row: Transaction) => row.direction === 'C';
 export function Finance({ page, edit, admin, openStatement, openIntegration }: {
   page: Page; edit: boolean; admin: boolean; openStatement: () => void; openIntegration: () => void;
 }) {
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useUrlState('banco', text(), '');
   const providers = useData<Provider[]>('finance/providers');
   const provider = providers.data?.find(item => item.id === selected) ?? providers.data?.[0];
   if (!provider) return message(providers.error) || (providers.loading ? <Loading label="Carregando provedores…" /> :
@@ -176,11 +177,11 @@ function BalanceScreen({ provider, edit, openStatement }: { provider: Provider; 
 }
 
 function Statement({ provider, reconciling, edit }: { provider: Provider; reconciling: boolean; edit: boolean }) {
-  const [range, setRange] = useState<Range>(() => presets()[0].range);
+  const [range, setRange] = useUrlState<Range>('periodo', dateRange, presets()[0].range);
   const [dialog, setDialog] = useState<'period' | 'sync'>();
   const [transaction, setTransaction] = useState<Transaction>();
-  const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<'pending' | 'done' | 'all'>(reconciling ? 'pending' : 'all');
+  const [query, setQuery] = useUrlState('busca', text(), '');
+  const [status, setStatus] = useUrlState('situacao', text(['pending', 'done', 'all'] as const), reconciling ? 'pending' : 'all');
   const { data, error, loading, reload } = useData<BankView>('finance?' + new URLSearchParams({ ...range, provider: provider.id }));
   const transactions = data?.transactions ?? [];
   const pending = transactions.filter(row => row.key && !row.reconciliation);

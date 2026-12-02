@@ -466,4 +466,38 @@ test('finds the screen from the address', () => {
   assert.equal(pageFromHash('', paths), 'home');
   assert.equal(pageFromHash('#/desconhecida', paths), undefined);
   assert.equal(pageFromHash('#/%E0%A4%A', paths), undefined);
+  assert.equal(pageFromHash('#/estoque?aba=kits&busca=a%3Fb', paths), 'stock');
+});
+
+const { dateRange, hashPath, pageNumber, readHash, record, sorting, text, writeHash } = load('../web/url-state.ts', __filename);
+
+test('screen filters survive in the address and leave the path alone', () => {
+  const filters = record(['status', 'from']);
+  let hash = writeHash('#/orcamentos', 'filtro', filters, {}, { status: 'SENT', from: '2026-11-01' });
+  hash = writeHash(hash, 'busca', text(), '', 'caneca & cia');
+  assert.equal(hash, '#/orcamentos?filtro.status=SENT&filtro.from=2026-11-01&busca=caneca+%26+cia');
+  assert.equal(hashPath(hash), '#/orcamentos');
+  assert.deepEqual(readHash(hash, 'filtro', filters, {}), { status: 'SENT', from: '2026-11-01' });
+  assert.equal(readHash(hash, 'busca', text(), ''), 'caneca & cia');
+  // Clearing writes the default, which leaves the address clean.
+  hash = writeHash(hash, 'filtro', filters, {}, {});
+  assert.equal(writeHash(hash, 'busca', text(), '', ''), '#/orcamentos');
+});
+
+test('values from the address are checked before a screen uses them', () => {
+  const hash = '#/x?filtro.status=SENT&filtro.page=9&aba=nada&pagina=0&ordem=a:sideways&periodo=2026-02-30..2026-03-01';
+  assert.deepEqual(readHash(hash, 'filtro', record(['status']), {}), { status: 'SENT' });
+  assert.deepEqual(readHash(hash, 'filtro', record(), {}), { status: 'SENT', page: '9' });
+  assert.equal(readHash(hash, 'aba', text(['users', 'profiles']), 'users'), 'users');
+  assert.equal(readHash(hash, 'pagina', pageNumber, 1), 1);
+  assert.equal(readHash('#/x?pagina=3', 'pagina', pageNumber, 1), 3);
+  assert.equal(readHash(hash, 'ordem', sorting, null), null);
+  assert.deepEqual(readHash('#/x?ordem=number:asc', 'ordem', sorting, null), { key: 'number', direction: 'asc' });
+  // An unsorted choice stays unsorted even when the screen sorts by default.
+  const newest = { key: 'number', direction: 'desc' };
+  assert.equal(readHash(writeHash('#/x', 'ordem', sorting, newest, null), 'ordem', sorting, newest), null);
+  const fallback = { from: '2026-11-01', to: '2026-11-30' };
+  assert.deepEqual(readHash(hash, 'periodo', dateRange, fallback), fallback);
+  assert.deepEqual(readHash('#/x?periodo=2026-10-01..2026-10-31', 'periodo', dateRange, fallback), { from: '2026-10-01', to: '2026-10-31' });
+  assert.deepEqual(readHash('#/x?periodo=2026-10-31..2026-10-01', 'periodo', dateRange, fallback), fallback);
 });

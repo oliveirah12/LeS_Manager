@@ -5,6 +5,7 @@ import { decimal, duration, productsSummary, suggestedConsumption } from './form
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
+import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
 } from './ui';
@@ -55,6 +56,7 @@ const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }>
 };
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
+const filterFields = ['status', 'printerId', 'from', 'to'] as const;
 const localValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const iso = (value: FormDataEntryValue | null) => new Date(String(value)).toISOString();
 
@@ -102,12 +104,12 @@ function OrderActions({ order, edit, correct, open }: {
 }
 
 export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; correct: boolean; seeCosts: boolean }) {
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<SortState>(newestFirst);
-  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [page, setPage] = useUrlState('pagina', pageNumber, 1);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
   const [filtersForm, setFiltersForm] = useState(0);
-  const [typed, setTyped] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useUrlState('busca', text(), '');
+  const [typed, setTyped] = useState(search);
   // Waits for a pause in the typing, so the server is not asked once per letter.
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -149,10 +151,10 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova ordem</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar ordens" placeholder="Buscar por produto, SKU ou nº da ordem" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} />
-      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} />
-      <Field name="from" label="Início de" type="date" required={false} />
-      <Field name="to" label="Início até" type="date" required={false} />
+      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
+      <Field name="from" label="Início de" type="date" required={false} defaultValue={filters.from} />
+      <Field name="to" label="Início até" type="date" required={false} defaultValue={filters.to} />
     </Filters>
     {message(error)}
     {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem de produção.'}
