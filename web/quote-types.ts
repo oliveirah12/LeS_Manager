@@ -24,6 +24,7 @@ export type Quote = {
   productionOrder: { id: string; number: number } | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   items: QuoteItem[]; colors: QuoteColor[]; expenses: { title: string; value: string }[];
+  extraInputs: { inputId: string; sku: string; name: string; symbol: string; quantity: string; allocation: 'VALUE' | 'EQUAL' | 'TOTAL' }[];
   sale: { gross: string; discount: string; total: string; fee: string; net: string; profit?: string; marginPercent?: string | null } | null;
   budget: QuoteBudget | null;
 };
@@ -31,5 +32,7 @@ export type QuotesView = {
   quotes: Quote[]; page: number; pageSize: number; total: number; quoteValidityDays: number;
   printers: { id: string; name: string }[]; paymentMethods: { id: string; name: string; feePercent: string | null }[];
   colors: ColorChoice[];
+  /** Active inputs that can be extras. */
+  inputs: { id: string; sku: string; name: string; symbol: string }[];
   products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null })[];
 };

@@ -1701,6 +1701,51 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(consumption.map(row => [row.inputId, row.colorInputId, row.planned.toString()]), [[brandAProduct.id, colorInputId, '250']]);
   });
 
+  await t.test('orçamentos: insumos extras entram no custo pelo rateio e viram consumo da ordem', async () => {
+    const [inputType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
+    const typed = async (name, typeId) => {
+      const product = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return product;
+    };
+    const filament = await typed('EXT-FILAMENTO', inputType);
+    const bag = await typed('EXT-SAQUINHO', inputType);
+    const keychain = await typed('EXT-CHAVEIRO', printedType);
+    const cup = await typed('EXT-CANECA', printedType);
+    expectStatus(await movement(filament.id, unit.id, 'PURCHASE', '1000', '0.1'), 201);
+    expectStatus(await movement(bag.id, unit.id, 'PURCHASE', '100', '0.5'), 201);
+    for (const [product, quantity] of [[keychain, '10'], [cup, '20']]) {
+      expectStatus(await admin('/catalog/products/' + product.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity }] } }), 200);
+    }
+    const printer = expectStatus(await post('/production/printers', { name: sku('EXT-IMPRESSORA'), powerWatts: '200', hourlyCost: '1' }), 201);
+    const body = allocation => ({
+      customerName: 'Cliente Extra', title: 'Chaveiros e canecas', estimatedMinutes: 60, printerId: printer.id,
+      items: [{ productId: keychain.id, quantity: '2', salePrice: '30' }, { productId: cup.id, quantity: '1', salePrice: '40' }],
+      extraInputs: [{ inputId: bag.id, quantity: '5', allocation }],
+    });
+    const budgetOf = async quote => expectStatus(await admin('/quotes?search=' + quote.number), 200).quotes.find(row => row.id === quote.id).budget;
+    const sum = items => items.reduce((total, item) => total + Number(item.totalCost), 0);
+
+    // An input twice, or a product that is not an input, never becomes an extra.
+    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [...body('VALUE').extraInputs, ...body('EQUAL').extraInputs] } }), 400);
+    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [{ inputId: cup.id, quantity: '1', allocation: 'VALUE' }] } }), 409);
+    const shared = expectStatus(await admin('/quotes', { method: 'POST', body: body('VALUE') }), 201);
+    assert.deepEqual(shared.extraInputs.map(row => [row.sku, row.quantity, row.allocation]), [[bag.sku, '5', 'VALUE']]);
+    const total = expectStatus(await admin('/quotes', { method: 'POST', body: body('TOTAL') }), 201);
+    const [sharedBudget, totalBudget] = [await budgetOf(shared), await budgetOf(total)];
+    // Both cost the same 5 bags × R$ 0,50, but only the shared one reaches the cost of each piece.
+    assert.equal(Number(sharedBudget.totalCost).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
+    assert.equal(sum(sharedBudget.items).toFixed(6), Number(sharedBudget.totalCost).toFixed(6));
+    assert.equal((sum(totalBudget.items) + 2.5).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
+    const audit = await waitForAuditEvent({ action: 'Criar orçamento' }, event => event.details?.after?.['Orçamento'] === shared.number);
+    assert.deepEqual(audit.details.after['Insumos extras'], [bag.sku + ' × 5 ' + shared.extraInputs[0].symbol + ' · por produto, pelo valor']);
+
+    // On approval the bags become consumption of the order, split by the value of each product: 60 and 40.
+    const approved = expectStatus(await admin('/quotes/' + total.id + '/approve', { method: 'POST', body: { plannedStart: '2099-07-01T10:00:00.000Z' } }), 200);
+    const consumption = await db.productionConsumption.findMany({ where: { orderId: approved.productionOrder.id, inputId: bag.id } });
+    assert.deepEqual(consumption.map(row => [row.productId === keychain.id ? 'chaveiro' : 'caneca', row.planned.toFixed()]).sort(), [['caneca', '2'], ['chaveiro', '3']]);
+  });
+
   await t.test('orçamentos: acessos, custo oculto, aprovação gera a ordem e exclusão só do recusado', async () => {
     const [filamentType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
     const typed = async (name, typeId) => {

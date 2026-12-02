@@ -63,6 +63,13 @@ enum QuoteStatus {
   REJECTED
 }
 
+/// How an extra input of a quote is shared among its products. TOTAL keeps it off the price of each piece.
+enum ExtraAllocation {
+  VALUE
+  EQUAL
+  TOTAL
+}
+
 model Profile {
   id          String   @id @default(uuid())
   name        String   @unique
@@ -198,6 +205,7 @@ model Product {
   costs         ProductCost[]
   quoteItems    QuoteItem[]
   quoteColors   QuoteColorBrand[]
+  quoteExtras   QuoteInput[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -411,6 +419,7 @@ model Quote {
   items             QuoteItem[]
   expenses          QuoteExpense[]
   colorBrands       QuoteColorBrand[]
+  inputs            QuoteInput[]
   @@index([status])
   @@index([createdAt])
 }
@@ -440,6 +449,19 @@ model QuoteColorBrand {
   @@index([colorInputId])
   @@index([inputId])
 }
+/// An input outside the recipes, such as a bag, in the input's base unit. The customer never sees it.
+/// It prices the quote by its allocation and becomes consumption of the order on approval.
+model QuoteInput {
+  quoteId    String
+  quote      Quote           @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  inputId    String
+  input      Product         @relation(fields: [inputId], references: [id])
+  quantity   Decimal         @db.Decimal(30, 12)
+  allocation ExtraAllocation
+  @@id([quoteId, inputId])
+  @@index([inputId])
+}
+
 model QuoteExpense {
   id      String  @id @default(uuid())
   quoteId String

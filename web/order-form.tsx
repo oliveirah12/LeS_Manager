@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ColorBrands, ColorLine, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
-import { blankLine, ExpenseLines, LineRow, ProductLines, SaleFields } from './order-sections';
+import { blankLine, ExpenseLines, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
@@ -67,6 +67,8 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const [splits, setSplits] = useState<Record<string, Brand[]>>({});
   const [newBrands, setNewBrands] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState(order?.notes ?? '');
+  // Only new extras: once saved, they are part of the exact inputs.
+  const [extras, setExtras] = useState<ExtraRow[]>([]);
   const closePanel = useClosePanel();
   const estimatedMinutes = Number(hours || 0) * 60 + Number(minutes || 0);
   const validTime = Number.isInteger(estimatedMinutes) && estimatedMinutes > 0;
@@ -154,7 +156,7 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
     await api('production/orders' + (order ? '/' + order.id : ''), {
       ...edits, colorBrands: colorBrands(selections),
       printerId: values.get('printerId'), plannedStart: sameSchedule ? order!.plannedStart : new Date(plannedStart).toISOString(), estimatedMinutes, notes,
-      manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
+      manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
         productId: row.productId, quantity: row.quantity,
@@ -224,6 +226,11 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
         </div>;
       })}
     </FormBlock>}
+    <FoldableBlock title="Insumos extras" filled={extras.length > 0} summary={extrasSummary(extras, view.inputs)}
+      hint={'O que vai na peça sem estar na ficha técnica, como um saquinho. Cada um é dividido entre os produtos e reserva estoque ao iniciar.'
+        + (order ? ' Depois de salvo, entra em Insumos exatos, somado ao que o produto já usa.' : '')}>
+      <ExtraLines rows={extras} setRows={setExtras} inputs={view.inputs} productIds={rows.map(row => row.productId)} />
+    </FoldableBlock>
     <FoldableBlock title="Despesas" filled={expenseValues.length > 0} summary={expensesSummary(expenseValues)}
       hint="As despesas de compra dos insumos entram sozinhas, pelo consumo. Adicione aqui o que for só desta ordem.">
       {inputExpenses.map(row => {

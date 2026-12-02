@@ -11,6 +11,7 @@ import { Database, dayRange, idField, nonnegative, parse, positive, serial, sort
 import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
+import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
@@ -31,6 +32,8 @@ const orderFields = {
   })).min(1).max(50),
   /** Reaches the recipe colors of products entering the order. The ones already in it change through `colorSplits`. */
   colorBrands: colorBrandsField.default([]),
+  /** Inputs outside the recipes. On an edit they are added to what the order already consumes. */
+  extraInputs: extraInputsField,
 };
 const createFields = z.object({ ...orderFields, manualExpenses: manualExpenses.default([]) });
 export type OrderCreate = z.infer<typeof createFields>;
@@ -395,22 +398,29 @@ export class ProductionOrderService {
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
     const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
     const brands = await brandPicker(tx, products, data.colorBrands);
-    const items = data.items.map(item => {
+    const extras = await requireExtras(tx, data.extraInputs, ids);
+    const lines = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       return {
         productId: product.id, planned: storedDecimal(item.quantity),
         // The registered price and margin are the starting point. Changing them here affects only this order.
         salePrice: item.salePrice === undefined ? product.salePrice : item.salePrice && storedDecimal(item.salePrice),
         marginPercent: !seeCosts || item.marginPercent === undefined ? product.marginPercent : item.marginPercent,
-        consumption: { create: recipeConsumption(product, item.quantity, brands.pick) },
+        recipe: recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })),
       };
     });
+    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs));
+    const items = lines.map(({ recipe, ...line }) => ({
+      ...line,
+      consumption: { create: consumption.filter(row => row.productId === line.productId)
+        .map(row => ({ inputId: row.inputId, planned: row.planned, colorInputId: row.colorInputId })) },
+    }));
     const expectedEnd = new Date(data.plannedStart.getTime() + data.estimatedMinutes * 60000);
     const needed = new Map<string, InputUse & { sku: string }>();
     for (const item of items) {
       const product = products.find(row => row.id === item.productId)!;
       for (const row of item.consumption.create) {
-        const input = product.recipe.find(line => line.inputId === row.inputId)?.input ?? brands.members.get(row.inputId)!;
+        const input = product.recipe.find(line => line.inputId === row.inputId)?.input ?? brands.members.get(row.inputId) ?? extras.find(line => line.id === row.inputId)!;
         needed.set(row.inputId, { sku: input.sku, unitExpense: input.lastPurchaseExpense, quantity: (needed.get(row.inputId)?.quantity ?? new Prisma.Decimal(0)).plus(row.planned) });
       }
     }
@@ -466,8 +476,10 @@ export class ProductionOrderService {
       });
       const splitRows = await this.applyColorSplits(tx, baseRows, data.colorSplits);
       const exactRows = splitRows.filter(row => !row.colorInputId);
+      await requireExtras(tx, data.extraInputs, ids);
       const known = await tx.product.findMany({
-        where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values()])] } }, include: { type: true, unit: true },
+        where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values(), ...data.extraInputs.map(row => row.inputId)])] } },
+        include: { type: true, unit: true },
       });
       for (const [inputId, substituteId] of replacements) {
         const original = known.find(row => row.id === inputId);
@@ -484,7 +496,12 @@ export class ProductionOrderService {
       if (typedTotals.size !== data.inputs.length) throw new BadRequestException('Informe uma quantidade por insumo.');
       if ([...typedTotals.keys()].some(inputId => !swapped.some(row => row.inputId === inputId))) throw new BadRequestException('Insumo fora da ordem.');
       // Typed totals and swaps reach only exact inputs. A color changes through its brands.
-      const rows = [...setInputTotals(swapped, typedTotals), ...splitRows.filter(row => row.colorInputId)];
+      const salePrice = (item: typeof data.items[number]) => {
+        const before = order.items.find(row => row.productId === item.productId);
+        return item.salePrice === undefined ? before ? before.salePrice : products.find(row => row.id === item.productId)!.salePrice : item.salePrice && storedDecimal(item.salePrice);
+      };
+      const extraRows = allocateExtras(data.items.map(item => ({ productId: item.productId, planned: quantities.get(item.productId)!, salePrice: salePrice(item) })), data.extraInputs);
+      const rows = mergeExtras([...setInputTotals(swapped, typedTotals), ...splitRows.filter(row => row.colorInputId)], extraRows);
       requireDistinctLines(rows, new Map(known.map(row => [row.id, row.sku])));
       const uses = new Map<string, InputUse>();
       for (const row of rows) {
@@ -504,7 +521,7 @@ export class ProductionOrderService {
         const product = products.find(row => row.id === item.productId)!;
         return {
           productId: item.productId, planned: quantities.get(item.productId)!,
-          salePrice: item.salePrice === undefined ? before ? before.salePrice : product.salePrice : item.salePrice && storedDecimal(item.salePrice),
+          salePrice: salePrice(item),
           marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
           consumption: { create: rows.filter(row => row.productId === item.productId).map(row => ({
             inputId: row.inputId, planned: row.planned, originalInputId: row.originalInputId, colorInputId: row.colorInputId,

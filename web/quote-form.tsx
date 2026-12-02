@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { ColorBrands, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
-import { blankLine, ExpenseLines, ExpenseRow, LineRow, ProductLines, SaleFields } from './order-sections';
+import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
 import { localValue } from './slots';
 import { StartPicker } from './start-picker';
@@ -33,6 +33,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     Object.fromEntries((quote?.colors ?? []).flatMap(color => color.brand ? [[color.id, color.brand.id]] : [])));
   const [details, setDetails] = useState<DetailRow[]>(() => (quote?.details ?? []).map((row, key) => ({ key, ...row })));
   const [expenses, setExpenses] = useState<ExpenseRow[]>(() => (quote?.expenses ?? []).map((row, key) => ({ key, ...row })));
+  const [extras, setExtras] = useState<ExtraRow[]>(() => (quote?.extraInputs ?? []).map((row, key) => ({ key, inputId: row.inputId, quantity: row.quantity, allocation: row.allocation })));
+  // An extra that has since become inactive stays on the quote that already had it.
+  const extraOptions = [...view.inputs, ...(quote?.extraInputs ?? []).filter(row => !view.inputs.some(item => item.id === row.inputId))
+    .map(row => ({ id: row.inputId, sku: row.sku, name: row.name, symbol: row.symbol }))];
   const [hours, setHours] = useState(() => quote && quote.estimatedMinutes >= 60 ? String(Math.floor(quote.estimatedMinutes / 60)) : '');
   const [minutes, setMinutes] = useState(() => quote && quote.estimatedMinutes % 60 ? String(quote.estimatedMinutes % 60) : '');
   const [printerId, setPrinterId] = useState(quote?.printer.id ?? '');
@@ -69,7 +73,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       printPlates: wholeOrNull(text('printPlates'), 'as placas'), deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
       colorBrands: colorBrands(selections), plannedStart: plannedStart ? new Date(plannedStart).toISOString() : null,
       estimatedMinutes, validUntil: text('validUntil'), printerId: text('printerId'), notes,
-      manualExpenses: expenses.map(({ title, value }) => ({ title, value })),
+      manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
         productId: row.productId, quantity: row.quantity, salePrice: row.salePrice.trim(),
@@ -138,6 +142,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
           hint={quote ? undefined : 'Sugerido pelo cadastro da empresa: ' + view.quoteValidityDays + ' dias.'} />
       </div>
     </FormBlock>
+    <FoldableBlock title="Insumos extras" filled={extras.length > 0} summary={extrasSummary(extras, extraOptions)}
+      hint="O que vai na peça sem estar na ficha técnica, como um saquinho. Entra no custo, vira consumo da ordem na aprovação e o cliente não vê.">
+      <ExtraLines rows={extras} setRows={setExtras} inputs={extraOptions} productIds={rows.map(row => row.productId)} total />
+    </FoldableBlock>
     <FoldableBlock title="Despesas" filled={expenses.length > 0} summary={expensesSummary(expenses.map(row => row.value))}
       hint="As despesas de compra dos insumos entram sozinhas no custo. Adicione aqui o que for só deste orçamento. O cliente não vê despesas.">
       <ExpenseLines expenses={expenses} setExpenses={setExpenses} />

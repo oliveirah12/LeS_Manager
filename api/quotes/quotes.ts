@@ -15,6 +15,7 @@ import {
   brandBlock, brandsInUse, colorBrandsField, colorChoices, colorChoiceSelect, productColors, RankedBrands, rankedBrands, requireBrands,
 } from '../production/brands';
 import { InputUse, suggestedExpense } from '../production/expenses';
+import { allocateExtras, allocationNames, extraInputsField, requireExtras } from '../production/extras';
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
@@ -49,6 +50,8 @@ export const quoteFields = z.object({
   manualExpenses: manualExpenses.default([]),
   /** Left out on an edit, the quote keeps its brands. */
   colorBrands: colorBrandsField.optional(),
+  /** Inputs outside the recipes, hidden from the customer. */
+  extraInputs: extraInputsField,
 });
 type QuoteData = z.infer<typeof quoteFields>;
 const approveFields = z.object({ plannedStart: startField });
@@ -76,6 +79,10 @@ const quoteInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } },
   expenses: { orderBy: { title: 'asc' } }, items: { orderBy: { productId: 'asc' }, include: { product: quotedProduct } },
   colorBrands: { orderBy: { colorInputId: 'asc' }, include: { input: { select: memberSelect } } },
+  inputs: {
+    orderBy: { inputId: 'asc' },
+    include: { input: { select: { sku: true, name: true, currentCost: true, lastPurchaseExpense: true, unit: productInclude.unit } } },
+  },
 } as const;
 type LoadedQuote = Prisma.QuoteGetPayload<{ include: typeof quoteInclude }>;
 type Detail = z.infer<typeof detailField>;
@@ -112,6 +119,14 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
       };
     }),
   ]);
+  // Extras shared among the products enter each piece's cost. TOTAL ones are added to the quote only, below.
+  const extraRow = (row: LoadedQuote['inputs'][number], productId: string, planned: Prisma.Decimal) => ({
+    productId, inputId: row.inputId, familyId: row.input.unit.familyId, unitCost: row.input.currentCost, sku: row.input.sku, unitExpense: row.input.lastPurchaseExpense, planned,
+  });
+  const shared = quote.inputs.filter(row => row.allocation !== 'TOTAL');
+  for (const part of allocateExtras(quote.items.map(item => ({ productId: item.productId, planned: item.quantity, salePrice: item.salePrice })), shared)) {
+    rows.push(extraRow(shared.find(row => row.inputId === part.inputId)!, part.productId, part.planned));
+  }
   const uses = new Map<string, InputUse>();
   for (const row of rows) uses.set(row.inputId, { unitExpense: row.unitExpense, quantity: (uses.get(row.inputId)?.quantity ?? new Prisma.Decimal(0)).plus(row.planned) });
   const budget = productionBudget({
@@ -122,8 +137,15 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
       ...quote.expenses.map(row => ({ inputId: null, value: row.value })),
     ],
   });
+  const total = quote.inputs.filter(row => row.allocation === 'TOTAL');
+  const extraCost = sumValues(total.flatMap(row => row.input.currentCost ? [row.input.currentCost.times(row.quantity).toDecimalPlaces(12)] : []));
+  const extraExpense = sumValues(total.map(row => suggestedExpense({ unitExpense: row.input.lastPurchaseExpense, quantity: row.quantity })));
+  const missing = [...rows, ...total.map(row => extraRow(row, '', row.quantity))].filter(row => row.unitCost === null).map(row => row.sku);
   return {
-    ...budget, missingCost: [...new Set(rows.filter(row => row.unitCost === null).map(row => row.sku))].sort(),
+    ...budget,
+    materialCost: budget.materialCost.plus(extraCost), expenseCost: budget.expenseCost.plus(extraExpense), totalCost: budget.totalCost.plus(extraCost).plus(extraExpense),
+    partialCost: budget.partialCost || total.some(row => row.input.currentCost === null),
+    missingCost: [...new Set(missing)].sort(),
     items: budget.items.map(row => {
       const item = quote.items.find(line => line.productId === row.productId)!;
       const costs = item.product.costs.map(link => link.costItem).filter(cost => cost.active);
@@ -180,6 +202,9 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
     })),
     colors: quoteColors(quote, seeCosts, pricing),
     expenses: quote.expenses.map(row => ({ title: row.title, value: row.value })),
+    extraInputs: quote.inputs.map(row => ({
+      inputId: row.inputId, sku: row.input.sku, name: row.input.name, symbol: symbolOf(row.input), quantity: row.quantity, allocation: row.allocation,
+    })),
     sale: sale && { gross: sale.gross, discount: sale.discount, total: sale.total, fee: sale.fee, net: sale.net, ...(budget ? saleResult(sale, budget.totalCost) : {}) },
     budget,
   };
@@ -197,6 +222,7 @@ const quoteValues = (quote: LoadedQuote) => ({
     .flatMap(color => quote.colorBrands.filter(row => row.colorInputId === color.id).map(row => colorLabel(color) + ': ' + row.input.sku))
     .filter((line, index, lines) => lines.indexOf(line) === index).sort(),
   Despesas: quote.expenses.map(row => row.title + ': ' + row.value.toFixed()).sort(),
+  'Insumos extras': quote.inputs.map(row => row.input.sku + ' × ' + row.quantity.toFixed() + ' ' + symbolOf(row.input) + ' · ' + allocationNames[row.allocation]),
   'Desconto (%)': quote.discountPercent.toFixed(), 'Forma de pagamento': quote.paymentMethod?.name ?? null, 'Taxa (%)': quote.feePercent?.toFixed() ?? null,
 });
 
@@ -238,7 +264,7 @@ export class QuoteService {
     const { page, sort } = filters;
     const term = filters.search ? orderSearch(filters.search) : null;
     const where = quoteWhere(filters, term && { text: filters.search!, number: term.number, productIds: await matchingProductIds(this.db, term.pattern) });
-    const [quotes, total, printers, paymentMethods, products, company] = await Promise.all([
+    const [quotes, total, printers, paymentMethods, products, company, inputs] = await Promise.all([
       this.db.quote.findMany({ where, include: quoteInclude, orderBy: quoteOrder(sort), skip: (page - 1) * quotePageSize, take: quotePageSize }),
       this.db.quote.count({ where }),
       this.db.printer.findMany({ where: { active: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
@@ -249,12 +275,15 @@ export class QuoteService {
         select: { id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...colorChoiceSelect, ...productInclude }, orderBy: { sku: 'asc' },
       }),
       this.db.companySettings.findUniqueOrThrow({ where: { id: 'default' }, select: { quoteValidityDays: true } }),
+      // What can be an extra input: any active input. The panel leaves out the products of the quote itself.
+      this.db.product.findMany({ where: { active: true, type: { isInput: true } }, select: { id: true, sku: true, name: true, ...productInclude }, orderBy: { sku: 'asc' } }),
     ]);
     const [pricing, colors] = await Promise.all([quotePricing(this.db, quotes), colorChoices(this.db, products, seeCosts)]);
     return {
       colors,
       quotes: quotes.map(quote => presentQuote(quote, seeCosts, pricing)),
       page, pageSize: quotePageSize, total, printers, paymentMethods, quoteValidityDays: company.quoteValidityDays,
+      inputs: inputs.map(input => ({ id: input.id, sku: input.sku, name: input.name, symbol: symbolOf(input) })),
       products: products.map(product => ({
         id: product.id, sku: product.sku, name: product.name, symbol: symbolOf(product), printMinutes: product.printMinutes, salePrice: product.salePrice,
         ...productColors(product, seeCosts),
@@ -288,6 +317,7 @@ export class QuoteService {
     });
     if (data.colorBrands?.length) requireBrands(products, data.colorBrands, (await rankedBrands(tx, products)).colors);
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
+    await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
     return {
       printerId: printer.id, paymentMethodId,
       customerName: data.customerName, customerContact: data.customerContact, title: data.title, description: data.description,
@@ -298,6 +328,7 @@ export class QuoteService {
       items: { create: items },
       colorBrands: { create: colorBrands.map(({ colorInputId, inputId }) => ({ colorInputId, inputId })) },
       expenses: { create: data.manualExpenses.map(row => ({ title: row.title, value: storedDecimal(row.value) })) },
+      inputs: { create: data.extraInputs.map(row => ({ inputId: row.inputId, quantity: storedDecimal(row.quantity), allocation: row.allocation })) },
     };
   }
 
@@ -320,6 +351,7 @@ export class QuoteService {
       await tx.quoteItem.deleteMany({ where: { quoteId: id } });
       await tx.quoteExpense.deleteMany({ where: { quoteId: id } });
       await tx.quoteColorBrand.deleteMany({ where: { quoteId: id } });
+      await tx.quoteInput.deleteMany({ where: { quoteId: id } });
       const quote = await tx.quote.update({
         where: { id }, data: { ...values, ...(data.validUntil ? { validUntil: new Date(data.validUntil) } : {}) }, include: quoteInclude,
       });
@@ -344,7 +376,7 @@ export class QuoteService {
   reject(id: string, seeCosts: boolean) { return this.decide(id, 'reject', seeCosts); }
 
   /**
-   * The planned order takes the quote's printer, time, items, brands, prices, margins, discount, payment and expenses.
+   * The planned order takes the quote's printer, time, items, brands, extra inputs, prices, margins, discount, payment and expenses.
    * Both are saved in one transaction, so a busy printer or an inactive product leaves the quote as it was.
    */
   approve(id: string, plannedStart: Date, userId: string, seeCosts: boolean) {
@@ -358,6 +390,7 @@ export class QuoteService {
         manualExpenses: before.expenses.map(row => ({ title: row.title, value: row.value })),
         // A recipe changed since then may have dropped a color, and its brand no longer matters.
         colorBrands: brandsInUse(before.items.map(item => item.product), before.colorBrands).map(({ colorInputId, inputId }) => ({ colorInputId, inputId })),
+        extraInputs: before.inputs.map(row => ({ inputId: row.inputId, quantity: row.quantity, allocation: row.allocation })),
       }, userId, true);
       const quote = await tx.quote.update({
         where: { id }, data: { status: 'APPROVED', decidedAt: new Date(), productionOrderId: order.id }, include: quoteInclude,
