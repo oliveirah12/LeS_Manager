@@ -144,7 +144,7 @@ export function Badge({ tone, children }: { tone?: 'ok' | 'warn' | 'brand' | 'da
 
 /* ---------- Dialogs ---------- */
 
-/** A side panel on desktop and a bottom sheet on phones. Plays an exit animation before closing. */
+/** A side panel on desktop and a bottom sheet on phones, closed only by its buttons. Plays an exit animation before closing. */
 export function Modal({ title, subtitle, close, wide = false, children }: {
   title: string; subtitle?: string; close: () => void; wide?: boolean; children: ReactNode;
 }) {
@@ -164,8 +164,8 @@ export function Modal({ title, subtitle, close, wide = false, children }: {
     setClosing(true);
   }
   return createPortal(<dialog ref={dialog} className={'panel' + (wide ? ' wide' : '') + (closing ? ' closing' : '')} aria-labelledby={heading}
-    onCancel={event => { event.preventDefault(); requestClose(); }}
-    onClick={event => { if (event.target === dialog.current) requestClose(); }}
+    // Only the buttons close a panel: a stray click on the backdrop or Esc would throw away what was typed.
+    onCancel={event => event.preventDefault()}
     onAnimationEnd={event => { if (closing && event.target === dialog.current) close(); }}>
     <div className="panel-grip" aria-hidden="true" />
     <div className="panel-head">
