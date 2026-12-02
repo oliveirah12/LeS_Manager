@@ -518,3 +518,21 @@ test('period shortcuts end today and cross month and year turns', () => {
   assert.deepEqual(week, { from: '2025-12-28', to: '2026-01-03' });
   assert.deepEqual(thirty, { from: '2025-12-05', to: '2026-01-03' });
 });
+
+const { marginExample, percent } = load('../web/format.ts', __filename);
+
+test('the margin help shows the price, the profit and the markup that means the same', () => {
+  const example = marginExample(4.48, 90);
+  assert.equal(example.price.toFixed(2), '44.80');
+  assert.equal(example.profit.toFixed(2), '40.32');
+  assert.equal(percent(example.markup), '900%');
+  assert.equal(percent(example.marginForMarkup), '47,37%');
+  // The suggested price from the form wins, so the help and the screen agree to the cent.
+  assert.equal(marginExample(4.479, 90, 0, 44.79).price, 44.79);
+  // A percentage on the sale shrinks the divisor and the margin a markup needs.
+  const withFee = marginExample(10, 30, 5);
+  assert.equal(withFee.price.toFixed(2), '15.38');
+  assert.equal(percent(withFee.marginForMarkup), '18,08%');
+  assert.equal(marginExample(10, 96, 5), null);
+  assert.equal(marginExample(0, 30), null);
+});

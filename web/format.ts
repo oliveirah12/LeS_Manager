@@ -262,3 +262,24 @@ export function rangeSummary({ from, to }: DayRange) {
   if (from) return 'A partir de ' + displayDate(from);
   return to ? 'Até ' + displayDate(to) : 'Qualquer data';
 }
+
+/** A percentage for reading, with up to 2 decimals: 47.368 becomes "47,37%". */
+export const percent = (value: number) => value.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%';
+
+/**
+ * The numbers behind the margin help, for reading only: the API keeps the exact price.
+ * The margin is the share of the sale price left as profit, so price = cost ÷ (1 − margin − Σ% on the sale).
+ * The suggested price, when known, replaces the computed one so both screens show the same value.
+ */
+export function marginExample(cost: number, marginPercent: number, salePercent = 0, suggested?: number | null) {
+  const divisor = 1 - (marginPercent + salePercent) / 100;
+  if (!(cost > 0) || !(marginPercent >= 0) || !(divisor > 0)) return null;
+  const price = suggested && suggested > 0 ? suggested : cost / divisor;
+  return {
+    price, profit: price * marginPercent / 100,
+    /** The markup over cost that reaches this same price. */
+    markup: (price / cost - 1) * 100,
+    /** The margin to type for a markup of the typed number over cost: 90% over cost is a 47,37% margin, less what the sale costs. */
+    marginForMarkup: marginPercent / (100 + marginPercent) * 100 - salePercent,
+  };
+}

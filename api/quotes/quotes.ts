@@ -129,7 +129,7 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
       const costs = item.product.costs.map(link => link.costItem).filter(cost => cost.active);
       const pricing = pricingBreakdown(row.unitCost, costs, item.marginPercent, item.salePrice);
       return {
-        ...row, pricedCost: pricing.totalCost, suggestedPrice: pricing.suggestedPrice, realMargin: pricing.realMargin, belowTargetMargin: pricing.belowTargetMargin,
+        ...row, pricedCost: pricing.totalCost, salePercent: pricing.salePercent, suggestedPrice: pricing.suggestedPrice, realMargin: pricing.realMargin, belowTargetMargin: pricing.belowTargetMargin,
       };
     }),
   };

@@ -1,12 +1,14 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { MarginHelp } from './margin-help';
 import { brl, Select } from './ui';
 
 /** Sections shared by the production order and the quote: products with price and margin, manual expenses and sale terms. */
 export type LineRow = { key: number; productId: string; quantity: string; salePrice: string; marginPercent: string };
 export const blankLine = (key: number): LineRow => ({ key, productId: '', quantity: '', salePrice: '', marginPercent: '' });
 export type LineProduct = { id: string; sku: string; name: string; symbol: string; salePrice?: string | null; marginPercent?: string | null };
-type Estimate = { productId: string; suggestedPrice: string | null; belowTargetMargin: boolean };
+/** The saved estimate of a line. A quote prices on the cost with its linked costs; an order on the unit cost alone. */
+type Estimate = { productId: string; suggestedPrice: string | null; belowTargetMargin: boolean; pricedCost?: string | null; unitCost?: string; salePercent?: string };
 export type ExpenseRow = { key: number; title: string; value: string };
 type PaymentOption = { id: string; name: string; feePercent: string | null };
 
@@ -41,7 +43,8 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
               onClick={() => change(row.key, { salePrice: estimate.suggestedPrice! })}>Usar sugerido: {brl(estimate.suggestedPrice)}</button>}
             {estimate?.belowTargetMargin && <span className="hint">O preço está abaixo da margem desejada.</span>}</label>
           {seeCosts && <label>Margem desejada (%)<input aria-label={'Margem do produto ' + (index + 1)} inputMode="decimal" value={row.marginPercent}
-            onChange={event => change(row.key, { marginPercent: event.target.value })} /><span className="hint">Vale só para {scope}.</span></label>}
+            onChange={event => change(row.key, { marginPercent: event.target.value })} /><span className="hint with-help">Vale só para {scope}.
+            <MarginHelp cost={estimate?.pricedCost ?? estimate?.unitCost} margin={row.marginPercent} salePercent={Number(estimate?.salePercent ?? 0)} /></span></label>}
         </div>
       </div>;
     })}

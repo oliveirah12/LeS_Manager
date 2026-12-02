@@ -9,7 +9,7 @@ export type QuoteItem = {
 };
 export type QuoteBudget = {
   machineCost: string; expenseCost: string; materialCost: string; totalCost: string; partialCost: boolean; missingCost: string[];
-  items: { productId: string; totalCost: string; unitCost: string; pricedCost: string | null; suggestedPrice: string | null; realMargin: string | null; belowTargetMargin: boolean }[];
+  items: { productId: string; totalCost: string; unitCost: string; pricedCost: string | null; salePercent: string; suggestedPrice: string | null; realMargin: string | null; belowTargetMargin: boolean }[];
 };
 /** A color of the recipes and its brand. The block says why the brand cannot be used today, and the balance only comes with stock:view. */
 export type QuoteColor = {

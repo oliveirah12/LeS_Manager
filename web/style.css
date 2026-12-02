@@ -635,3 +635,17 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .pdf-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pdf-actions .btn { justify-content: center; text-decoration: none; }
 .pdf-frame { width: 100%; height: min(70dvh, 760px); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); }
+
+/* ---------- Margin help ---------- */
+.hint.with-help { display: flex; align-items: center; gap: 4px; }
+.help-button { flex: none; width: 26px; height: 26px; padding: 0; color: var(--muted); }
+.help-button:hover { color: var(--text); }
+.margin-help { display: grid; gap: 12px; }
+.margin-help p, .margin-help ul { margin: 0; }
+.margin-help ul { display: grid; gap: 6px; padding-left: 18px; }
+.margin-help h3 { margin: 4px 0 0; font-size: .95rem; }
+.margin-help-formula { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); font-weight: 600; text-align: center; }
+.margin-help-table { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); border-collapse: separate; border-spacing: 0; }
+.margin-help-table th { padding: 8px 12px; text-align: left; color: var(--muted); font-size: .85rem; }
+.margin-help-table td { padding: 8px 12px; }
+.margin-help-table .end { text-align: right; }
