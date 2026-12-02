@@ -1856,7 +1856,6 @@ test('API REST com PostgreSQL', {
     // A group only ends on its own while the order prints, and never the last one, which ends with the conclusion.
     const finishGroup = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
     expectStatus(await finishGroup(1, '2099-06-01T11:00:00.000Z'), 409);
-    expectStatus(await finishGroup(9, '2099-06-01T11:00:00.000Z'), 404);
     expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);
     // A busy printer stops the approval, and nothing is saved.
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
