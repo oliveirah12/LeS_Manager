@@ -678,3 +678,6 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .quote-picker label > span { display: grid; gap: 2px; min-width: 0; }
 .quote-chosen { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .quote-chosen li { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunken); font-size: .9rem; }
+.selection-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 10px 14px; border: 1px solid var(--brand); border-radius: var(--radius-sm); background: var(--brand-soft); }
+.selection-bar > span { display: grid; gap: 2px; min-width: 0; }
+.row-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }

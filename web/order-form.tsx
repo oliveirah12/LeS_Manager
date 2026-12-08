@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ColorBrands, ColorLine, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
@@ -8,7 +8,7 @@ import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-grou
 import { applyDraft, FromQuotes, noQuotes, QuoteDraft } from './quote-import';
 import { QuotePicker } from './quote-picker';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, brl, FoldableBlock, Form, FormBlock, quantity, Select, useClosePanel } from './ui';
+import { api, brl, FoldableBlock, Form, FormBlock, Loading, message, quantity, Select, useClosePanel } from './ui';
 
 type Brand = { key: number; inputId: string; planned: string };
 /** The brands of one recipe color across the order, with what each one takes. */
@@ -48,9 +48,12 @@ const orderRows = (order: Order): LineRow[] => order.items.map((item, key) => ({
 }));
 
 /** Creates an order or, when one is given, edits it while it is still planned. */
-/** `importQuotes` lets a new order come from quotes, which approves them; it needs quotes:operate too. */
-export function OrderForm({ view, order, seeCosts, importQuotes = false, done }: {
-  view: OrdersView; order?: Order; seeCosts: boolean; importQuotes?: boolean; done: (text: string) => Promise<void>;
+/**
+ * `importQuotes` lets a new order come from quotes, which approves them; it needs quotes:operate too.
+ * `quoteIds` brings those quotes as soon as the form opens, as the list of quotes does.
+ */
+export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteIds, done }: {
+  view: OrdersView; order?: Order; seeCosts: boolean; importQuotes?: boolean; quoteIds?: string[]; done: (text: string) => Promise<void>;
 }) {
   const [rows, setRows] = useState<LineRow[]>(() => order ? orderRows(order) : [blankLine(0)]);
   const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(order?.slots));
@@ -89,6 +92,17 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, done }:
     if (!notes.trim() || notes === draft?.notes) setNotes(next?.notes ?? '');
     setDraft(next);
   }
+  const [bringing, setBringing] = useState(Boolean(quoteIds?.length));
+  const [bringError, setBringError] = useState<string>();
+  useEffect(() => {
+    if (!quoteIds?.length) return;
+    let current = true;
+    api<QuoteDraft>('quotes/import?' + new URLSearchParams({ ids: quoteIds.join(',') }))
+      .then(next => { if (current) bringQuotes(next); })
+      .catch(failure => { if (current) setBringError(failure instanceof Error ? failure.message : String(failure)); })
+      .finally(() => { if (current) setBringing(false); });
+    return () => { current = false; };
+  }, []);
   // An order may keep a printer, method or product that has since left the active lists.
   const printers = [...view.printers, ...(order?.slots ?? []).map(slot => slot.printer)
     .filter((printer, index, list) => !view.printers.some(row => row.id === printer.id) && list.findIndex(row => row.id === printer.id) === index)];
@@ -183,6 +197,8 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, done }:
   }}>
     {!order && importQuotes && <FormBlock title="Orçamentos"
       hint="Traga orçamentos em rascunho ou enviados. Os itens vêm com o desconto de cada um no preço, e as placas, despesas e insumos extras vêm junto. Ao criar a ordem, eles ficam aprovados.">
+      {bringing && <Loading label="Trazendo os orçamentos…" />}
+      {bringError && message(bringError)}
       {draft && <ul className="quote-chosen">{draft.quotes.map(quote => <li key={quote.id}>#{quote.number} · {quote.customerName}</li>)}</ul>}
       {draft && draft.conflicts.length > 0 && <div className="info"><strong>Marcas diferentes para a mesma cor.</strong>
         <ul>{draft.conflicts.map(text => <li key={text}>{text}</li>)}</ul>Troque nas cores do produto, se precisar.</div>}
