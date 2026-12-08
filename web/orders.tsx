@@ -64,6 +64,10 @@ const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }>
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
 const filterFields = ['status', 'printerId', 'from', 'to'] as const;
+/** The screen opens on the work still open. "Todas" ticks every status, so the address can tell it from the default. */
+const openOrders = { status: 'PLANNED,PRINTING' };
+const everyStatus = statusOptions.map(option => option.id).join(',');
+const isOpenView = (filters: Partial<Record<string, string>>) => JSON.stringify(filters) === JSON.stringify(openOrders);
 const localValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const iso = (value: FormDataEntryValue | null) => new Date(String(value)).toISOString();
 
@@ -122,7 +126,7 @@ function OrderActions({ order, edit, correct, open }: {
 export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; correct: boolean; seeCosts: boolean }) {
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
-  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), openOrders);
   const [filtersForm, setFiltersForm] = useState(0);
   const [search, setSearch] = useUrlState('busca', text(), '');
   const [typed, setTyped] = useState(search);
@@ -141,7 +145,7 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   const printerOptions = useRef<OrdersView['filterPrinters']>([]);
   if (data) printerOptions.current = data.filterPrinters;
   const applyFilters = (values: Record<string, string>) => {
-    setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value)));
+    setFilters({ ...Object.fromEntries(Object.entries(values).filter(([, value]) => value)), status: values.status || everyStatus });
     setPage(1);
   };
   const [dialog, setDialog] = useState<Dialog>();
@@ -151,12 +155,12 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   }
   /** Returns to the default view, where the newest starts are on the first page. */
   async function created(text: string) {
-    if (page === 1 && sort?.key === newestFirst.key && sort.direction === newestFirst.direction && !Object.keys(filters).length && !typed) return done(text);
+    if (page === 1 && sort?.key === newestFirst.key && sort.direction === newestFirst.direction && isOpenView(filters) && !typed) return done(text);
     notify(text);
     setDialog(undefined);
     setPage(1);
     setSort(newestFirst);
-    setFilters({});
+    setFilters(openOrders);
     setFiltersForm(version => version + 1);
     setTyped('');
     setSearch('');
@@ -166,13 +170,13 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova ordem</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar ordens" placeholder="Buscar por produto, SKU ou nº da ordem" /></div>
-    <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
+    <Filters key={filtersForm} active={Object.entries(filters).filter(([field, value]) => !(field === 'status' && value === everyStatus)).length} apply={applyFilters} clear={() => applyFilters(openOrders)}>
       <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
       <MultiSelect name="printerId" label="Impressora" placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
       <DateRangeField label="Início" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
-    {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem de produção.'}
+    {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || !isOpenView(filters) ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem planejada ou em impressão.'}
       sort={sort} onSort={next => { setSort(next ?? (sort?.key === newestFirst.key ? { key: newestFirst.key, direction: 'asc' } : newestFirst)); setPage(1); }}
       footer={pages > 1 && <>
         <span>Página {data.page} de {pages} · {data.total} ordens</span>

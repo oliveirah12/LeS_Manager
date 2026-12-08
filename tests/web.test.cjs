@@ -488,6 +488,17 @@ test('screen filters survive in the address and leave the path alone', () => {
   assert.equal(writeHash(hash, 'busca', text(), '', ''), '#/orcamentos');
 });
 
+test('a default filter stays out of the address, and every status ticked stays in it', () => {
+  const filters = record(['status']);
+  const open = { status: 'PLANNED,PRINTING' };
+  assert.equal(writeHash('#/producao/ordens', 'filtro', filters, open, open), '#/producao/ordens');
+  assert.deepEqual(readHash('#/producao/ordens', 'filtro', filters, open), open);
+  const every = { status: 'PLANNED,PRINTING,DONE,CANCELED' };
+  const hash = writeHash('#/producao/ordens', 'filtro', filters, open, every);
+  assert.equal(hash, '#/producao/ordens?filtro.status=PLANNED%2CPRINTING%2CDONE%2CCANCELED');
+  assert.deepEqual(readHash(hash, 'filtro', filters, open), every);
+});
+
 test('values from the address are checked before a screen uses them', () => {
   const hash = '#/x?filtro.status=SENT&filtro.page=9&aba=nada&pagina=0&ordem=a:sideways&periodo=2026-02-30..2026-03-01';
   assert.deepEqual(readHash(hash, 'filtro', record(['status']), {}), { status: 'SENT' });

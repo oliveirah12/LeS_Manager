@@ -433,7 +433,9 @@ export function MultiSelect({ name, label, options, defaultValue, placeholder = 
   const [active, setActive] = useState(0);
   // Like the single select, values without a matching option count as not chosen.
   const chosen = options.filter(option => values.includes(option.id));
-  const summary = chosen.length > 2 ? chosen.length + ' selecionados' : chosen.map(option => option.name).join(', ');
+  // Every option ticked reads as the placeholder, as no option does: both show everything.
+  const all = !chosen.length || chosen.length === options.length;
+  const summary = all ? '' : chosen.length > 2 ? chosen.length + ' selecionados' : chosen.map(option => option.name).join(', ');
   const visible = query?.trim() ? options.filter(option => matches(query, option.name)) : [{ id: '', name: placeholder }, ...options];
   const optionId = (index: number) => id + '-option-' + index;
 
@@ -483,7 +485,7 @@ export function MultiSelect({ name, label, options, defaultValue, placeholder = 
     {open && <ul ref={list} id={id + '-list'} role="listbox" aria-label={label} aria-multiselectable="true" className="combo-list" popover="manual"
       onMouseDown={event => event.preventDefault()}>
       {visible.map((option, index) => {
-        const ticked = option.id ? values.includes(option.id) : !chosen.length;
+        const ticked = option.id ? values.includes(option.id) : all;
         return <li key={option.id || 'empty'} id={optionId(index)} role="option" aria-selected={ticked} data-active={index === active}
           className={'combo-check' + (option.id ? '' : ' muted')} onMouseMove={() => setActive(index)} onClick={() => toggle(option)}>
           <Check size={14} aria-hidden="true" style={{ visibility: ticked ? 'visible' : 'hidden' }} />{option.name}</li>;
@@ -526,14 +528,16 @@ export function Filters({ children, active, apply, clear }: {
   children: ReactNode; active: number; apply: (values: Record<string, string>) => void; clear: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // "Limpar" draws the fields again, so they show the values the screen went back to rather than the ones it opened with.
+  const [drawn, setDrawn] = useState(0);
   const id = useId();
   return <div className="filters">
     <button type="button" className="btn secondary filters-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
       <SlidersHorizontal size={16} aria-hidden="true" />Filtros{active > 0 && <span className="badge tone-brand">{active}</span>}
     </button>
     <div id={id} className="filters-panel" data-open={open}><div>
-      <form className="filters-form" onSubmit={event => { event.preventDefault(); apply(fields(new FormData(event.currentTarget))); setOpen(false); }}
-        onReset={() => { clear(); setOpen(false); }}>
+      <form key={drawn} className="filters-form" onSubmit={event => { event.preventDefault(); apply(fields(new FormData(event.currentTarget))); setOpen(false); }}
+        onReset={() => { clear(); setOpen(false); setDrawn(version => version + 1); }}>
         {children}
         <div className="actions"><button type="submit" className="btn">Filtrar</button><button type="reset" className="btn secondary">Limpar</button></div>
       </form>
