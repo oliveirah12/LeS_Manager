@@ -1901,7 +1901,9 @@ test('API REST com PostgreSQL', {
     const ids = [first.id, second.id].join(',');
 
     expectStatus(await seller('/quotes/import?ids=' + ids), 403);
-    expectStatus(await approver('/quotes/import?ids=' + first.id + ',' + first.id), 400);
+    // A repeated quote counts once, and an empty choice is refused.
+    assert.deepEqual(expectStatus(await approver('/quotes/import?ids=' + first.id + ',' + first.id), 200).quotes.map(row => row.id), [first.id]);
+    expectStatus(await approver('/quotes/import?ids='), 400);
     const draft = expectStatus(await approver('/quotes/import?ids=' + ids), 200);
     // 3 × 18 (20 with 10% off) + 1 × 10 = 64 for 4 pieces: one line at 16 keeps the total.
     assert.deepEqual(draft.items.map(item => [item.productId, item.quantity, item.salePrice]), [[vase.id, '4', '16']]);

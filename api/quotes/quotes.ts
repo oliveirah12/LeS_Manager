@@ -61,10 +61,8 @@ type QuoteData = z.infer<typeof quoteFields>;
 /** One start per group, in order. `plannedStart` alone serves a quote with a single group. */
 const approveFields = z.object({ plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional() });
 
-/** The quotes to bring into a new order, in the order they were picked. */
-export const importIdsField = z.array(idField).min(1).max(20)
-  .refine(ids => new Set(ids).size === ids.length, 'Escolha cada orçamento uma vez');
-const importQuery = z.object({ ids: listFilter(idField) }).transform(({ ids }) => ids ?? []).pipe(importIdsField);
+/** The quotes to bring into a new order, in the order they were picked. A repeated id counts once, as in any list filter. */
+const importQuery = z.object({ ids: listFilter(idField) }).transform(({ ids }) => ids ?? []).pipe(z.array(idField).min(1).max(20));
 
 const quotePageSize = 50;
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
