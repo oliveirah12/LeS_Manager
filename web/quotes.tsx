@@ -132,7 +132,7 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
       columns={[{ label: 'Orçamento', sortKey: 'number' }, { label: 'Cliente', sortKey: 'customer' }, 'Produtos', { label: 'Situação', sortKey: 'status' },
         { label: 'Validade', sortKey: 'validUntil' }, { label: 'Total', end: true }, ...(seeCosts ? [{ label: 'Custo', end: true }] : []), { label: 'Ações', actions: true }]}
       rows={data.quotes.map(quote => [
-        markable(quote) ? <label className="row-check cell-title"><input type="checkbox" checked={marked.some(item => item.id === quote.id)} onChange={() => mark(quote)}
+        markable(quote) ? <label className="row-check cell-title"><input type="checkbox" className="check" checked={marked.some(item => item.id === quote.id)} onChange={() => mark(quote)}
           aria-label={'Marcar orçamento ' + quote.number + ' para uma ordem'} />#{quote.number}</label> : <span className="cell-title">#{quote.number}</span>,
         <span><strong>{quote.customerName}</strong><span className="hint" style={{ display: 'block' }}>{quote.title}</span></span>,
         <span className="muted">{summary(quote)}</span>,

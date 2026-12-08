@@ -43,7 +43,7 @@ export function QuotePicker({ chosen, close, apply }: {
       {!data ? <Loading label="Carregando orçamentos…" /> : !data.quotes.length ? <p className="muted">Nenhum orçamento em rascunho ou enviado.</p>
         : <ul className="quote-picker">
           {data.quotes.map(quote => <li key={quote.id}><label>
-            <input type="checkbox" checked={picked.includes(quote.id)} onChange={() => toggle(quote.id)} />
+            <input type="checkbox" className="check" checked={picked.includes(quote.id)} onChange={() => toggle(quote.id)} />
             <span><strong>#{quote.number} · {quote.customerName}</strong>
               <span className="hint">{[quote.title, statusNames[quote.status], quote.sale ? brl(quote.sale.total) : null].filter(Boolean).join(' · ')}</span></span>
           </label></li>)}

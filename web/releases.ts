@@ -6,6 +6,14 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.13.1',
+    date: '2026-12-07',
+    title: 'Caixa de marcar dos orçamentos',
+    changes: [
+      'A caixa para marcar orçamentos tem novo desenho, alinhada ao número e com mais espaço, na lista e no painel de escolha da ordem.',
+    ],
+  },
+  {
     version: '0.13.0',
     date: '2026-12-07',
     title: 'Vários orçamentos numa ordem e filtros com várias escolhas',
