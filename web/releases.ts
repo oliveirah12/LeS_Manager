@@ -6,6 +6,19 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.13.0',
+    date: '2026-12-07',
+    title: 'Vários orçamentos numa ordem e filtros com várias escolhas',
+    changes: [
+      'Uma ordem de produção pode juntar vários orçamentos, em rascunho ou enviados. Na nova ordem, o bloco Orçamentos traz os itens com o desconto de cada orçamento já no preço, além das placas, despesas e insumos extras. Ao criar a ordem, os orçamentos ficam aprovados.',
+      'Um produto que aparece em mais de um orçamento vira uma linha só, ao preço médio que mantém o total. Se dois orçamentos usam marcas diferentes para a mesma cor, o formulário avisa qual ficou.',
+      'Na lista de orçamentos, marque vários e use Criar ordem. A marcação continua ao trocar de página. Trazer orçamentos para a ordem exige poder aprovar orçamentos.',
+      'Os filtros de situação, impressora, produto, fornecedor, tipo, movimento, usuário e ação aceitam várias escolhas, como Planejada e Em impressão juntas.',
+      'As ordens de produção abrem mostrando as planejadas e as em impressão. Limpar volta a esse filtro. Para ver todas, escolha Todas na situação.',
+      'Limpar agora mostra nos campos os filtros para onde a tela voltou, e o campo de período não quebra mais quando está vazio.',
+    ],
+  },
+  {
     version: '0.12.0',
     date: '2026-12-02',
     title: 'Placas em grupos, insumos extras e filtros guardados',
