@@ -673,11 +673,26 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .print-group legend { padding: 0 4px; font-weight: 600; }
 .quote-picker { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow-y: auto; }
-.quote-picker label { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; font-weight: 400; }
+.quote-picker label { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; font-weight: 400; }
 .quote-picker label:hover { background: var(--hover); }
 .quote-picker label > span { display: grid; gap: 2px; min-width: 0; }
 .quote-chosen { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .quote-chosen li { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunken); font-size: .9rem; }
 .selection-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 10px 14px; border: 1px solid var(--brand); border-radius: var(--radius-sm); background: var(--brand-soft); }
 .selection-bar > span { display: grid; gap: 2px; min-width: 0; }
-.row-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
+/* The title cell is a block, so the marked row needs the more specific selector to keep the box beside the number. */
+td .cell-title.row-check { display: inline-flex; flex-direction: row; align-items: center; gap: 12px; cursor: pointer; }
+/* A drawn checkbox: the native one ignores the dark theme. The tick is white on the brand color. */
+input.check {
+  appearance: none; flex: none; display: grid; place-content: center; width: 18px; height: 18px; margin: 0;
+  border: 1.5px solid var(--line-strong); border-radius: 5px; background: var(--surface) center / 12px no-repeat; cursor: pointer;
+  transition: background-color var(--fast), border-color var(--fast), box-shadow var(--fast);
+}
+input.check:hover { border-color: var(--brand); }
+input.check:checked {
+  border-color: var(--brand); background-color: var(--brand);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
+}
+input.check:focus { box-shadow: none; }
+input.check:not(:checked):focus:not(:hover) { border-color: var(--line-strong); }
+input.check:focus-visible { box-shadow: 0 0 0 3px var(--brand-soft); border-color: var(--brand); }
