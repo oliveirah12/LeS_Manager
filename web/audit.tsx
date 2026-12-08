@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { DateRangeField } from './date-range';
-import { Badge, dateTime, Filters, Loading, message, PageActions, Select, sortParam, SortState, Table, useData } from './ui';
+import { Badge, dateTime, Filters, Loading, message, PageActions, MultiSelect, Select, sortParam, SortState, Table, useData } from './ui';
 import { record, sorting, useUrlState } from './url-state';
 
 type Values = Record<string, string | number | boolean | null | string[]>;
@@ -55,9 +55,9 @@ export function Audit() {
     <PageActions><button type="button" className="btn secondary" disabled={loading} onClick={() => { if (cursor) setCursors([]); else void reload(); }}>
       <RefreshCw size={16} aria-hidden="true" />Atualizar</button></PageActions>
     <Filters active={active} apply={values => { setFilters(values); setCursors([]); }} clear={() => { setFilters({}); setCursors([]); }}>
-      <Select name="userId" label="Usuário" required={false} placeholder="Todos" options={options.data?.users ?? []} defaultValue={filters.userId} />
-      <Select name="action" label="Ação" required={false} placeholder="Todas" options={(options.data?.actions ?? []).map(action => ({ id: action, name: action }))} defaultValue={filters.action} />
-      <Select name="result" label="Resultado" required={false} placeholder="Todos"
+      <MultiSelect name="userId" label="Usuário" placeholder="Todos" options={options.data?.users ?? []} defaultValue={filters.userId} />
+      <MultiSelect name="action" label="Ação" placeholder="Todas" options={(options.data?.actions ?? []).map(action => ({ id: action, name: action }))} defaultValue={filters.action} />
+      <MultiSelect name="result" label="Resultado" placeholder="Todos"
         options={[{ id: 'success', name: 'Concluído' }, { id: 'denied', name: 'Negado' }, { id: 'error', name: 'Falhou' }]} defaultValue={filters.result} />
       <DateRangeField label="Data" from={filters.from} to={filters.to} />
     </Filters>

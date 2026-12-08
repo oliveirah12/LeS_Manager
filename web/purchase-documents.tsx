@@ -3,7 +3,7 @@ import { Download, Trash2, Upload } from 'lucide-react';
 import { DateRangeField } from './date-range';
 import { fileSize } from './format';
 import {
-  api, Badge, by, dateTime, Field, Filters, Loading, message, notify, Select, sortParam, SortState, Table, useData,
+  api, Badge, by, dateTime, Field, Filters, Loading, message, notify, MultiSelect, Select, sortParam, SortState, Table, useData,
 } from './ui';
 import { pageNumber, record, sorting, useUrlState } from './url-state';
 
@@ -136,11 +136,11 @@ export function PurchaseDocuments({ edit }: { edit: boolean }) {
 
   return <>
     <Filters active={active} apply={values => { setFilters(values); setPage(1); }} clear={() => { setFilters({}); setPage(1); }}>
-      <Select name="supplierId" label="Fornecedor" required={false} placeholder="Todos" options={options.data?.suppliers ?? []} defaultValue={filters.supplierId} />
+      <MultiSelect name="supplierId" label="Fornecedor" placeholder="Todos" options={options.data?.suppliers ?? []} defaultValue={filters.supplierId} />
       <DateRangeField label="Data da compra" from={filters.from} to={filters.to} />
       <Field name="number" label="Número" required={false} placeholder="Documento ou compra" defaultValue={filters.number} />
-      <Select name="type" label="Tipo" required={false} placeholder="Todos" options={typeOptions} defaultValue={filters.type} />
-      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={options.data?.products ?? []} defaultValue={filters.productId} />
+      <MultiSelect name="type" label="Tipo" placeholder="Todos" options={typeOptions} defaultValue={filters.type} />
+      <MultiSelect name="productId" label="Produto" placeholder="Todos" options={options.data?.products ?? []} defaultValue={filters.productId} />
     </Filters>
     {message(options.error)}{message(failure || error)}
     {!data ? loading && <Loading label="Carregando documentos…" /> : <Table empty="Nenhum documento encontrado."

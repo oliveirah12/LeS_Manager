@@ -335,7 +335,7 @@ function App() {
       <Finance key={page} page={page} edit={can('finance:operate')} admin={admin} openStatement={() => navigate('statement')}
         openIntegration={() => navigate('integration')} />}
     {page === 'quotes' && <Quotes edit={can('quotes:operate')} approve={can('production:operate')} seeCosts={can('stock:view')} />}
-    {page === 'production-orders' && <ProductionOrders edit={can('production:operate')} correct={can('production:correct')} seeCosts={can('stock:view')} />}
+    {page === 'production-orders' && <ProductionOrders edit={can('production:operate')} correct={can('production:correct')} seeCosts={can('stock:view')} importQuotes={can('quotes:operate')} />}
     {page === 'printers' && <Printers edit={can('production:operate')} />}
     {page === 'admin' && <Administration onUserChanged={async id => { if (id === identity.id) await signIn(); }} />}
     {page === 'audit' && <Audit />}

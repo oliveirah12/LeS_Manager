@@ -8,7 +8,7 @@ import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
+  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
 } from './ui';
 
 type Status = 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED';
@@ -64,6 +64,10 @@ const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }>
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
 const filterFields = ['status', 'printerId', 'from', 'to'] as const;
+/** The screen opens on the work still open. "Todas" ticks every status, so the address can tell it from the default. */
+const openOrders = { status: 'PLANNED,PRINTING' };
+const everyStatus = statusOptions.map(option => option.id).join(',');
+const isOpenView = (filters: Partial<Record<string, string>>) => JSON.stringify(filters) === JSON.stringify(openOrders);
 const localValue = (date = new Date()) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const iso = (value: FormDataEntryValue | null) => new Date(String(value)).toISOString();
 
@@ -119,10 +123,10 @@ function OrderActions({ order, edit, correct, open }: {
   </div>;
 }
 
-export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; correct: boolean; seeCosts: boolean }) {
+export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { edit: boolean; correct: boolean; seeCosts: boolean; importQuotes: boolean }) {
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
-  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), openOrders);
   const [filtersForm, setFiltersForm] = useState(0);
   const [search, setSearch] = useUrlState('busca', text(), '');
   const [typed, setTyped] = useState(search);
@@ -141,7 +145,7 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   const printerOptions = useRef<OrdersView['filterPrinters']>([]);
   if (data) printerOptions.current = data.filterPrinters;
   const applyFilters = (values: Record<string, string>) => {
-    setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value)));
+    setFilters({ ...Object.fromEntries(Object.entries(values).filter(([, value]) => value)), status: values.status || everyStatus });
     setPage(1);
   };
   const [dialog, setDialog] = useState<Dialog>();
@@ -151,12 +155,12 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   }
   /** Returns to the default view, where the newest starts are on the first page. */
   async function created(text: string) {
-    if (page === 1 && sort?.key === newestFirst.key && sort.direction === newestFirst.direction && !Object.keys(filters).length && !typed) return done(text);
+    if (page === 1 && sort?.key === newestFirst.key && sort.direction === newestFirst.direction && isOpenView(filters) && !typed) return done(text);
     notify(text);
     setDialog(undefined);
     setPage(1);
     setSort(newestFirst);
-    setFilters({});
+    setFilters(openOrders);
     setFiltersForm(version => version + 1);
     setTyped('');
     setSearch('');
@@ -166,13 +170,13 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova ordem</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar ordens" placeholder="Buscar por produto, SKU ou nº da ordem" /></div>
-    <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
-      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
+    <Filters key={filtersForm} active={Object.entries(filters).filter(([field, value]) => !(field === 'status' && value === everyStatus)).length} apply={applyFilters} clear={() => applyFilters(openOrders)}>
+      <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <MultiSelect name="printerId" label="Impressora" placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
       <DateRangeField label="Início" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
-    {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem de produção.'}
+    {!data ? loading && <Loading label="Carregando ordens…" /> : <Table empty={search || !isOpenView(filters) ? 'Nenhuma ordem encontrada.' : 'Nenhuma ordem planejada ou em impressão.'}
       sort={sort} onSort={next => { setSort(next ?? (sort?.key === newestFirst.key ? { key: newestFirst.key, direction: 'asc' } : newestFirst)); setPage(1); }}
       footer={pages > 1 && <>
         <span>Página {data.page} de {pages} · {data.total} ordens</span>
@@ -194,7 +198,7 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
         <OrderActions order={order} edit={edit} correct={correct} open={open} />,
       ])} />}
 
-    {data && dialog?.kind === 'new' && <Modal wide title="Nova ordem de produção" close={() => setDialog(undefined)}><OrderForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
+    {data && dialog?.kind === 'new' && <Modal wide title="Nova ordem de produção" close={() => setDialog(undefined)}><OrderForm view={data} seeCosts={seeCosts} importQuotes={importQuotes} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar ordem #' + dialog.order.number} subtitle="Nada muda no estoque até a impressão começar." close={() => setDialog(undefined)}>
       <OrderForm view={data} order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'start' && <ModalForm title={(dialog.order.status === 'PLANNED' ? 'Iniciar ordem #' : 'Iniciar grupo da ordem #') + dialog.order.number}

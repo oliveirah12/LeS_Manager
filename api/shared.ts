@@ -23,6 +23,13 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export const nameField = z.string().trim().min(1, 'Informe um valor').max(160);
 export const idField = z.uuid();
+/** A list filter sent as "A,B": any of the values matches. Blank means no filter. */
+export const listFilter = <T extends z.ZodType>(item: T) => z.preprocess(
+  value => typeof value === 'string' ? value.split(',').map(part => part.trim()).filter(Boolean) : value,
+  z.array(item).max(50).transform(values => values.length ? [...new Set(values)] : undefined).optional(),
+);
+/** Prisma's "any of" for a list filter, or no condition when it is empty. */
+export const anyOf = <T>(values?: T[]) => values ? { in: values } : undefined;
 /** Reads "column:asc" or "column:desc", accepting only the listed columns. */
 /** Balances and costs use the base unit of the product's family, so its symbol is the one to show. */
 export const symbolOf = (product: { unit: { symbol: string; family: { units: { symbol: string }[] } } }) => product.unit.family.units[0]?.symbol ?? product.unit.symbol;

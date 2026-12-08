@@ -2,18 +2,18 @@ import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { Require } from '../access/access';
-import { Database, dayRange, idField, parse, sortField } from '../shared';
+import { anyOf, Database, dayRange, idField, listFilter, parse, sortField } from '../shared';
 
 // Only required columns: a cursor cannot continue past a NULL in the sorted column.
 const sortable = ['action', 'createdAt'] as const;
 const filterFields = z.object({
   cursor: idField.optional(),
   sort: sortField(sortable).optional(),
-  userId: idField.optional(),
-  action: z.string().trim().min(1).max(160).optional(),
+  userId: listFilter(idField),
+  action: listFilter(z.string().min(1).max(160)),
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
-  result: z.enum(['success', 'denied', 'error']).optional(),
+  result: listFilter(z.enum(['success', 'denied', 'error'])),
 });
 
 const results: Record<string, Prisma.AuditEventWhereInput> = {
@@ -32,7 +32,7 @@ export class AuditController {
     const { cursor, sort, userId, action, from, to, result } = parse(filterFields, query);
     const { key, direction } = sort ?? { key: 'createdAt' as const, direction: 'desc' as const };
     const events = await this.db.auditEvent.findMany({
-      where: { actorId: userId, action, createdAt: dayRange(from, to), ...(result ? results[result] : {}) },
+      where: { actorId: anyOf(userId), action: anyOf(action), createdAt: dayRange(from, to), ...(result ? { OR: result.map(name => results[name]) } : {}) },
       orderBy: [key === 'action' ? { action: direction } : { createdAt: direction }, { id: direction }],
       take: 51,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

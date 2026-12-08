@@ -170,6 +170,8 @@ details.form-block[open] > summary svg { transform: rotate(180deg); }
 .combo-list li[data-active='true'] { background: var(--hover); }
 .combo-list li[aria-selected='true'] { color: var(--brand-text); font-weight: 600; }
 .combo-list .combo-none { color: var(--muted); cursor: default; }
+.combo-list li.combo-check { display: flex; align-items: center; gap: 8px; }
+.combo-list li.combo-check svg { flex: none; }
 .password-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .password-input { position: relative; }
 .password-input input:not([type=checkbox]):not([type=radio]):not([type=file]) { padding-right: 44px; }
@@ -577,7 +579,7 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .date-range-field { display: grid; gap: 6px; min-width: 0; }
 .date-range-field .label { font-size: .9rem; font-weight: 600; }
 .date-range-field .btn { justify-content: flex-start; width: 100%; font-weight: 400; }
-.date-range-field .btn.empty { color: var(--muted); }
+.date-range-field .btn.unset { color: var(--muted); }
 .date-range { display: grid; gap: 12px; }
 .date-range-calendars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px; }
 .date-range-calendar { display: grid; align-content: start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
@@ -670,3 +672,12 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .print-groups-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
 .print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .print-group legend { padding: 0 4px; font-weight: 600; }
+.quote-picker { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow-y: auto; }
+.quote-picker label { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; font-weight: 400; }
+.quote-picker label:hover { background: var(--hover); }
+.quote-picker label > span { display: grid; gap: 2px; min-width: 0; }
+.quote-chosen { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.quote-chosen li { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunken); font-size: .9rem; }
+.selection-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 10px 14px; border: 1px solid var(--brand); border-radius: var(--radius-sm); background: var(--brand-soft); }
+.selection-bar > span { display: grid; gap: 2px; min-width: 0; }
+.row-check { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }

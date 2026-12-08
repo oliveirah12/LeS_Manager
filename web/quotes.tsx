@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ClipboardList, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
 import { DateRangeField } from './date-range';
 import { decimal, duration, productsSummary } from './format';
 import { loadReportImage } from './pdf';
 import { PdfViewer } from './pdf-viewer';
+import { OrderForm } from './order-form';
+import type { OrdersView } from './orders';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
@@ -14,7 +16,7 @@ import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useData,
 } from './ui';
 
 const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
@@ -24,7 +26,9 @@ const statusOptions = (Object.keys(statuses) as QuoteStatus[]).map(id => ({ id, 
 const newestFirst = { key: 'number', direction: 'desc' } as const;
 const filterFields = ['status', 'from', 'to'] as const;
 type QuoteDialog = Exclude<QuoteAction, 'edit'> | 'edit' | 'details' | 'pdf';
-type Dialog = { kind: 'new' } | { kind: QuoteDialog; quote: Quote };
+type Dialog = { kind: 'new' } | { kind: 'order'; quotes: Marked[] } | { kind: QuoteDialog; quote: Quote };
+/** A quote marked to go into a new order: the number and customer, so the choice survives a change of page. */
+type Marked = { id: string; number: number; customerName: string };
 const summary = (quote: Quote) => productsSummary(quote.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })));
 
 /** The next step keeps its name, and the rest are icons in fixed places so the rows line up. */
@@ -64,6 +68,15 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   const query = new URLSearchParams({ page: String(page), sort: sortParam(sort)!, ...filters, ...(search ? { search } : {}) });
   const { data, error, loading, reload } = useData<QuotesView>('quotes?' + query);
   const [dialog, setDialog] = useState<Dialog>();
+  const [marked, setMarked] = useState<Marked[]>([]);
+  // Only a quote that could be approved goes into an order, and creating the order approves it.
+  const markable = (quote: Quote) => edit && approve && quote.actions.includes('approve');
+  const mark = (quote: Quote) => setMarked(items => items.some(item => item.id === quote.id) ? items.filter(item => item.id !== quote.id)
+    : [...items, { id: quote.id, number: quote.number, customerName: quote.customerName }]);
+  // A quote approved, rejected or edited away since it was marked leaves the choice when the list shows it again.
+  useEffect(() => {
+    if (data) setMarked(items => items.filter(item => !data.quotes.some(quote => quote.id === item.id && !markable(quote))));
+  }, [data]);
   const applyFilters = (values: Record<string, string>) => {
     setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value)));
     setPage(1);
@@ -93,9 +106,17 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   };
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Novo orçamento</button></PageActions>}
+    {marked.length > 0 && <div className="selection-bar" role="status">
+      <span><strong>{marked.length === 1 ? '1 orçamento marcado' : marked.length + ' orçamentos marcados'}</strong>
+        <span className="hint">{marked.map(item => '#' + item.number).join(', ')}</span></span>
+      <div className="actions">
+        <button type="button" className="btn" onClick={() => setDialog({ kind: 'order', quotes: marked })}><ClipboardList size={16} aria-hidden="true" />Criar ordem</button>
+        <button type="button" className="btn ghost" onClick={() => setMarked([])}>Desmarcar</button>
+      </div>
+    </div>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar orçamentos" placeholder="Buscar por cliente, título, produto ou nº" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
       <DateRangeField label="Criado em" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}
@@ -111,7 +132,8 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
       columns={[{ label: 'Orçamento', sortKey: 'number' }, { label: 'Cliente', sortKey: 'customer' }, 'Produtos', { label: 'Situação', sortKey: 'status' },
         { label: 'Validade', sortKey: 'validUntil' }, { label: 'Total', end: true }, ...(seeCosts ? [{ label: 'Custo', end: true }] : []), { label: 'Ações', actions: true }]}
       rows={data.quotes.map(quote => [
-        <span className="cell-title">#{quote.number}</span>,
+        markable(quote) ? <label className="row-check cell-title"><input type="checkbox" checked={marked.some(item => item.id === quote.id)} onChange={() => mark(quote)}
+          aria-label={'Marcar orçamento ' + quote.number + ' para uma ordem'} />#{quote.number}</label> : <span className="cell-title">#{quote.number}</span>,
         <span><strong>{quote.customerName}</strong><span className="hint" style={{ display: 'block' }}>{quote.title}</span></span>,
         <span className="muted">{summary(quote)}</span>,
         <span><Badge tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
@@ -123,6 +145,8 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
         <QuoteActions quote={quote} edit={edit} approve={approve} open={open} />,
       ])} />}
 
+    {dialog?.kind === 'order' && <Modal wide title="Nova ordem de produção" subtitle={'Com ' + dialog.quotes.map(item => '#' + item.number).join(', ')} close={close}>
+      <OrderFromQuotes ids={dialog.quotes.map(item => item.id)} seeCosts={seeCosts} done={async text => { setMarked([]); await done(text); }} /></Modal>}
     {data && dialog?.kind === 'new' && <Modal wide title="Novo orçamento" close={close}><QuoteForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar orçamento #' + dialog.quote.number} subtitle={statuses[dialog.quote.status].name} close={close}>
       <QuoteForm view={data} quote={dialog.quote} seeCosts={seeCosts} done={done} /></Modal>}
@@ -146,6 +170,13 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
     </ModalForm>}
     {dialog?.kind === 'approve' && <ApproveQuote quote={dialog.quote} close={close} done={done} />}
   </>;
+}
+
+/** The order form of Produção, opened here with the marked quotes already brought in. */
+function OrderFromQuotes({ ids, seeCosts, done }: { ids: string[]; seeCosts: boolean; done: (text: string) => Promise<void> }) {
+  const { data, error } = useData<OrdersView>('production/orders?' + new URLSearchParams({ page: '1', status: 'PLANNED' }));
+  if (!data) return <>{message(error)}{!error && <Loading label="Carregando a produção…" />}</>;
+  return <OrderForm view={data} seeCosts={seeCosts} importQuotes quoteIds={ids} done={done} />;
 }
 
 /** What may stop the print later does not stop the approval. A brand that can no longer fill its color does. */

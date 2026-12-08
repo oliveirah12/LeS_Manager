@@ -59,7 +59,7 @@ export function DateRangeField({ label, from = '', to = '' }: { label: string; f
     <span className="label">{label}</span>
     <input ref={field} type="hidden" name="from" value={range.from} />
     <input type="hidden" name="to" value={range.to} />
-    <button type="button" className={'btn secondary' + (empty ? ' empty' : '')} aria-haspopup="dialog" onClick={() => setOpen(true)}
+    <button type="button" className={'btn secondary' + (empty ? ' unset' : '')} aria-haspopup="dialog" onClick={() => setOpen(true)}
       aria-label={label + ': ' + rangeSummary(range)}>
       <CalendarRange size={16} aria-hidden="true" />{rangeSummary(range)}
     </button>

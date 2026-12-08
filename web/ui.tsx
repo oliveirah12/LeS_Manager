@@ -1,6 +1,6 @@
-import { createContext, FormEvent, KeyboardEvent, ReactNode, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, FormEvent, KeyboardEvent, ReactNode, RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowUp, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, Search, SlidersHorizontal, X } from 'lucide-react';
 import { nextSort, sortRows, SortState, SortValue } from './format';
 
 /* ---------- Data ---------- */
@@ -307,6 +307,37 @@ export function PasswordField({ name, label, autoComplete, minLength, maxLength,
   </div>;
 }
 
+/** A combo's list stays inside the dialog in the DOM but paints in the top layer, free of the panel's scroll clipping. */
+function useComboPlacement(open: boolean, input: RefObject<HTMLInputElement | null>, list: RefObject<HTMLUListElement | null>, count: number) {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const popup = list.current!;
+    popup.showPopover?.();
+    const place = () => {
+      const box = input.current!.getBoundingClientRect();
+      const below = (window.visualViewport?.height ?? innerHeight) - box.bottom - 12;
+      const above = box.top - 12;
+      const upward = below < 180 && above > below;
+      popup.style.maxHeight = Math.min(280, upward ? above : below) + 'px';
+      popup.style.left = box.left + 'px';
+      popup.style.width = box.width + 'px';
+      popup.style.top = (upward ? box.top - 4 - popup.offsetHeight : box.bottom + 4) + 'px';
+    };
+    place();
+    addEventListener('scroll', place, true);
+    addEventListener('resize', place);
+    // The panel slides in, so a list opened during the animation is placed again when it ends.
+    addEventListener('animationend', place, true);
+    window.visualViewport?.addEventListener('resize', place);
+    return () => {
+      removeEventListener('scroll', place, true);
+      removeEventListener('resize', place);
+      removeEventListener('animationend', place, true);
+      window.visualViewport?.removeEventListener('resize', place);
+    };
+  }, [open, count]);
+}
+
 export function Select({ name, label, options, defaultValue, onChange, required = true, placeholder }: {
   name: string; label: string; options: { id: string; name: string }[]; defaultValue?: string;
   onChange?: (id: string) => void; required?: boolean; placeholder?: string;
@@ -335,34 +366,7 @@ export function Select({ name, label, options, defaultValue, onChange, required 
     form.addEventListener('reset', reset);
     return () => form.removeEventListener('reset', reset);
   }, []);
-  // A popover stays inside the dialog in the DOM but paints in the top layer, free of the panel's scroll clipping.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const popup = list.current!;
-    popup.showPopover?.();
-    const place = () => {
-      const box = input.current!.getBoundingClientRect();
-      const below = (window.visualViewport?.height ?? innerHeight) - box.bottom - 12;
-      const above = box.top - 12;
-      const upward = below < 180 && above > below;
-      popup.style.maxHeight = Math.min(280, upward ? above : below) + 'px';
-      popup.style.left = box.left + 'px';
-      popup.style.width = box.width + 'px';
-      popup.style.top = (upward ? box.top - 4 - popup.offsetHeight : box.bottom + 4) + 'px';
-    };
-    place();
-    addEventListener('scroll', place, true);
-    addEventListener('resize', place);
-    // The panel slides in, so a list opened during the animation is placed again when it ends.
-    addEventListener('animationend', place, true);
-    window.visualViewport?.addEventListener('resize', place);
-    return () => {
-      removeEventListener('scroll', place, true);
-      removeEventListener('resize', place);
-      removeEventListener('animationend', place, true);
-      window.visualViewport?.removeEventListener('resize', place);
-    };
-  }, [open, visible.length]);
+  useComboPlacement(open, input, list, visible.length);
   useEffect(() => {
     if (open) document.getElementById(optionId(active))?.scrollIntoView({ block: 'nearest' });
   }, [open, active]);
@@ -412,6 +416,88 @@ export function Select({ name, label, options, defaultValue, onChange, required 
   </div>;
 }
 
+/**
+ * A filter that takes several values: the list stays open while options are ticked, and the hidden field carries them
+ * as "A,B", the form the API reads. Nothing ticked means every value, as the placeholder says.
+ */
+export function MultiSelect({ name, label, options, defaultValue, placeholder = 'Todos' }: {
+  name: string; label: string; options: { id: string; name: string }[]; defaultValue?: string; placeholder?: string;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const initial = useRef(splitList(defaultValue));
+  const [values, setValues] = useState(initial.current);
+  const [query, setQuery] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  // Like the single select, values without a matching option count as not chosen.
+  const chosen = options.filter(option => values.includes(option.id));
+  // Every option ticked reads as the placeholder, as no option does: both show everything.
+  const all = !chosen.length || chosen.length === options.length;
+  const summary = all ? '' : chosen.length > 2 ? chosen.length + ' selecionados' : chosen.map(option => option.name).join(', ');
+  const visible = query?.trim() ? options.filter(option => matches(query, option.name)) : [{ id: '', name: placeholder }, ...options];
+  const optionId = (index: number) => id + '-option-' + index;
+
+  useEffect(() => {
+    const form = input.current?.form;
+    if (!form) return;
+    const reset = () => { setValues(initial.current); setQuery(null); setOpen(false); };
+    form.addEventListener('reset', reset);
+    return () => form.removeEventListener('reset', reset);
+  }, []);
+  useComboPlacement(open, input, list, visible.length);
+  useEffect(() => {
+    if (open) document.getElementById(optionId(active))?.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
+
+  function close() { setOpen(false); setQuery(null); }
+  // The empty row clears the choice; any other row is ticked or unticked, and the list stays open for the next one.
+  function toggle(option: { id: string }) {
+    setValues(option.id ? (values.includes(option.id) ? values.filter(value => value !== option.id) : [...values, option.id]) : []);
+    if (!option.id) close();
+  }
+  function keyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) { setActive(0); setOpen(true); }
+      else if (visible.length) setActive((active + (event.key === 'ArrowDown' ? 1 : -1) + visible.length) % visible.length);
+    } else if (open && event.key === 'Enter') {
+      event.preventDefault();
+      if (visible[active]) toggle(visible[active]);
+    } else if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  }
+  return <div className="combo">
+    <label htmlFor={id}>{label}</label>
+    <input type="hidden" name={name} value={chosen.map(option => option.id).join(',')} />
+    <input ref={input} id={id} role="combobox" autoComplete="off" spellCheck={false} placeholder={placeholder}
+      aria-autocomplete="list" aria-expanded={open} aria-controls={id + '-list'} title={chosen.map(option => option.name).join(', ') || undefined}
+      aria-activedescendant={open && visible[active] ? optionId(active) : undefined}
+      value={query ?? summary} onKeyDown={keyDown} onBlur={close}
+      onFocus={event => event.currentTarget.select()}
+      onClick={event => { if (!open) { setActive(0); setOpen(true); event.currentTarget.select(); } }}
+      onChange={event => { setQuery(event.target.value); setActive(0); setOpen(true); }} />
+    <ChevronDown size={16} aria-hidden="true" className="combo-icon" />
+    {open && <ul ref={list} id={id + '-list'} role="listbox" aria-label={label} aria-multiselectable="true" className="combo-list" popover="manual"
+      onMouseDown={event => event.preventDefault()}>
+      {visible.map((option, index) => {
+        const ticked = option.id ? values.includes(option.id) : all;
+        return <li key={option.id || 'empty'} id={optionId(index)} role="option" aria-selected={ticked} data-active={index === active}
+          className={'combo-check' + (option.id ? '' : ' muted')} onMouseMove={() => setActive(index)} onClick={() => toggle(option)}>
+          <Check size={14} aria-hidden="true" style={{ visibility: ticked ? 'visible' : 'hidden' }} />{option.name}</li>;
+      })}
+      {!visible.length && <li role="presentation" className="combo-none">Nada encontrado</li>}
+    </ul>}
+  </div>;
+}
+
+/** The values of a list filter, as the hidden field and the address keep them. */
+export const splitList = (value?: string) => value ? value.split(',').filter(Boolean) : [];
+
 export function SearchInput({ value, onChange, label = 'Buscar', placeholder = 'Buscar por SKU ou nome' }: {
   value: string; onChange: (value: string) => void; label?: string; placeholder?: string;
 }) {
@@ -442,14 +528,16 @@ export function Filters({ children, active, apply, clear }: {
   children: ReactNode; active: number; apply: (values: Record<string, string>) => void; clear: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // "Limpar" draws the fields again, so they show the values the screen went back to rather than the ones it opened with.
+  const [drawn, setDrawn] = useState(0);
   const id = useId();
   return <div className="filters">
     <button type="button" className="btn secondary filters-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
       <SlidersHorizontal size={16} aria-hidden="true" />Filtros{active > 0 && <span className="badge tone-brand">{active}</span>}
     </button>
     <div id={id} className="filters-panel" data-open={open}><div>
-      <form className="filters-form" onSubmit={event => { event.preventDefault(); apply(fields(new FormData(event.currentTarget))); setOpen(false); }}
-        onReset={() => { clear(); setOpen(false); }}>
+      <form key={drawn} className="filters-form" onSubmit={event => { event.preventDefault(); apply(fields(new FormData(event.currentTarget))); setOpen(false); }}
+        onReset={() => { clear(); setOpen(false); setDrawn(version => version + 1); }}>
         {children}
         <div className="actions"><button type="submit" className="btn">Filtrar</button><button type="reset" className="btn secondary">Limpar</button></div>
       </form>
@@ -457,14 +545,19 @@ export function Filters({ children, active, apply, clear }: {
   </div>;
 }
 
-/** Filter form built from definitions. A filter with nothing to choose stays hidden. */
+/**
+ * Filter form built from definitions. A filter with nothing to choose stays hidden, and one with more than two options
+ * takes several values: between two, ticking both is the same as none.
+ */
 export function TableFilters<T>({ filters, selected, onChange }: {
   filters: import('./format').TableFilter<T>[]; selected: Record<string, string>; onChange: (selected: Record<string, string>) => void;
 }) {
   const shown = filters.filter(filter => filter.options.length > 0);
   return <Filters active={shown.filter(filter => selected[filter.id]).length} apply={onChange} clear={() => onChange({})}>
-    {shown.map(filter => <Select key={filter.id} name={filter.id} label={filter.label} required={false} placeholder="Todos"
-      defaultValue={selected[filter.id]} options={filter.options} />)}
+    {shown.map(filter => filter.options.length > 2
+      ? <MultiSelect key={filter.id} name={filter.id} label={filter.label} defaultValue={selected[filter.id]} options={filter.options} />
+      : <Select key={filter.id} name={filter.id} label={filter.label} required={false} placeholder="Todos"
+        defaultValue={selected[filter.id]} options={filter.options} />)}
   </Filters>;
 }
 

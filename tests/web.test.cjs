@@ -444,6 +444,10 @@ test('combines table filters and matches lists of values', () => {
   assert.deepEqual(ids({ type: 'a', recipe: 'no' }), [2]);
   assert.deepEqual(ids({ part: 'x' }), [1]);
   assert.deepEqual(ids({ type: 'b', part: 'x' }), []);
+  assert.deepEqual(ids({ type: 'a,b' }), [1, 2, 3]);
+  assert.deepEqual(ids({ type: 'a,b', recipe: 'yes' }), [1, 3]);
+  assert.deepEqual(ids({ part: 'x,z' }), [1]);
+  assert.deepEqual(ids({ part: 'y,z' }), [1, 2]);
 });
 
 test('shows ISO dates in the Brazilian order', () => {
@@ -482,6 +486,17 @@ test('screen filters survive in the address and leave the path alone', () => {
   // Clearing writes the default, which leaves the address clean.
   hash = writeHash(hash, 'filtro', filters, {}, {});
   assert.equal(writeHash(hash, 'busca', text(), '', ''), '#/orcamentos');
+});
+
+test('a default filter stays out of the address, and every status ticked stays in it', () => {
+  const filters = record(['status']);
+  const open = { status: 'PLANNED,PRINTING' };
+  assert.equal(writeHash('#/producao/ordens', 'filtro', filters, open, open), '#/producao/ordens');
+  assert.deepEqual(readHash('#/producao/ordens', 'filtro', filters, open), open);
+  const every = { status: 'PLANNED,PRINTING,DONE,CANCELED' };
+  const hash = writeHash('#/producao/ordens', 'filtro', filters, open, every);
+  assert.equal(hash, '#/producao/ordens?filtro.status=PLANNED%2CPRINTING%2CDONE%2CCANCELED');
+  assert.deepEqual(readHash(hash, 'filtro', filters, open), every);
 });
 
 test('values from the address are checked before a screen uses them', () => {
@@ -592,4 +607,36 @@ test('the calendar of a group shows the other groups of the same document on its
   assert.equal(periodName(others[0]), 'o grupo 2 deste documento');
   assert.equal(periodName({ number: 7, group: 3, start: '', end: '' }), 'a ordem #7 (grupo 3)');
   assert.equal(periodName({ number: 7, start: '', end: '' }), 'a ordem #7');
+});
+
+test('quotes brought into an order replace the previous ones and keep what was typed', () => {
+  const { addQuantities, applyDraft, noQuotes } = load('../web/quote-import.ts', __filename);
+  assert.equal(addQuantities('0.1', '0.2'), '0.3');
+  assert.equal(addQuantities('3', '1,5'), '4.5');
+  const draft = (items, extra = {}) => ({
+    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ plates: 2, printerId: 'p1', minutes: 90, plannedStart: null }],
+    expenses: [{ title: 'Frete', value: '7' }], extraInputs: [{ inputId: 'bag', quantity: '2', allocation: 'VALUE' }],
+    colorBrands: [{ colorInputId: 'black', inputId: 'brand-a' }], conflicts: [], paymentMethodId: null, feePercent: null, notes: 'Orçamento #1 · A', ...extra,
+  });
+  const typed = {
+    rows: [{ key: 0, productId: 'cup', quantity: '0.1', salePrice: '5', marginPercent: '' }, { key: 1, productId: 'pen', quantity: '1', salePrice: '', marginPercent: '' }],
+    expenses: [{ key: 2, title: 'Caixa', value: '3' }], extras: [{ key: 3, inputId: 'bag', quantity: '1', allocation: 'EQUAL' }],
+  };
+  const first = applyDraft(typed, noQuotes, draft([{ productId: 'cup', quantity: '0.2', salePrice: '4.5' }]));
+  // The typed cup joins the quote's line at the quote's price; the pen and the box stay as typed.
+  assert.deepEqual(first.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['cup', '0.3', '4.5'], ['pen', '1', '']]);
+  assert.deepEqual(first.expenses.map(row => row.title), ['Frete', 'Caixa']);
+  assert.deepEqual(first.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '3', 'VALUE']]);
+  assert.deepEqual(first.groups.map(group => [group.plates, group.printerId, group.hours, group.minutes, group.start]), [['2', 'p1', '1', '30', '']]);
+  assert.deepEqual(first.brands, { black: 'brand-a' });
+  // A new choice takes the old quote's lines out, and no quotes leave only what was typed.
+  // A typed line that joined a quote's line comes back as typed when the quote leaves.
+  const second = applyDraft(first, first.from, draft([{ productId: 'vase', quantity: '1', salePrice: '9' }], { expenses: [], extraInputs: [] }));
+  assert.deepEqual(second.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['vase', '1', '9'], ['pen', '1', ''], ['cup', '0.1', '5']]);
+  assert.deepEqual(second.expenses.map(row => row.title), ['Caixa']);
+  assert.deepEqual(second.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '1', 'EQUAL']]);
+  const none = applyDraft(second, second.from, null);
+  assert.deepEqual(none.rows.map(row => row.productId), ['pen', 'cup']);
+  assert.equal(new Set([...none.rows, ...none.expenses, ...none.extras].map(row => row.key)).size, 4);
+  assert.equal(none.groups.length, 1);
 });

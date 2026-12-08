@@ -60,3 +60,41 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   assert.equal(hidden.quotes[0].colors[0].brand.id, 'cara');
   assert.doesNotMatch(JSON.stringify(hidden), /"(free|needed|currentCost|materialCost)"/);
 });
+
+test('several quotes become one draft order with each discount in the price', () => {
+  const { Prisma } = require('@prisma/client');
+  const { mergeQuotes } = require('../dist/api/quotes/import.js');
+  const d = value => new Prisma.Decimal(value);
+  const quote = (number, discount, extra) => ({
+    id: 'q' + number, number, customerName: 'Cliente ' + number, discountPercent: d(discount), paymentMethodId: 'pix', feePercent: null,
+    slots: [{ plates: 1, printerId: 'p1', minutes: 60, plannedStart: null }], expenses: [{ title: 'Frete', value: d('7') }],
+    inputs: [], colorBrands: [], ...extra,
+  });
+  const draft = mergeQuotes([
+    quote(1, '10', {
+      items: [{ productId: 'vase', quantity: d('3'), salePrice: d('20'), marginPercent: d('40') }],
+      inputs: [{ inputId: 'bag', quantity: d('3'), allocation: 'EQUAL' }],
+      colorBrands: [{ colorInputId: 'black', inputId: 'brand-a', sku: 'PLA-A', color: 'PLA · Preto' }],
+    }),
+    quote(2, '0', {
+      items: [{ productId: 'vase', quantity: d('1'), salePrice: d('10'), marginPercent: d('25') }, { productId: 'cup', quantity: d('2'), salePrice: d('5'), marginPercent: null }],
+      inputs: [{ inputId: 'bag', quantity: d('1'), allocation: 'VALUE' }],
+      colorBrands: [{ colorInputId: 'black', inputId: 'brand-b', sku: 'PLA-B', color: 'PLA · Preto' }],
+      paymentMethodId: 'card',
+    }),
+  ]);
+  // 3 × 18 + 1 × 10 = 64 over 4 pieces. The first quote keeps the margin, the allocation and the brand.
+  assert.deepEqual(draft.items.map(item => [item.productId, item.quantity.toFixed(), item.salePrice.toFixed(), item.marginPercent?.toFixed() ?? null]),
+    [['vase', '4', '16', '40'], ['cup', '2', '5', null]]);
+  assert.deepEqual(draft.extraInputs.map(row => [row.inputId, row.quantity.toFixed(), row.allocation]), [['bag', '4', 'EQUAL']]);
+  assert.deepEqual(draft.colorBrands, [{ colorInputId: 'black', inputId: 'brand-a' }]);
+  assert.deepEqual(draft.conflicts, ['PLA · Preto: o orçamento #2 usa PLA-B, e ficou PLA-A, do orçamento #1.']);
+  assert.deepEqual(draft.expenses.map(row => row.title), ['#1 · Frete', '#2 · Frete']);
+  assert.equal(draft.slots.length, 2);
+  // Different payments leave the choice to the order.
+  assert.equal(draft.paymentMethodId, null);
+  assert.equal(draft.notes, 'Orçamentos #1 · Cliente 1; #2 · Cliente 2');
+  // A single quote keeps its own titles and payment.
+  const single = mergeQuotes([quote(3, '0', { items: [{ productId: 'cup', quantity: d('1'), salePrice: d('3'), marginPercent: null }] })]);
+  assert.deepEqual([single.expenses[0].title, single.paymentMethodId, single.notes], ['Frete', 'pix', 'Orçamento #3 · Cliente 3']);
+});

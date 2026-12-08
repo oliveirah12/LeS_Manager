@@ -155,10 +155,11 @@ export const yesNo = (value: boolean) => value ? 'yes' : 'no';
 
 /** Keeps the rows that match every selected filter. An empty selection does not filter. */
 export function applyFilters<T>(rows: T[], filters: TableFilter<T>[], selected: Record<string, string>) {
-  const active = filters.filter(filter => selected[filter.id]);
-  return rows.filter(row => active.every(filter => {
+  // A filter may hold several values, as "a,b": the row passes when it matches any of them.
+  const active = filters.flatMap(filter => selected[filter.id] ? [{ filter, wanted: selected[filter.id].split(',') }] : []);
+  return rows.filter(row => active.every(({ filter, wanted }) => {
     const value = filter.value(row);
-    return Array.isArray(value) ? value.includes(selected[filter.id]) : value === selected[filter.id];
+    return Array.isArray(value) ? value.some(item => wanted.includes(item)) : value != null && wanted.includes(value);
   }));
 }
 

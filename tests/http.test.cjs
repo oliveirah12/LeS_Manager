@@ -990,6 +990,9 @@ test('API REST com PostgreSQL', {
     const firstDay = await filtered({ from: '2099-01-01', to: '2099-01-01' });
     assert.deepEqual([firstDay.orders.map(row => row.id), firstDay.total], [[earlier.id], 1]);
     assert.equal((await filtered({ status: 'DONE' })).total, 0);
+    // Several values in one filter match any of them.
+    assert.deepEqual((await filtered({ status: 'PRINTING,DONE' })).orders.map(row => row.id), [order.id]);
+    assert.equal((await filtered({ status: 'PLANNED,PRINTING' })).total, (await filtered({ status: 'PLANNED' })).total + 1);
     assert.equal((await filtered({ status: '', from: '', to: '' })).total, 5);
     assert.ok(running.filterPrinters.some(row => row.id === printer.id));
     expectStatus(await admin('/production/orders?status=OUTRA'), 400);
@@ -1871,6 +1874,62 @@ test('API REST com PostgreSQL', {
     await waitForAuditEvent({ action: 'Excluir orçamento' }, event => event.details?.before?.['Orçamento'] === clash.number);
     // A printer named in a quote stays in use.
     expectStatus(await admin('/production/printers/' + printer.id, { method: 'DELETE' }), 409);
+  });
+
+  await t.test('orçamentos: vários viram uma ordem, com o desconto no preço, e ficam aprovados junto', async () => {
+    const [filamentType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
+    const typed = async (name, typeId) => {
+      const product = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return product;
+    };
+    const filament = await typed('IMP-FILAMENTO', filamentType);
+    const vase = await typed('IMP-VASO', printedType);
+    expectStatus(await movement(filament.id, unit.id, 'PURCHASE', '1000', '0.1'), 201);
+    expectStatus(await admin('/catalog/products/' + vase.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity: '10' }] } }), 200);
+    const printer = expectStatus(await post('/production/printers', { name: sku('IMP-IMPRESSORA'), powerWatts: '200', hourlyCost: '1' }), 201);
+    const seller = await session('IMP-VENDE', ['quotes:operate']);
+    const maker = await session('IMP-PRODUZ', ['production:operate']);
+    const approver = await session('IMP-APROVA', ['quotes:operate', 'production:operate']);
+    const quote = async (customerName, discountPercent, salePrice, quantity, plannedStart) => expectStatus(await seller('/quotes', { method: 'POST', body: {
+      customerName, title: 'Vasos', estimatedMinutes: 60, printerId: printer.id, discountPercent,
+      slots: [{ plates: 1, printerId: printer.id, minutes: 60, plannedStart }],
+      items: [{ productId: vase.id, quantity, salePrice }], manualExpenses: [{ title: 'Frete', value: '7' }],
+    } }), 201);
+    const first = await quote('Cliente A', '10', '20', '3', '2099-08-01T10:00:00.000Z');
+    const second = await quote('Cliente B', '0', '10', '1', null);
+    const ids = [first.id, second.id].join(',');
+
+    expectStatus(await seller('/quotes/import?ids=' + ids), 403);
+    // A repeated quote counts once, and an empty choice is refused.
+    assert.deepEqual(expectStatus(await approver('/quotes/import?ids=' + first.id + ',' + first.id), 200).quotes.map(row => row.id), [first.id]);
+    expectStatus(await approver('/quotes/import?ids='), 400);
+    const draft = expectStatus(await approver('/quotes/import?ids=' + ids), 200);
+    // 3 × 18 (20 with 10% off) + 1 × 10 = 64 for 4 pieces: one line at 16 keeps the total.
+    assert.deepEqual(draft.items.map(item => [item.productId, item.quantity, item.salePrice]), [[vase.id, '4', '16']]);
+    assert.deepEqual(draft.slots.map(slot => [slot.minutes, slot.plannedStart]), [[60, '2099-08-01T10:00:00.000Z'], [60, null]]);
+    assert.deepEqual(draft.expenses.map(row => row.title), ['#' + first.number + ' · Frete', '#' + second.number + ' · Frete']);
+    assert.equal(draft.notes, 'Orçamentos #' + first.number + ' · Cliente A; #' + second.number + ' · Cliente B');
+
+    const order = (caller, quoteIds, day = '01') => caller('/production/orders', { method: 'POST', body: {
+      slots: [{ plates: 1, printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T10:00:00.000Z' }, { plates: 1, printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T12:00:00.000Z' }],
+      items: draft.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice })),
+      manualExpenses: draft.expenses, notes: draft.notes, quoteIds,
+    } });
+    // Creating the order approves the quotes, so it needs quotes:operate as well.
+    expectStatus(await order(maker, [first.id, second.id]), 403);
+    const created = expectStatus(await order(approver, [first.id, second.id]), 201);
+    assert.deepEqual(created.quotes, [first.number, second.number]);
+    const linked = await db.quote.findMany({ where: { id: { in: [first.id, second.id] } }, orderBy: { number: 'asc' } });
+    assert.deepEqual(linked.map(row => [row.status, row.productionOrderId]), [['APPROVED', created.id], ['APPROVED', created.id]]);
+    const audit = await waitForAuditEvent({ action: 'Criar ordem de produção' }, event => event.details?.after?.Ordem === created.number);
+    assert.deepEqual(audit.details.after['Orçamentos aprovados'], ['#' + first.number, '#' + second.number]);
+
+    // A quote already approved cannot enter another order, and nothing of that order is saved.
+    const before = await db.productionOrder.count();
+    expectStatus(await approver('/quotes/import?ids=' + first.id), 409);
+    expectStatus(await order(approver, [first.id], '05'), 409);
+    assert.equal(await db.productionOrder.count(), before);
   });
 
   await t.test('compras: permissões, produto repetido, rateio, atomicidade e estorno', async () => {

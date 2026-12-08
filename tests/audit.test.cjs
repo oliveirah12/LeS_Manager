@@ -64,17 +64,18 @@ test('production routes require the production permission', () => {
   }
 });
 
-test('quote routes read with quotes:view, write with quotes:operate, and approving also needs production:operate', () => {
+test('quote routes read with quotes:view, write with quotes:operate, and approving or drafting an order also needs production:operate', () => {
   const controller = require('../dist/api/quotes/quotes.js').QuoteController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 11);
+  assert.equal(routes.length, 12);
   const labels = {
     create: 'Criar orçamento', update: 'Editar orçamento', send: 'Enviar orçamento', reject: 'Recusar orçamento', approve: 'Aprovar orçamento', remove: 'Excluir orçamento',
   };
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
-    const expected = reads ? ['quotes:view'] : name === 'approve' ? ['quotes:operate', 'production:operate'] : ['quotes:operate'];
+    // The order draft only reads, but creating that order approves the quotes.
+    const expected = name === 'approve' || name === 'importDraft' ? ['quotes:operate', 'production:operate'] : reads ? ['quotes:view'] : ['quotes:operate'];
     assert.deepEqual(Reflect.getMetadata('permissions', handler), expected, name);
     assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
   }
@@ -184,9 +185,24 @@ test('every route that writes declares whether it is audited', () => {
       if (method === undefined || method === RequestMethod.GET) continue;
       const action = Reflect.getMetadata(AUDIT, handler);
       if (action === undefined) missing.push(controller.name + '.' + name + ' (' + Reflect.getMetadata(PATH_METADATA, handler) + ')');
-      else if (action) audited++;
+      else if (action) {
+        audited++;
+        // The audit filter sends several actions as "A,B", so a label cannot hold a comma.
+        assert.ok(!action.includes(','), action);
+      }
     }
   }
   assert.deepEqual(missing, [], 'Adicione @Audit(rótulo) ou @Audit(false) a estas rotas.');
   assert.ok(audited > 20);
+});
+
+test('reads a list filter sent as "A,B"', () => {
+  const { z } = require('zod');
+  const { listFilter } = require('../dist/api/shared.js');
+  const field = z.object({ status: listFilter(z.enum(['PLANNED', 'PRINTING', 'DONE'])) });
+  assert.deepEqual(field.parse({ status: 'PLANNED, PRINTING,PLANNED' }), { status: ['PLANNED', 'PRINTING'] });
+  assert.deepEqual(field.parse({ status: 'DONE' }), { status: ['DONE'] });
+  assert.deepEqual(field.parse({ status: '' }), { status: undefined });
+  assert.deepEqual(field.parse({}), {});
+  assert.equal(field.safeParse({ status: 'PLANNED,OTHER' }).success, false);
 });
