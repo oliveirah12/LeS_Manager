@@ -21,7 +21,7 @@ import { quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slot
 import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
-import { Database, dayRange, idField, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
+import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
 import { addDays, quoteActions, QuoteAction, quoteBlock, quoteStatusNames } from './rules';
 
@@ -65,7 +65,7 @@ const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => val
 const listFields = z.object({
   page: z.coerce.number().int().min(1).max(1_000_000).default(1),
   sort: sortField(['number', 'customer', 'status', 'validUntil'] as const).optional(),
-  status: filterField(z.enum(QuoteStatus)),
+  status: listFilter(z.enum(QuoteStatus)),
   from: filterField(z.iso.date()), to: filterField(z.iso.date()), search: filterField(z.string().trim().max(120)),
 }).refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
 type QuoteList = z.infer<typeof listFields>;
@@ -237,7 +237,7 @@ const quoteValues = (quote: LoadedQuote) => ({
 function quoteWhere({ status, from, to }: QuoteList, found: { text: string; number: number | null; productIds: string[] } | null): Prisma.QuoteWhereInput {
   const created = dayRange(from, to);
   return {
-    ...(status ? { status } : {}), ...(created ? { createdAt: created } : {}),
+    ...(status ? { status: { in: status } } : {}), ...(created ? { createdAt: created } : {}),
     ...(found ? { OR: [
       { customerName: { contains: found.text, mode: 'insensitive' } }, { title: { contains: found.text, mode: 'insensitive' } },
       { items: { some: { productId: { in: found.productIds } } } },

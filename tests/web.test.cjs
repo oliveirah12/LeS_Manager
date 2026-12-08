@@ -444,6 +444,10 @@ test('combines table filters and matches lists of values', () => {
   assert.deepEqual(ids({ type: 'a', recipe: 'no' }), [2]);
   assert.deepEqual(ids({ part: 'x' }), [1]);
   assert.deepEqual(ids({ type: 'b', part: 'x' }), []);
+  assert.deepEqual(ids({ type: 'a,b' }), [1, 2, 3]);
+  assert.deepEqual(ids({ type: 'a,b', recipe: 'yes' }), [1, 3]);
+  assert.deepEqual(ids({ part: 'x,z' }), [1]);
+  assert.deepEqual(ids({ part: 'y,z' }), [1, 2]);
 });
 
 test('shows ISO dates in the Brazilian order', () => {

@@ -7,7 +7,7 @@ import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
-import { Database, dayRange, idField, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
+import { Database, dayRange, idField, listFilter, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
@@ -296,7 +296,7 @@ const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => val
 const orderListFields = z.object({
   page: z.coerce.number().int().min(1).max(1_000_000).default(1),
   sort: sortField(['start', 'number', 'printer', 'status'] as const).optional(),
-  status: filterField(z.enum(ProductionStatus)), printerId: filterField(idField),
+  status: listFilter(z.enum(ProductionStatus)), printerId: listFilter(idField),
   from: filterField(z.iso.date()), to: filterField(z.iso.date()), search: filterField(z.string().trim().max(120)),
 }).refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
 type OrderList = z.infer<typeof orderListFields>;
@@ -306,7 +306,7 @@ type OrderSort = OrderList['sort'];
 function orderWhere({ status, printerId, from, to }: OrderList, found: { number: number | null; productIds: string[] } | null): Prisma.ProductionOrderWhereInput {
   const start = dayRange(from, to);
   return {
-    ...(status ? { status } : {}), ...(printerId ? { slots: { some: { printerId } } } : {}),
+    ...(status ? { status: { in: status } } : {}), ...(printerId ? { slots: { some: { printerId: { in: printerId } } } } : {}),
     AND: [
       ...(start ? [{ OR: [{ startedAt: start }, { startedAt: null, plannedStart: start }] }] : []),
       ...(found ? [{ OR: [

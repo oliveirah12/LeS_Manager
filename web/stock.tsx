@@ -5,7 +5,7 @@ import { DateRangeField } from './date-range';
 import { PricingSection } from './pricing';
 import {
   api, Badge, baseUnit, brl, by, dateTime, Field, fields, FileField, Filters, Form, Kit, Loading, matches, message, Modal, ModalForm, PageActions,
-  Product, productOptions, quantity, SearchInput, Segmented, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
+  Product, productOptions, quantity, SearchInput, Segmented, MultiSelect, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
   useData, notify,
 } from './ui';
 import { record, sorting, text, useUrlState } from './url-state';
@@ -176,8 +176,8 @@ function HistoryTab({ products }: { products: Product[] }) {
   const active = Object.values(filters).filter(Boolean).length;
   return <div className="tab-panel" role="tabpanel">
     <Filters active={active} apply={values => { setFilters(values); setCursors([]); }} clear={() => { setFilters({}); setCursors([]); }}>
-      <Select name="productId" label="Produto" required={false} placeholder="Todos" options={productOptions(products)} defaultValue={filters.productId} />
-      <Select name="kind" label="Movimento" required={false} placeholder="Todos" options={Object.entries(labels).map(([id, name]) => ({ id, name }))} defaultValue={filters.kind} />
+      <MultiSelect name="productId" label="Produto" placeholder="Todos" options={productOptions(products)} defaultValue={filters.productId} />
+      <MultiSelect name="kind" label="Movimento" placeholder="Todos" options={Object.entries(labels).map(([id, name]) => ({ id, name }))} defaultValue={filters.kind} />
       <DateRangeField label="Data" from={filters.from} to={filters.to} />
     </Filters>
     {message(history.error)}

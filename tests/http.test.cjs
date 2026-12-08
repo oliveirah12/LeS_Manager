@@ -990,6 +990,9 @@ test('API REST com PostgreSQL', {
     const firstDay = await filtered({ from: '2099-01-01', to: '2099-01-01' });
     assert.deepEqual([firstDay.orders.map(row => row.id), firstDay.total], [[earlier.id], 1]);
     assert.equal((await filtered({ status: 'DONE' })).total, 0);
+    // Several values in one filter match any of them.
+    assert.deepEqual((await filtered({ status: 'PRINTING,DONE' })).orders.map(row => row.id), [order.id]);
+    assert.equal((await filtered({ status: 'PLANNED,PRINTING' })).total, (await filtered({ status: 'PLANNED' })).total + 1);
     assert.equal((await filtered({ status: '', from: '', to: '' })).total, 5);
     assert.ok(running.filterPrinters.some(row => row.id === printer.id));
     expectStatus(await admin('/production/orders?status=OUTRA'), 400);

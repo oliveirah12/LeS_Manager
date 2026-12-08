@@ -14,7 +14,7 @@ import { localValue } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useData,
 } from './ui';
 
 const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
@@ -95,7 +95,7 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Novo orçamento</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar orçamentos" placeholder="Buscar por cliente, título, produto ou nº" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
       <DateRangeField label="Criado em" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}

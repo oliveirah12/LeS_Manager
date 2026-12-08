@@ -170,6 +170,8 @@ details.form-block[open] > summary svg { transform: rotate(180deg); }
 .combo-list li[data-active='true'] { background: var(--hover); }
 .combo-list li[aria-selected='true'] { color: var(--brand-text); font-weight: 600; }
 .combo-list .combo-none { color: var(--muted); cursor: default; }
+.combo-list li.combo-check { display: flex; align-items: center; gap: 8px; }
+.combo-list li.combo-check svg { flex: none; }
 .password-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .password-input { position: relative; }
 .password-input input:not([type=checkbox]):not([type=radio]):not([type=file]) { padding-right: 44px; }

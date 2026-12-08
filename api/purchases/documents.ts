@@ -8,7 +8,7 @@ import { Audit, auditContext } from '../audit/recorder';
 import { FileService } from '../files/files';
 import { attachmentHeader, hasDocumentExtension, matchesDocumentContent, purchaseDocumentLimit, purchaseDocumentMessage } from '../files/rules';
 import { FileUpload } from '../files/upload';
-import { Database, idField, parse, sortField } from '../shared';
+import { Database, idField, listFilter, parse, sortField } from '../shared';
 import { storedDate } from './rules';
 
 export const documentTypeLabels: Record<PurchaseDocumentType, string> = {
@@ -74,7 +74,7 @@ const sortKeys = Object.keys(searchSort) as (keyof typeof searchSort)[];
 const blankToUndefined = (value: unknown) => typeof value === 'string' && !value.trim() ? undefined : value;
 const optional = <T extends z.ZodType>(field: T) => z.preprocess(blankToUndefined, field.optional());
 export const searchFields = z.object({
-  supplierId: optional(idField), productId: optional(idField), type: optional(documentTypeField),
+  supplierId: listFilter(idField), productId: listFilter(idField), type: listFilter(documentTypeField),
   number: optional(z.string().trim().max(60)), from: optional(z.iso.date()), to: optional(z.iso.date()),
   sort: optional(sortField(sortKeys)), page: z.coerce.number().int().min(1).max(1_000_000).default(1),
 }).refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
@@ -86,15 +86,15 @@ const literal = (value: string) => value.replace(/[\\%_]/g, '\\$&');
 /** Only files that exist. The number matches the supplier's document or, when numeric, the purchase itself. */
 export function searchWhere({ supplierId, productId, type, number, from, to }: z.infer<typeof searchFields>): Prisma.PurchaseDocumentWhereInput {
   const purchase: Prisma.PurchaseWhereInput = {
-    ...(supplierId ? { supplierId } : {}),
-    ...(productId ? { items: { some: { productId } } } : {}),
+    ...(supplierId ? { supplierId: { in: supplierId } } : {}),
+    ...(productId ? { items: { some: { productId: { in: productId } } } } : {}),
     ...(from || to ? { purchaseDate: { ...(from ? { gte: storedDate(from) } : {}), ...(to ? { lte: storedDate(to) } : {}) } } : {}),
     ...(number ? { OR: [
       { documentNumber: { contains: literal(number), mode: 'insensitive' as const } },
       ...(/^\d{1,9}$/.test(number) ? [{ number: Number(number) }] : []),
     ] } : {}),
   };
-  return { file: { available: true }, ...(type ? { type } : {}), purchase };
+  return { file: { available: true }, ...(type ? { type: { in: type } } : {}), purchase };
 }
 
 @Injectable()

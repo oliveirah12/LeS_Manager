@@ -184,9 +184,24 @@ test('every route that writes declares whether it is audited', () => {
       if (method === undefined || method === RequestMethod.GET) continue;
       const action = Reflect.getMetadata(AUDIT, handler);
       if (action === undefined) missing.push(controller.name + '.' + name + ' (' + Reflect.getMetadata(PATH_METADATA, handler) + ')');
-      else if (action) audited++;
+      else if (action) {
+        audited++;
+        // The audit filter sends several actions as "A,B", so a label cannot hold a comma.
+        assert.ok(!action.includes(','), action);
+      }
     }
   }
   assert.deepEqual(missing, [], 'Adicione @Audit(rótulo) ou @Audit(false) a estas rotas.');
   assert.ok(audited > 20);
+});
+
+test('reads a list filter sent as "A,B"', () => {
+  const { z } = require('zod');
+  const { listFilter } = require('../dist/api/shared.js');
+  const field = z.object({ status: listFilter(z.enum(['PLANNED', 'PRINTING', 'DONE'])) });
+  assert.deepEqual(field.parse({ status: 'PLANNED, PRINTING,PLANNED' }), { status: ['PLANNED', 'PRINTING'] });
+  assert.deepEqual(field.parse({ status: 'DONE' }), { status: ['DONE'] });
+  assert.deepEqual(field.parse({ status: '' }), { status: undefined });
+  assert.deepEqual(field.parse({}), {});
+  assert.equal(field.safeParse({ status: 'PLANNED,OTHER' }).success, false);
 });

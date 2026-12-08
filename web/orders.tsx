@@ -8,7 +8,7 @@ import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
+  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
 } from './ui';
 
 type Status = 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED';
@@ -167,8 +167,8 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova ordem</button></PageActions>}
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar ordens" placeholder="Buscar por produto, SKU ou nº da ordem" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
-      <Select name="status" label="Situação" required={false} placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
-      <Select name="printerId" label="Impressora" required={false} placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
+      <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <MultiSelect name="printerId" label="Impressora" placeholder="Todas" options={printerOptions.current} defaultValue={filters.printerId} />
       <DateRangeField label="Início" from={filters.from} to={filters.to} />
     </Filters>
     {message(error)}

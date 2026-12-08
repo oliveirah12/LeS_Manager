@@ -7,7 +7,7 @@ import { canAccess } from '../access/security';
 import { Audit } from '../audit/recorder';
 import { CatalogService } from '../catalog/catalog';
 import { PricingService, stockSettingsFields } from '../catalog/pricing';
-import { Database, dayRange, idField, parse, sortField } from '../shared';
+import { anyOf, Database, dayRange, idField, listFilter, parse, sortField } from '../shared';
 import { countFields, initialFields, kitOutFields, movementFields, StockService } from './stock';
 import { WorkbookKind, WorkbookLists, workbookRows, workbookTemplate } from './workbooks';
 
@@ -18,8 +18,8 @@ const pageSize = 100;
 // Only required columns of the movement: a cursor cannot continue past a NULL in the sorted column.
 const historySort = ['kind', 'quantity', 'createdAt', 'reason'] as const;
 const historyFields = z.object({
-  cursor: idField.optional(), productId: idField.optional(), sort: sortField(historySort).optional(),
-  kind: z.enum(MovementKind).optional(), from: z.iso.date().optional(), to: z.iso.date().optional(),
+  cursor: idField.optional(), productId: listFilter(idField), sort: sortField(historySort).optional(),
+  kind: listFilter(z.enum(MovementKind)), from: z.iso.date().optional(), to: z.iso.date().optional(),
 });
 
 const Upload = () => UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024, files: 1 } }));
@@ -54,7 +54,7 @@ export class StockController {
     const { cursor, sort, productId, kind, from, to } = parse(historyFields, query);
     const { key, direction } = sort ?? { key: 'createdAt' as const, direction: 'desc' as const };
     const movements = await this.db.movement.findMany({
-      where: { productId, kind, createdAt: dayRange(from, to) },
+      where: { productId: anyOf(productId), kind: anyOf(kind), createdAt: dayRange(from, to) },
       include: {
         product: { select: { sku: true, name: true, unit: { include: { family: { include: { units: { where: { isBase: true } } } } } } } },
         user: { select: { name: true } }, kit: { select: { sku: true } },
