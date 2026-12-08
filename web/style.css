@@ -672,3 +672,9 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .print-groups-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
 .print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .print-group legend { padding: 0 4px; font-weight: 600; }
+.quote-picker { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow-y: auto; }
+.quote-picker label { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; font-weight: 400; }
+.quote-picker label:hover { background: var(--hover); }
+.quote-picker label > span { display: grid; gap: 2px; min-width: 0; }
+.quote-chosen { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.quote-chosen li { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunken); font-size: .9rem; }

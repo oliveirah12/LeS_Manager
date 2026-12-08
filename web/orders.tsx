@@ -123,7 +123,7 @@ function OrderActions({ order, edit, correct, open }: {
   </div>;
 }
 
-export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; correct: boolean; seeCosts: boolean }) {
+export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { edit: boolean; correct: boolean; seeCosts: boolean; importQuotes: boolean }) {
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
   const [filters, setFilters] = useUrlState('filtro', record(filterFields), openOrders);
@@ -198,7 +198,7 @@ export function ProductionOrders({ edit, correct, seeCosts }: { edit: boolean; c
         <OrderActions order={order} edit={edit} correct={correct} open={open} />,
       ])} />}
 
-    {data && dialog?.kind === 'new' && <Modal wide title="Nova ordem de produção" close={() => setDialog(undefined)}><OrderForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
+    {data && dialog?.kind === 'new' && <Modal wide title="Nova ordem de produção" close={() => setDialog(undefined)}><OrderForm view={data} seeCosts={seeCosts} importQuotes={importQuotes} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar ordem #' + dialog.order.number} subtitle="Nada muda no estoque até a impressão começar." close={() => setDialog(undefined)}>
       <OrderForm view={data} order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'start' && <ModalForm title={(dialog.order.status === 'PLANNED' ? 'Iniciar ordem #' : 'Iniciar grupo da ordem #') + dialog.order.number}

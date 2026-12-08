@@ -23,6 +23,7 @@ import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
+import { mergeQuotes } from './import';
 import { addDays, quoteActions, QuoteAction, quoteBlock, quoteStatusNames } from './rules';
 
 const detailField = z.object({
@@ -59,6 +60,11 @@ export const quoteFields = z.object({
 type QuoteData = z.infer<typeof quoteFields>;
 /** One start per group, in order. `plannedStart` alone serves a quote with a single group. */
 const approveFields = z.object({ plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional() });
+
+/** The quotes to bring into a new order, in the order they were picked. */
+export const importIdsField = z.array(idField).min(1).max(20)
+  .refine(ids => new Set(ids).size === ids.length, 'Escolha cada orçamento uma vez');
+const importQuery = z.object({ ids: listFilter(idField) }).transform(({ ids }) => ids ?? []).pipe(importIdsField);
 
 const quotePageSize = 50;
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
@@ -417,6 +423,31 @@ export class QuoteService {
     });
   }
 
+  /**
+   * What a new order takes from these quotes: a draft the person still adjusts before creating it. Only quotes that
+   * could be approved enter, since creating the order approves them.
+   */
+  async importDraft(ids: string[], seeCosts: boolean) {
+    const quotes = await this.db.quote.findMany({ where: { id: { in: ids } }, include: quoteInclude });
+    if (quotes.length !== ids.length) throw new NotFoundException('Orçamento não encontrado.');
+    const ordered = ids.map(id => quotes.find(quote => quote.id === id)!);
+    for (const quote of ordered) {
+      if (quoteBlock(quote.status, 'approve')) throw new ConflictException('O orçamento #' + quote.number + ' já foi aprovado ou recusado.');
+    }
+    const draft = mergeQuotes(ordered.map(quote => {
+      const products = quote.items.map(item => item.product);
+      const colors = products.flatMap(product => product.colorRecipe.map(row => row.colorInput));
+      return {
+        ...quote,
+        items: quote.items.map(item => ({ ...item, marginPercent: seeCosts ? item.marginPercent : null })),
+        colorBrands: brandsInUse(products, quote.colorBrands).map(row => ({
+          colorInputId: row.colorInputId, inputId: row.inputId, sku: row.input.sku, color: colorLabel(colors.find(color => color.id === row.colorInputId)!),
+        })),
+      };
+    }));
+    return seeCosts ? draft : { ...draft, items: draft.items.map(({ marginPercent: _, ...item }) => item) };
+  }
+
   remove(id: string) {
     return serial(this.db, async tx => {
       const quote = await this.load(tx, id, 'delete');
@@ -502,6 +533,11 @@ export class QuoteController {
   approve(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
     return this.quotes.approve(parse(idField, id), parse(approveFields, body), request.identity.id, seesCosts(request));
   }
+
+  /** Creating the order approves the quotes, so the draft needs the same permissions as an approval. */
+  @Require('quotes:operate', 'production:operate')
+  @Get('import')
+  importDraft(@Req() request: Authenticated, @Query() query: unknown) { return this.quotes.importDraft(parse(importQuery, query), seesCosts(request)); }
 
   @Require('quotes:operate')
   @Audit('Excluir orçamento')

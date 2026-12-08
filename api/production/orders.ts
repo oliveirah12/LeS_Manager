@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Get, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
+  BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
 } from '@nestjs/common';
 import { Prisma, ProductionStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -12,6 +12,7 @@ import { printerHourCost, productionBudget, productionCosting, salePricing, sumV
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
+import { approveIntoOrder } from '../quotes/import';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
@@ -41,7 +42,11 @@ const orderFields = {
   /** Inputs outside the recipes. On an edit they are added to what the order already consumes. */
   extraInputs: extraInputsField,
 };
-const createFields = z.object({ ...orderFields, manualExpenses: manualExpenses.default([]) });
+/** `quoteIds` are the quotes the order came from: creating it approves them. */
+const createFields = z.object({
+  ...orderFields, manualExpenses: manualExpenses.default([]),
+  quoteIds: z.array(idField).max(20).refine(ids => new Set(ids).size === ids.length, 'Escolha cada orçamento uma vez').default([]),
+});
 export type OrderCreate = z.infer<typeof createFields>;
 /** Inputs are named by their id before the swap. A blank field of the form simply is not sent, so what was not touched stays. */
 export const updateFields = z.object({
@@ -440,11 +445,16 @@ export class ProductionOrderService {
   }
 
   create(data: OrderCreate, userId: string, seeCosts: boolean) {
-    return serial(this.db, tx => this.createIn(tx, data, userId, seeCosts));
+    return serial(this.db, async tx => {
+      const order = await this.createIn(tx, data, userId, seeCosts);
+      const numbers = await approveIntoOrder(tx, data.quoteIds, order.id);
+      if (numbers.length) auditChange(null, { 'Orçamentos aprovados': numbers.map(number => '#' + number) });
+      return { ...order, quotes: numbers };
+    });
   }
 
   /** Runs inside the caller's transaction, so an approved quote and its order are saved together or not at all. */
-  async createIn(tx: Prisma.TransactionClient, data: OrderCreate, userId: string, seeCosts: boolean) {
+  async createIn(tx: Prisma.TransactionClient, data: Omit<OrderCreate, 'quoteIds'>, userId: string, seeCosts: boolean) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Inclua cada produto apenas uma vez.');
     const slots = slotsOf(data);
@@ -817,10 +827,15 @@ export class ProductionOrderController {
   @Get('schedule')
   schedule(@Query() query: unknown) { return this.orders.schedule(parse(scheduleQuery, query)); }
 
+  /** Bringing quotes approves them, which also needs quotes:operate. */
   @Require('production:operate')
   @Audit('Criar ordem de produção')
   @Post()
-  create(@Req() request: Authenticated, @Body() body: unknown) { return this.orders.create(parse(createFields, body), request.identity.id, seesCosts(request)); }
+  create(@Req() request: Authenticated, @Body() body: unknown) {
+    const data = parse(createFields, body);
+    if (data.quoteIds.length && !canAccess(request.identity.permissions, 'quotes:operate')) throw new ForbiddenException('Sem permissão para aprovar orçamentos.');
+    return this.orders.create(data, request.identity.id, seesCosts(request));
+  }
 
   @Require('production:operate')
   @Audit('Editar ordem de produção')

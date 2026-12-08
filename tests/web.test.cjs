@@ -608,3 +608,35 @@ test('the calendar of a group shows the other groups of the same document on its
   assert.equal(periodName({ number: 7, group: 3, start: '', end: '' }), 'a ordem #7 (grupo 3)');
   assert.equal(periodName({ number: 7, start: '', end: '' }), 'a ordem #7');
 });
+
+test('quotes brought into an order replace the previous ones and keep what was typed', () => {
+  const { addQuantities, applyDraft, noQuotes } = load('../web/quote-import.ts', __filename);
+  assert.equal(addQuantities('0.1', '0.2'), '0.3');
+  assert.equal(addQuantities('3', '1,5'), '4.5');
+  const draft = (items, extra = {}) => ({
+    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ plates: 2, printerId: 'p1', minutes: 90, plannedStart: null }],
+    expenses: [{ title: 'Frete', value: '7' }], extraInputs: [{ inputId: 'bag', quantity: '2', allocation: 'VALUE' }],
+    colorBrands: [{ colorInputId: 'black', inputId: 'brand-a' }], conflicts: [], paymentMethodId: null, feePercent: null, notes: 'Orçamento #1 · A', ...extra,
+  });
+  const typed = {
+    rows: [{ key: 0, productId: 'cup', quantity: '0.1', salePrice: '5', marginPercent: '' }, { key: 1, productId: 'pen', quantity: '1', salePrice: '', marginPercent: '' }],
+    expenses: [{ key: 2, title: 'Caixa', value: '3' }], extras: [{ key: 3, inputId: 'bag', quantity: '1', allocation: 'EQUAL' }],
+  };
+  const first = applyDraft(typed, noQuotes, draft([{ productId: 'cup', quantity: '0.2', salePrice: '4.5' }]));
+  // The typed cup joins the quote's line at the quote's price; the pen and the box stay as typed.
+  assert.deepEqual(first.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['cup', '0.3', '4.5'], ['pen', '1', '']]);
+  assert.deepEqual(first.expenses.map(row => row.title), ['Frete', 'Caixa']);
+  assert.deepEqual(first.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '3', 'VALUE']]);
+  assert.deepEqual(first.groups.map(group => [group.plates, group.printerId, group.hours, group.minutes, group.start]), [['2', 'p1', '1', '30', '']]);
+  assert.deepEqual(first.brands, { black: 'brand-a' });
+  // A new choice takes the old quote's lines out, and no quotes leave only what was typed.
+  // A typed line that joined a quote's line comes back as typed when the quote leaves.
+  const second = applyDraft(first, first.from, draft([{ productId: 'vase', quantity: '1', salePrice: '9' }], { expenses: [], extraInputs: [] }));
+  assert.deepEqual(second.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['vase', '1', '9'], ['pen', '1', ''], ['cup', '0.1', '5']]);
+  assert.deepEqual(second.expenses.map(row => row.title), ['Caixa']);
+  assert.deepEqual(second.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '1', 'EQUAL']]);
+  const none = applyDraft(second, second.from, null);
+  assert.deepEqual(none.rows.map(row => row.productId), ['pen', 'cup']);
+  assert.equal(new Set([...none.rows, ...none.expenses, ...none.extras].map(row => row.key)).size, 4);
+  assert.equal(none.groups.length, 1);
+});

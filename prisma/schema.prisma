@@ -376,7 +376,7 @@ model ProductionOrder {
   expenses         ProductionExpense[]
   items            ProductionItem[]
   movements        Movement[]
-  quote            Quote?
+  quotes           Quote[]
   slots            ProductionSlot[]
   @@index([status])
   @@index([printerId])
@@ -416,8 +416,8 @@ model Quote {
   updatedAt         DateTime      @updatedAt
   sentAt            DateTime?
   decidedAt         DateTime?
-  /// Set on approval. The quote is locked from then on.
-  productionOrderId String?       @unique
+  /// Set on approval. The quote is locked from then on. Several quotes may share one order.
+  productionOrderId String?
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
   items             QuoteItem[]
   expenses          QuoteExpense[]
@@ -426,6 +426,7 @@ model Quote {
   slots             QuoteSlot[]
   @@index([status])
   @@index([createdAt])
+  @@index([productionOrderId])
 }
 
 model QuoteItem {

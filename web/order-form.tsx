@@ -5,6 +5,8 @@ import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './
 import { blankLine, ExpenseLines, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
 import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-groups';
+import { applyDraft, FromQuotes, noQuotes, QuoteDraft } from './quote-import';
+import { QuotePicker } from './quote-picker';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, brl, FoldableBlock, Form, FormBlock, quantity, Select, useClosePanel } from './ui';
 
@@ -46,7 +48,10 @@ const orderRows = (order: Order): LineRow[] => order.items.map((item, key) => ({
 }));
 
 /** Creates an order or, when one is given, edits it while it is still planned. */
-export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; order?: Order; seeCosts: boolean; done: (text: string) => Promise<void> }) {
+/** `importQuotes` lets a new order come from quotes, which approves them; it needs quotes:operate too. */
+export function OrderForm({ view, order, seeCosts, importQuotes = false, done }: {
+  view: OrdersView; order?: Order; seeCosts: boolean; importQuotes?: boolean; done: (text: string) => Promise<void>;
+}) {
   const [rows, setRows] = useState<LineRow[]>(() => order ? orderRows(order) : [blankLine(0)]);
   const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(order?.slots));
   const [blocked, setBlocked] = useState<Record<number, string>>({});
@@ -64,7 +69,26 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
   const [notes, setNotes] = useState(order?.notes ?? '');
   // Only new extras: once saved, they are part of the exact inputs.
   const [extras, setExtras] = useState<ExtraRow[]>([]);
+  const [draft, setDraft] = useState<QuoteDraft | null>(null);
+  const [fromQuotes, setFromQuotes] = useState<FromQuotes>(noQuotes);
+  const [picking, setPicking] = useState(false);
   const closePanel = useClosePanel();
+  /** Swaps what came from the previous quotes for the new draft, keeping what was typed by hand. */
+  function bringQuotes(next: QuoteDraft | null) {
+    const form = applyDraft({ rows, expenses, extras }, fromQuotes, next);
+    setRows(form.rows);
+    setGroups(() => form.groups);
+    setBlocked(() => ({}));
+    setExpenses(form.expenses);
+    setExtras(form.extras);
+    setFromQuotes(form.from);
+    setNewBrands(items => ({ ...Object.fromEntries(Object.entries(items).filter(([id]) => !draft?.colorBrands.some(row => row.colorInputId === id))), ...form.brands }));
+    if (next?.paymentMethodId) setPaymentId(next.paymentMethodId);
+    if (next?.feePercent) setFee(next.feePercent);
+    // The note follows the quotes until someone writes their own.
+    if (!notes.trim() || notes === draft?.notes) setNotes(next?.notes ?? '');
+    setDraft(next);
+  }
   // An order may keep a printer, method or product that has since left the active lists.
   const printers = [...view.printers, ...(order?.slots ?? []).map(slot => slot.printer)
     .filter((printer, index, list) => !view.printers.some(row => row.id === printer.id) && list.findIndex(row => row.id === printer.id) === index)];
@@ -145,7 +169,7 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
     } : {};
     await api('production/orders' + (order ? '/' + order.id : ''), {
       ...edits, colorBrands: colorBrands(selections),
-      slots, notes,
+      slots, notes, ...(order ? {} : { quoteIds: draft?.quotes.map(quote => quote.id) ?? [] }),
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
@@ -154,9 +178,18 @@ export function OrderForm({ view, order, seeCosts, done }: { view: OrdersView; o
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
       })),
     }, order ? 'PATCH' : 'POST');
-    await done(order ? 'Ordem atualizada.' : 'Ordem criada.');
+    await done(order ? 'Ordem atualizada.' : draft ? 'Ordem criada e ' + (draft.quotes.length === 1 ? 'orçamento aprovado.' : draft.quotes.length + ' orçamentos aprovados.') : 'Ordem criada.');
     closePanel?.();
   }}>
+    {!order && importQuotes && <FormBlock title="Orçamentos"
+      hint="Traga orçamentos em rascunho ou enviados. Os itens vêm com o desconto de cada um no preço, e as placas, despesas e insumos extras vêm junto. Ao criar a ordem, eles ficam aprovados.">
+      {draft && <ul className="quote-chosen">{draft.quotes.map(quote => <li key={quote.id}>#{quote.number} · {quote.customerName}</li>)}</ul>}
+      {draft && draft.conflicts.length > 0 && <div className="info"><strong>Marcas diferentes para a mesma cor.</strong>
+        <ul>{draft.conflicts.map(text => <li key={text}>{text}</li>)}</ul>Troque nas cores do produto, se precisar.</div>}
+      <div><button type="button" className="btn secondary" onClick={() => setPicking(true)}>
+        <Plus size={16} aria-hidden="true" />{draft ? 'Mudar orçamentos' : 'Trazer orçamentos'}</button></div>
+      {picking && <QuotePicker chosen={draft?.quotes.map(quote => quote.id) ?? []} close={() => setPicking(false)} apply={bringQuotes} />}
+    </FormBlock>}
     <FormBlock title="Impressora e agenda">
       <PrintGroups groups={groups} setGroups={setGroups} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
         blocked={blocked} setBlocked={setBlocked} />
