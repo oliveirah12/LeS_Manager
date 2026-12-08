@@ -577,7 +577,7 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .date-range-field { display: grid; gap: 6px; min-width: 0; }
 .date-range-field .label { font-size: .9rem; font-weight: 600; }
 .date-range-field .btn { justify-content: flex-start; width: 100%; font-weight: 400; }
-.date-range-field .btn.empty { color: var(--muted); }
+.date-range-field .btn.unset { color: var(--muted); }
 .date-range { display: grid; gap: 12px; }
 .date-range-calendars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px; }
 .date-range-calendar { display: grid; align-content: start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
