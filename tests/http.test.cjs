@@ -1767,7 +1767,7 @@ test('API REST com PostgreSQL', {
     const approver = await session('ORC-APROVA', ['quotes:operate', 'production:operate']);
     const body = (extra = {}) => ({
       customerName: 'Cliente Orçamento', customerContact: '(11) 90000-0000', title: 'Estatuetas', description: 'Peças pintadas',
-      details: [{ label: 'Tamanho', value: '10 cm' }], printPlates: 2, estimatedMinutes: 300, deliveryDays: 7, printerId: printer.id,
+      details: [{ label: 'Tamanho', value: '10 cm' }], estimatedMinutes: 300, deliveryDays: 7, printerId: printer.id,
       discountPercent: '10', items: [{ productId: statue.id, quantity: '32', salePrice: '16', marginPercent: '40' }],
       manualExpenses: [{ title: 'Embalagem', value: '5' }], ...extra,
     });
@@ -1837,28 +1837,28 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(expectStatus(await agenda(viewer), 200).forecast.filter(row => row.number === clash.number).map(row => row.start), ['2099-05-01T20:00:00.000Z']);
     assert.equal(expectStatus(await agenda(viewer), 200).forecast.length >= 1, true);
 
-    // Plates may print in groups: each with its printer, time and an optional start. The quote sums them up.
-    const groups = [
-      { plates: 2, printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z' },
-      { plates: 1, printerId: printer.id, minutes: 30, plannedStart: null },
+    // Each plate has its printer, time and an optional start. The quote sums them up.
+    const plates = [
+      { printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z' },
+      { printerId: printer.id, minutes: 30, plannedStart: null },
     ];
-    const grouped = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: groups }) }), 201);
-    assert.deepEqual([grouped.estimatedMinutes, grouped.printPlates, grouped.plannedStart, grouped.slots.length], [90, 3, '2099-06-01T10:00:00.000Z', 2]);
-    // The approval asks for one start per group, and two groups of one order never overlap on a printer.
-    expectStatus(await action(approver, grouped.id, 'approve', { plannedStart: '2099-06-01T10:00:00.000Z' }), 400);
-    expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-01T10:30:00.000Z'] }), 409);
-    const split = expectStatus(await action(approver, grouped.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-02T08:00:00.000Z'] }), 200);
+    const planned = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: plates }) }), 201);
+    assert.deepEqual([planned.estimatedMinutes, planned.printPlates, planned.plannedStart, planned.slots.length], [90, 2, '2099-06-01T10:00:00.000Z', 2]);
+    // The approval asks for one start per plate, and two plates of one order never overlap on a printer.
+    expectStatus(await action(approver, planned.id, 'approve', { plannedStart: '2099-06-01T10:00:00.000Z' }), 400);
+    expectStatus(await action(approver, planned.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-01T10:30:00.000Z'] }), 409);
+    const split = expectStatus(await action(approver, planned.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-02T08:00:00.000Z'] }), 200);
     const slots = await db.productionSlot.findMany({ where: { orderId: split.productionOrder.id }, orderBy: { position: 'asc' } });
-    assert.deepEqual(slots.map(row => [row.position, row.plates, row.minutes, row.plannedStart.toISOString()]), [
-      [1, 2, 60, '2099-06-01T10:00:00.000Z'], [2, 1, 30, '2099-06-02T08:00:00.000Z'],
+    assert.deepEqual(slots.map(row => [row.position, row.minutes, row.plannedStart.toISOString()]), [
+      [1, 60, '2099-06-01T10:00:00.000Z'], [2, 30, '2099-06-02T08:00:00.000Z'],
     ]);
-    const groupAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
-    assert.deepEqual(expectStatus(groupAgenda, 200).busy.map(row => [row.number, row.group, row.start]), [
+    const plateAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
+    assert.deepEqual(expectStatus(plateAgenda, 200).busy.map(row => [row.number, row.plate, row.start]), [
       [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
     ]);
-    // A group only ends on its own while the order prints, and never the last one, which ends with the conclusion.
-    const finishGroup = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
-    expectStatus(await finishGroup(1, '2099-06-01T11:00:00.000Z'), 409);
+    // A plate only ends on its own while the order prints, and never the last one, which ends with the conclusion.
+    const finishPlate = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
+    expectStatus(await finishPlate(1, '2099-06-01T11:00:00.000Z'), 409);
     expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);
     // A busy printer stops the approval, and nothing is saved.
     expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
@@ -1893,7 +1893,7 @@ test('API REST com PostgreSQL', {
     const approver = await session('IMP-APROVA', ['quotes:operate', 'production:operate']);
     const quote = async (customerName, discountPercent, salePrice, quantity, plannedStart) => expectStatus(await seller('/quotes', { method: 'POST', body: {
       customerName, title: 'Vasos', estimatedMinutes: 60, printerId: printer.id, discountPercent,
-      slots: [{ plates: 1, printerId: printer.id, minutes: 60, plannedStart }],
+      slots: [{ printerId: printer.id, minutes: 60, plannedStart }],
       items: [{ productId: vase.id, quantity, salePrice }], manualExpenses: [{ title: 'Frete', value: '7' }],
     } }), 201);
     const first = await quote('Cliente A', '10', '20', '3', '2099-08-01T10:00:00.000Z');
@@ -1912,7 +1912,7 @@ test('API REST com PostgreSQL', {
     assert.equal(draft.notes, 'Orçamentos #' + first.number + ' · Cliente A; #' + second.number + ' · Cliente B');
 
     const order = (caller, quoteIds, day = '01') => caller('/production/orders', { method: 'POST', body: {
-      slots: [{ plates: 1, printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T10:00:00.000Z' }, { plates: 1, printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T12:00:00.000Z' }],
+      slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T10:00:00.000Z' }, { printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T12:00:00.000Z' }],
       items: draft.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice })),
       manualExpenses: draft.expenses, notes: draft.notes, quoteIds,
     } });

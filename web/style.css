@@ -667,11 +667,11 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .product-colors-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .product-colors-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
 /* Plate groups: the form lists what was decided, and the panel gives each group its own block and calendar. */
-.print-groups { display: grid; gap: 8px; }
-.print-groups-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.print-groups-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
-.print-group { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.print-group legend { padding: 0 4px; font-weight: 600; }
+.print-plates { display: grid; gap: 8px; }
+.print-plates-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.print-plates-list li { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.print-plate { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.print-plate legend { padding: 0 4px; font-weight: 600; }
 .quote-picker { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 50vh; overflow-y: auto; }
 .quote-picker label { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); cursor: pointer; font-weight: 400; }
 .quote-picker label:hover { background: var(--hover); }

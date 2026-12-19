@@ -138,7 +138,7 @@ export class ProductionCorrectionService {
     const grouped = order.slots.length > 1;
     const machineFields = [data.printerId, data.printMinutes, data.powerWatts, data.energyRate, data.hourlyCost];
     if (grouped && machineFields.some(value => value !== undefined)) {
-      throw new ConflictException('Esta ordem imprimiu em grupos de placas. A correção não muda impressora, tempo nem valores da máquina.');
+      throw new ConflictException('Esta ordem imprimiu em várias placas. A correção não muda impressora, tempo nem valores da máquina.');
     }
     let printer = order.printer;
     if (data.printerId && data.printerId !== order.printerId) {

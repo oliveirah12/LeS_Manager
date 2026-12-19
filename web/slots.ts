@@ -1,9 +1,9 @@
-/** What holds a printer. `group` names the plate group, and `own` marks another group of the document being edited. */
-export type BusyPeriod = { number: number; group?: number; own?: boolean; start: string; end: string };
+/** What holds a printer. `plate` names the plate of an order with several, and `own` marks another plate of the document being edited. */
+export type BusyPeriod = { number: number; plate?: number; own?: boolean; start: string; end: string };
 
-/** How a period is named in a warning: an order, one of its groups, or a group of this same document. */
-export const periodName = (period: BusyPeriod) => period.own ? 'o grupo ' + period.group + ' deste documento'
-  : 'a ordem #' + period.number + (period.group ? ' (grupo ' + period.group + ')' : '');
+/** How a period is named in a warning: an order, one of its plates, or a plate of this same document. */
+export const periodName = (period: BusyPeriod) => period.own ? 'a placa ' + period.plate + ' deste documento'
+  : 'a ordem #' + period.number + (period.plate ? ' (placa ' + period.plate + ')' : '');
 
 const pad = (value: number) => String(value).padStart(2, '0');
 const time = (value: string) => new Date(value).getTime();
@@ -34,53 +34,51 @@ export function clashingPeriods(value: string, minutes: number, busy: BusyPeriod
 }
 
 /**
- * Plate groups: the plates of an order or a quote may print on different days or printers, each group with its own printer,
- * time and start. These are the rules of the form; the panel lives in print-groups.tsx.
+ * Plates: each plate of an order or a quote may print on a different day or printer, with its own printer, time
+ * and start. These are the rules of the form; the panel lives in print-plates.tsx.
  */
-export type PrintGroup = {
-  key: number; plates: string; printerId: string; hours: string; minutes: string; start: string;
-  /** What was saved, so an untouched group keeps its time even if it overlaps an order saved before the rule. */
+export type PrintPlate = {
+  key: number; printerId: string; hours: string; minutes: string; start: string;
+  /** What was saved, so an untouched plate keeps its time even if it overlaps an order saved before the rule. */
   stored?: { printerId: string; minutes: number; start: string };
 };
-type SavedSlot = { plates: number | null; printer: { id: string }; plannedStart: string | null; minutes: number };
+type SavedSlot = { printer: { id: string }; plannedStart: string | null; minutes: number };
 
-export const groupMinutes = (group: PrintGroup) => Number(group.hours || 0) * 60 + Number(group.minutes || 0);
+export const plateMinutes = (plate: PrintPlate) => Number(plate.hours || 0) * 60 + Number(plate.minutes || 0);
 export const validMinutes = (minutes: number) => Number.isInteger(minutes) && minutes > 0;
-export const blankGroup = (key: number, printerId = ''): PrintGroup => ({ key, plates: '', printerId, hours: '', minutes: '', start: '' });
+export const blankPlate = (key: number, printerId = ''): PrintPlate => ({ key, printerId, hours: '', minutes: '', start: '' });
 
-/** The groups saved in a document, or one empty group for a new one. */
-export function groupsFrom(slots: SavedSlot[] | undefined): PrintGroup[] {
-  if (!slots?.length) return [blankGroup(0)];
+/** The plates saved in a document, or one empty plate for a new one. */
+export function platesFrom(slots: SavedSlot[] | undefined): PrintPlate[] {
+  if (!slots?.length) return [blankPlate(0)];
   return slots.map((slot, key) => ({
-    key, plates: slot.plates?.toString() ?? '', printerId: slot.printer.id,
+    key, printerId: slot.printer.id,
     hours: slot.minutes >= 60 ? String(Math.floor(slot.minutes / 60)) : '', minutes: slot.minutes % 60 ? String(slot.minutes % 60) : '',
     start: slot.plannedStart ? localValue(new Date(slot.plannedStart)) : '',
     stored: slot.plannedStart ? { printerId: slot.printer.id, minutes: slot.minutes, start: slot.plannedStart } : undefined,
   }));
 }
 
-/** A group nobody touched. Its start field has no seconds, so the saved start is sent and the API reads no move. */
-export const untouched = (group: PrintGroup) => Boolean(group.stored && group.printerId === group.stored.printerId && groupMinutes(group) === group.stored.minutes
-  && group.start === localValue(new Date(group.stored.start)));
-const startOf = (group: PrintGroup) => untouched(group) ? group.stored!.start : new Date(group.start).toISOString();
-export const endOf = (group: PrintGroup) => new Date(new Date(group.start).getTime() + groupMinutes(group) * 60000).toISOString();
+/** A plate nobody touched. Its start field has no seconds, so the saved start is sent and the API reads no move. */
+export const untouched = (plate: PrintPlate) => Boolean(plate.stored && plate.printerId === plate.stored.printerId && plateMinutes(plate) === plate.stored.minutes
+  && plate.start === localValue(new Date(plate.stored.start)));
+const startOf = (plate: PrintPlate) => untouched(plate) ? plate.stored!.start : new Date(plate.start).toISOString();
+export const endOf = (plate: PrintPlate) => new Date(new Date(plate.start).getTime() + plateMinutes(plate) * 60000).toISOString();
 
 /** What the API receives. An order needs every start; a quote's start is only a forecast. */
-export function groupsPayload(groups: PrintGroup[], forecast: boolean) {
-  return groups.map((group, index) => {
-    const name = groups.length > 1 ? ' do grupo ' + (index + 1) : '';
-    const plates = group.plates.trim();
-    if (!group.printerId) throw new Error('Escolha a impressora' + name + '.');
-    if (!validMinutes(groupMinutes(group))) throw new Error('Informe o tempo de impressão' + name + ' em horas e minutos inteiros.');
-    if (!forecast && !group.start) throw new Error('Escolha o dia e o horário de início' + name + '.');
-    if (plates && !(/^\d+$/.test(plates) && Number(plates) >= 1 && Number(plates) <= 1000)) throw new Error('Informe as placas' + name + ' em números inteiros, de 1 a 1.000.');
-    return { plates: plates ? Number(plates) : null, printerId: group.printerId, minutes: groupMinutes(group), plannedStart: group.start ? startOf(group) : null };
+export function platesPayload(plates: PrintPlate[], forecast: boolean) {
+  return plates.map((plate, index) => {
+    const name = plates.length > 1 ? ' da placa ' + (index + 1) : '';
+    if (!plate.printerId) throw new Error('Escolha a impressora' + name + '.');
+    if (!validMinutes(plateMinutes(plate))) throw new Error('Informe o tempo de impressão' + name + ' em horas e minutos inteiros.');
+    if (!forecast && !plate.start) throw new Error('Escolha o dia e o horário de início' + name + '.');
+    return { printerId: plate.printerId, minutes: plateMinutes(plate), plannedStart: plate.start ? startOf(plate) : null };
   });
 }
 
-/** The other groups of the same document on a printer, so the calendar shows them as busy too. */
-export const siblingsOf = (groups: { key: number; printerId: string; start: string; minutes: number }[], key: number, printerId: string): BusyPeriod[] => groups
-  .flatMap((group, index) => group.key !== key && group.printerId === printerId && group.start && validMinutes(group.minutes) ? [{
-    number: 0, group: index + 1, own: true, start: new Date(group.start).toISOString(),
-    end: new Date(new Date(group.start).getTime() + group.minutes * 60000).toISOString(),
+/** The other plates of the same document on a printer, so the calendar shows them as busy too. */
+export const siblingsOf = (plates: { key: number; printerId: string; start: string; minutes: number }[], key: number, printerId: string): BusyPeriod[] => plates
+  .flatMap((plate, index) => plate.key !== key && plate.printerId === printerId && plate.start && validMinutes(plate.minutes) ? [{
+    number: 0, plate: index + 1, own: true, start: new Date(plate.start).toISOString(),
+    end: new Date(new Date(plate.start).getTime() + plate.minutes * 60000).toISOString(),
   }] : []);

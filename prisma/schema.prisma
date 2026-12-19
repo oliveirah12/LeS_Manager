@@ -397,7 +397,6 @@ model Quote {
   description       String?
   /// Free label and value lines shown to the customer, such as size, colors and personalization.
   details           Json          @default("[]")
-  printPlates       Int?
   estimatedMinutes  Int
   deliveryDays      Int?
   /// When the print may start. It is only a forecast and never books the printer.
@@ -467,13 +466,12 @@ model QuoteInput {
   @@index([inputId])
 }
 
-/// A planned print session of a quote. The start is only a forecast: it shows in the agenda but never books the printer.
+/// One planned plate of a quote. The start is only a forecast: it shows in the agenda but never books the printer.
 model QuoteSlot {
   id           String    @id @default(uuid())
   quoteId      String
   quote        Quote     @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   position     Int
-  plates       Int?
   printerId    String
   printer      Printer   @relation(fields: [printerId], references: [id])
   plannedStart DateTime?
@@ -530,14 +528,13 @@ model PaymentMethod {
   quotes     Quote[]
 }
 
-/// One print session of an order: some plates on a printer at a time. The order's own printer, start and time sum the sessions up:
-/// the printer of the first, the earliest start and the total minutes. The agenda reads the sessions.
+/// One plate of an order, printed on one printer at a time. The order's own printer, start and time sum the plates up:
+/// the printer of the first, the earliest start and the total minutes. The agenda reads the plates.
 model ProductionSlot {
   id           String          @id @default(uuid())
   orderId      String
   order        ProductionOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   position     Int
-  plates       Int?
   printerId    String
   printer      Printer         @relation(fields: [printerId], references: [id])
   plannedStart DateTime

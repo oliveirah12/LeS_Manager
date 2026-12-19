@@ -38,8 +38,7 @@ export const quoteFields = z.object({
   title: z.string().trim().min(1, 'Informe o título do orçamento').max(160),
   description: optionalText(2000),
   details: z.array(detailField).max(20).default([]),
-  printPlates: wholeField(1000, 'Informe as placas em números inteiros, de 1 a 1.000'),
-  /** One printer and time, or `slots` when the plates print in groups. */
+  /** One printer and time, or `slots` when the quote plans several plates. */
   estimatedMinutes: minutesField.optional(),
   slots: quoteSlotsField,
   deliveryDays: wholeField(365, 'Informe o prazo em dias inteiros, de 1 a 365'),
@@ -58,7 +57,7 @@ export const quoteFields = z.object({
   extraInputs: extraInputsField,
 });
 type QuoteData = z.infer<typeof quoteFields>;
-/** One start per group, in order. `plannedStart` alone serves a quote with a single group. */
+/** One start per plate, in order. `plannedStart` alone serves a quote with a single plate. */
 const approveFields = z.object({ plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional() });
 
 /** The quotes to bring into a new order, in the order they were picked. A repeated id counts once, as in any list filter. */
@@ -197,11 +196,11 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
   return {
     id: quote.id, number: quote.number, status: quote.status, actions: quoteActions(quote.status),
     customerName: quote.customerName, customerContact: quote.customerContact, title: quote.title, description: quote.description,
-    details: quote.details as Detail[], printPlates: quote.printPlates, estimatedMinutes: quote.estimatedMinutes, deliveryDays: quote.deliveryDays, plannedStart: quote.plannedStart,
+    details: quote.details as Detail[], printPlates: quote.slots.length, estimatedMinutes: quote.estimatedMinutes, deliveryDays: quote.deliveryDays, plannedStart: quote.plannedStart,
     validUntil: day(quote.validUntil), expired: day(quote.validUntil) < brazilToday(), notes: quote.notes,
     printer: { id: quote.printer.id, name: quote.printer.name }, user: quote.user,
     slots: quote.slots.map(slot => ({
-      position: slot.position, plates: slot.plates, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+      position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
     })),
     createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder,
     discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, paymentName: quote.paymentMethod?.name ?? null,
@@ -226,9 +225,9 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
 const quoteValues = (quote: LoadedQuote) => ({
   'Orçamento': quote.number, 'Situação': quoteStatusNames[quote.status], Cliente: quote.customerName, Contato: quote.customerContact,
   'Título': quote.title, 'Descrição': quote.description, Detalhes: (quote.details as Detail[]).map(row => row.label + ': ' + row.value),
-  Placas: quote.printPlates, 'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays,
+  'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays,
   'Início previsto': quote.plannedStart?.toISOString() ?? null, Validade: day(quote.validUntil),
-  Impressora: quote.printer.name, Grupos: slotValues(quote.slots), 'Observação': quote.notes,
+  Impressora: quote.printer.name, Placas: slotValues(quote.slots), 'Observação': quote.notes,
   Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   'Marcas por cor': quote.items.flatMap(item => item.product.colorRecipe.map(row => row.colorInput))
     .flatMap(color => quote.colorBrands.filter(row => row.colorInputId === color.id).map(row => colorLabel(color) + ': ' + row.input.sku))
@@ -308,7 +307,7 @@ export class QuoteService {
   private async lines(tx: Prisma.TransactionClient, data: QuoteData, seeCosts: boolean, current?: LoadedQuote) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new ConflictException('Inclua cada produto apenas uma vez.');
-    // A forecast books nothing, so groups may overlap here. The approval checks each printer's agenda.
+    // A forecast books nothing, so plates may overlap here. The approval checks each printer's agenda.
     const slots = quoteSlotsOf(data, current?.plannedStart ?? null);
     const printers = await tx.printer.findMany({ where: { id: { in: [...new Set(slots.map(slot => slot.printerId))] } } });
     for (const slot of slots) {
@@ -336,7 +335,7 @@ export class QuoteService {
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
     await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
     return {
-      ...quoteSlotSummary(slots, data.printPlates), paymentMethodId,
+      ...quoteSlotSummary(slots), paymentMethodId,
       customerName: data.customerName, customerContact: data.customerContact, title: data.title, description: data.description,
       details: data.details, deliveryDays: data.deliveryDays, notes: data.notes,
       slots: { create: slots.map((slot, index) => ({ position: index + 1, ...slot })) },
@@ -401,9 +400,9 @@ export class QuoteService {
     return serial(this.db, async tx => {
       const before = await this.load(tx, id, 'approve');
       const chosen = starts ?? (plannedStart ? [plannedStart] : []);
-      if (chosen.length !== before.slots.length) throw new BadRequestException('Informe o início de cada grupo de placas.');
+      if (chosen.length !== before.slots.length) throw new BadRequestException('Informe o início de cada placa.');
       const order = await this.orders.createIn(tx, {
-        slots: before.slots.map((slot, index) => ({ plates: slot.plates, printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index] })),
+        slots: before.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index] })),
         notes: ('Orçamento #' + before.number + ' · ' + before.customerName).slice(0, 500),
         discountPercent: before.discountPercent, paymentMethodId: before.paymentMethodId, feePercent: before.feePercent,
         items: before.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent })),

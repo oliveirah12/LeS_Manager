@@ -29,7 +29,7 @@ export const minutesField = z.number().int().positive().max(1000000);
 const expenseTitle = z.string().trim().min(1, 'Informe o título da despesa').max(120);
 export const manualExpenses = z.array(z.object({ title: expenseTitle, value: nonnegative })).max(50);
 const orderFields = {
-  /** One printer, start and time, or `slots` when the plates print in groups. */
+  /** One printer, start and time, or `slots` when the order prints several plates. */
   printerId: idField.optional(), plannedStart: dateField.optional(), estimatedMinutes: minutesField.optional(),
   slots: orderSlotsField,
   notes: z.string().trim().max(500).optional(),
@@ -60,7 +60,7 @@ export const updateFields = z.object({
     colorInputId: idField, lines: z.array(z.object({ inputId: idField, planned: positive })).min(1).max(20),
   })).max(50).default([]),
 });
-/** Without a group, the first one still waiting starts. */
+/** Without a plate, the first one still waiting starts. */
 const startFields = z.object({ startedAt: dateField.optional(), position: z.number().int().min(1).max(20).optional() });
 const slotFinishFields = z.object({ finishedAt: dateField });
 const positionField = z.coerce.number().int().min(1).max(20);
@@ -160,7 +160,7 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     startedAt: order.startedAt, finishedAt: order.finishedAt, printMinutes: order.printMinutes, absorbLoss: order.absorbLoss,
     printer: { id: order.printer.id, name: order.printer.name }, inputs: orderInputs(order),
     slots: order.slots.map(slot => ({
-      position: slot.position, plates: slot.plates, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+      position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
       expectedEnd: slot.expectedEnd, startedAt: slot.startedAt, finishedAt: slot.finishedAt, printMinutes: slot.printMinutes,
       ...(seeCosts ? { machineCost: slot.machineCost } : {}),
     })),
@@ -205,11 +205,11 @@ function orderBudget(order: LoadedOrder, energyRate: Prisma.Decimal) {
 /** Everything a conclusion decides, shared by the preview and the real finish so both show the same numbers. */
 function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
   if (order.status !== 'PRINTING' || !order.startedAt) throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
-  if (order.slots.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todos os grupos de placas antes de concluir a ordem.');
+  if (order.slots.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todas as placas antes de concluir a ordem.');
   const running = order.slots.filter(slot => !slot.finishedAt);
   if (running.some(slot => data.finishedAt <= slot.startedAt!)) throw new BadRequestException('O término precisa ser depois do início.');
   if (data.printMinutes !== undefined && running.length > 1) {
-    throw new BadRequestException('Mais de um grupo ainda imprime. Termine os outros antes ou deixe o tempo pelo relógio.');
+    throw new BadRequestException('Mais de uma placa ainda imprime. Termine as outras antes ou deixe o tempo pelo relógio.');
   }
   if (data.items.some(row => !order.items.some(item => item.productId === row.productId))) throw new BadRequestException('Produto fora da ordem.');
   const inputs = orderInputs(order);
@@ -222,7 +222,7 @@ function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
   const used = new Map(inputs.map(input => [
     input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? input.planned),
   ]));
-  // Each group running now ends with the order. Groups finished before keep the minutes and cost frozen then.
+  // Each plate running now ends with the order. Plates finished before keep the minutes and cost frozen then.
   const slots = running.map(slot => {
     const minutes = data.printMinutes ?? elapsedMinutes(slot.startedAt!, data.finishedAt);
     return { id: slot.id, printMinutes: minutes, machineCost: machineCostOf(slot.printer, energyRate, minutes) };
@@ -289,7 +289,7 @@ const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => inpu
 /** Readable picture of a planned order, so the audit shows what an edit changed. */
 const planValues = (order: LoadedOrder) => ({
   Impressora: order.printer.name, 'Início previsto': order.plannedStart.toISOString(), 'Tempo (min)': order.estimatedMinutes, 'Observação': order.notes,
-  Grupos: slotValues(order.slots),
+  Placas: slotValues(order.slots),
   Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
   Insumos: inputValues(order),
   Despesas: currentExpenses(order).filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
@@ -342,7 +342,7 @@ export class ProductionOrderService {
     return tx.productionSettings.findUniqueOrThrow({ where: { id: 'default' } }).then(settings => settings.energyRate);
   }
 
-  /** Every group of every order that may hold the printer in the period. */
+  /** Every plate of every order that may hold the printer in the period. */
   private async ordersAround(tx: Prisma.TransactionClient, printerId: string, period: Period, ignoreId?: string) {
     const slots = await tx.productionSlot.findMany({
       where: { printerId, ...(ignoreId ? { orderId: { not: ignoreId } } : {}), ...possibleSlotClashes(period) },
@@ -369,14 +369,14 @@ export class ProductionOrderService {
     const period = { start, end: new Date(start.getTime() + minutes * 60000) };
     const clash = findClash(await this.ordersAround(tx, printerId, period, ignoreId), period, new Date());
     if (clash) {
-      const name = 'pela ordem #' + clash.order.number + (clash.order.group ? ' (grupo ' + clash.order.group + ')' : '');
+      const name = 'pela ordem #' + clash.order.number + (clash.order.plate ? ' (placa ' + clash.order.plate + ')' : '');
       throw new ConflictException('A impressora está ocupada ' + name + ', de ' + panelDate.format(clash.busy.start) + ' até ' + panelDate.format(clash.busy.end) + '.');
     }
   }
 
   /**
-   * Checks the groups of an order: active printers (an inactive one only stays where it was), no overlap among them,
-   * and a free printer for each group that moved. Orders saved before this rule may overlap, and keeping their time stays allowed.
+   * Checks the plates of an order: active printers (an inactive one only stays where it was), no overlap among them,
+   * and a free printer for each plate that moved. Orders saved before this rule may overlap, and keeping their time stays allowed.
    */
   private async requireSlots(tx: Prisma.TransactionClient, slots: SlotPlan[], current?: LoadedOrder) {
     requireApartSlots(slots);
@@ -501,7 +501,7 @@ export class ProductionOrderService {
       include: orderInclude,
     });
     auditChange(null, {
-      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Grupos: slotValues(order.slots),
+      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Placas: slotValues(order.slots),
       Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(), Insumos: inputValues(order),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': payment?.name ?? null,
       Despesas: expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
@@ -639,25 +639,25 @@ export class ProductionOrderService {
   }
 
   /**
-   * Starting reserves the inputs, so two running prints never count on the same balance. The first group reserves them all,
-   * and each next group only marks its own printer as busy.
+   * Starting reserves the inputs, so two running prints never count on the same balance. The first plate reserves them all,
+   * and each next plate only marks its own printer as busy.
    */
   start(id: string, data: z.infer<typeof startFields>, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Só uma ordem planejada ou em impressão pode iniciar um grupo.');
+      if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Só uma ordem planejada ou em impressão pode iniciar uma placa.');
       const slot = data.position === undefined ? order.slots.find(row => !row.startedAt) : order.slots.find(row => row.position === data.position);
-      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
-      if (slot.startedAt) throw new ConflictException('Este grupo já foi iniciado.');
-      if (!slot.printer.active) throw new ConflictException('A impressora deste grupo está inativa.');
+      if (!slot) throw new NotFoundException('Placa não encontrada.');
+      if (slot.startedAt) throw new ConflictException('Esta placa já foi iniciada.');
+      if (!slot.printer.active) throw new ConflictException('A impressora desta placa está inativa.');
       if (order.status === 'PLANNED') await this.requireInputs(tx, order);
       const startedAt = data.startedAt ?? new Date();
       const expectedEnd = new Date(startedAt.getTime() + slot.minutes * 60000);
       await tx.productionSlot.update({ where: { id: slot.id }, data: { startedAt, expectedEnd } });
-      const group = order.slots.length > 1 ? 'Grupo ' + slot.position : null;
+      const plate = order.slots.length > 1 ? 'Placa ' + slot.position : null;
       auditChange(
-        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PLANNED } : {}), ...(group ? { [group]: 'Aguardando' } : {}) },
-        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PRINTING } : {}), ...(group ? { [group]: 'Imprimindo' } : {}) },
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PLANNED } : {}), ...(plate ? { [plate]: 'Aguardando' } : {}) },
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PRINTING } : {}), ...(plate ? { [plate]: 'Imprimindo' } : {}) },
       );
       const ends = order.slots.map(row => row.id === slot.id ? expectedEnd : row.expectedEnd);
       const updated = await tx.productionOrder.update({
@@ -669,20 +669,20 @@ export class ProductionOrderService {
     });
   }
 
-  /** A group that ends before the others frees its printer. The last one ends with the order, when pieces and losses are counted. */
+  /** A plate that ends before the others frees its printer. The last one ends with the order, when pieces and losses are counted. */
   finishSlot(id: string, position: number, data: z.infer<typeof slotFinishFields>, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão tem grupos para terminar.');
+      if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão tem placas para terminar.');
       const slot = order.slots.find(row => row.position === position);
-      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
-      if (!slot.startedAt || slot.finishedAt) throw new ConflictException('Este grupo não está imprimindo.');
-      if (order.slots.every(row => row.id === slot.id || row.finishedAt)) throw new ConflictException('Este é o último grupo: conclua a ordem para terminá-lo.');
+      if (!slot) throw new NotFoundException('Placa não encontrada.');
+      if (!slot.startedAt || slot.finishedAt) throw new ConflictException('Esta placa não está imprimindo.');
+      if (order.slots.every(row => row.id === slot.id || row.finishedAt)) throw new ConflictException('Esta é a última placa: conclua a ordem para terminá-la.');
       if (data.finishedAt <= slot.startedAt) throw new BadRequestException('O término precisa ser depois do início.');
       const printMinutes = elapsedMinutes(slot.startedAt, data.finishedAt);
       const machineCost = machineCostOf(slot.printer, await this.energyRate(tx), printMinutes);
       await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes, machineCost } });
-      auditChange({ ['Grupo ' + position]: 'Imprimindo' }, { ['Grupo ' + position]: 'Terminado', 'Tempo (min)': printMinutes });
+      auditChange({ ['Placa ' + position]: 'Imprimindo' }, { ['Placa ' + position]: 'Terminada', 'Tempo (min)': printMinutes });
       return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
     });
   }
@@ -853,7 +853,7 @@ export class ProductionOrderController {
   }
 
   @Require('production:operate')
-  @Audit('Terminar grupo da ordem de produção')
+  @Audit('Terminar placa da ordem de produção')
   @Post(':id/slots/:position/finish')
   @HttpCode(200)
   finishSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {

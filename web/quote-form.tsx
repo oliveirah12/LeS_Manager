@@ -5,7 +5,7 @@ import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
-import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-groups';
+import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
 import { api, dateTime, Field, FoldableBlock, Form, FormBlock, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
@@ -36,7 +36,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   // An extra that has since become inactive stays on the quote that already had it.
   const extraOptions = [...view.inputs, ...(quote?.extraInputs ?? []).filter(row => !view.inputs.some(item => item.id === row.inputId))
     .map(row => ({ id: row.inputId, sku: row.sku, name: row.name, symbol: row.symbol }))];
-  const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(quote?.slots));
+  const [plates, setPlates] = useState<PrintPlate[]>(() => platesFrom(quote?.slots));
   const [blocked, setBlocked] = useState<Record<number, string>>({});
   const [discount, setDiscount] = useState(() => quote && Number(quote.discountPercent) > 0 ? quote.discountPercent : '');
   const [paymentId, setPaymentId] = useState(quote?.paymentMethodId ?? '');
@@ -53,7 +53,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const selections = colorSelections(rows, view.products, view.colors, brands);
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const timeSuggestion = groups.length === 1
+  const timeSuggestion = plates.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   const changeDetail = (key: number, values: Partial<DetailRow>) => setDetails(items => items.map(item => item.key === key ? { ...item, ...values } : item));
@@ -61,12 +61,12 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={quote ? 'Salvar alterações' : 'Criar orçamento'} cancel="Cancelar" action={async values => {
-    const slots = groupsPayload(groups, true);
+    const slots = platesPayload(plates, true);
     const text = (name: string) => String(values.get(name) ?? '');
     await api('quotes' + (quote ? '/' + quote.id : ''), {
       customerName: text('customerName'), customerContact: text('customerContact'), title: text('title'), description: text('description'),
       details: details.map(({ label, value }) => ({ label, value })),
-      printPlates: null, deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
+      deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
       colorBrands: colorBrands(selections), slots, validUntil: text('validUntil'), notes,
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
@@ -114,7 +114,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
         <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
     </FoldableBlock>
     <FormBlock title="Produção e prazo">
-      <PrintGroups forecast path="quotes/schedule" groups={groups} setGroups={setGroups} printers={printers} ignoreQuoteId={quote?.id}
+      <PrintPlates forecast path="quotes/schedule" plates={plates} setPlates={setPlates} printers={printers} ignoreQuoteId={quote?.id}
         suggestion={timeSuggestion} blocked={blocked} setBlocked={setBlocked} />
       <p className="hint">O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
       <div className="form-grid">

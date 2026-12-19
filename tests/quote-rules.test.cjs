@@ -40,7 +40,7 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   const quote = colorBrands => ({
     id: 'q', number: 1, status: 'DRAFT', details: [], estimatedMinutes: 60, validUntil: new Date('2099-01-01'), printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) },
     user: { name: 'U' }, productionOrder: null, discountPercent: d(0), paymentMethod: null, paymentMethodId: null, feePercent: null, expenses: [], colorBrands, inputs: [],
-    slots: [{ position: 1, plates: null, printerId: 'i', plannedStart: null, minutes: 60, printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) } }],
+    slots: [{ position: 1, printerId: 'i', plannedStart: null, minutes: 60, printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) } }],
     items: [{ productId: 'p', quantity: d(10), salePrice: d(9), marginPercent: null, product }],
   });
   const overview = (stored, seeCosts) => new QuoteService({
@@ -67,7 +67,7 @@ test('several quotes become one draft order with each discount in the price', ()
   const d = value => new Prisma.Decimal(value);
   const quote = (number, discount, extra) => ({
     id: 'q' + number, number, customerName: 'Cliente ' + number, discountPercent: d(discount), paymentMethodId: 'pix', feePercent: null,
-    slots: [{ plates: 1, printerId: 'p1', minutes: 60, plannedStart: null }], expenses: [{ title: 'Frete', value: d('7') }],
+    slots: [{ printerId: 'p1', minutes: 60, plannedStart: null }], expenses: [{ title: 'Frete', value: d('7') }],
     inputs: [], colorBrands: [], ...extra,
   });
   const draft = mergeQuotes([

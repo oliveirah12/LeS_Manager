@@ -1,11 +1,11 @@
 import type { ExpenseRow, ExtraRow, LineRow } from './order-sections';
-import { blankGroup, localValue, type PrintGroup } from './slots';
+import { blankPlate, localValue, type PrintPlate } from './slots';
 
 /** What the API drafts from the chosen quotes. Prices already carry each quote's discount. */
 export type QuoteDraft = {
   quotes: { id: string; number: number; customerName: string }[];
   items: { productId: string; quantity: string; salePrice: string; marginPercent?: string | null }[];
-  slots: { plates: number | null; printerId: string; minutes: number; plannedStart: string | null }[];
+  slots: { printerId: string; minutes: number; plannedStart: string | null }[];
   expenses: { title: string; value: string }[];
   extraInputs: { inputId: string; quantity: string; allocation: ExtraRow['allocation'] }[];
   colorBrands: { colorInputId: string; inputId: string }[];
@@ -35,7 +35,7 @@ export function addQuantities(a: string, b: string) {
 /**
  * The form after choosing quotes: what came from the previous choice leaves, the new draft comes in, and what the
  * person typed stays. A typed product that is also in a quote joins its line, adding the quantity at the quote's price.
- * The plate groups are the quotes', since each quote planned its own; an empty choice gives one empty group.
+ * The plates are the quotes', since each quote planned its own; an empty choice gives one empty plate.
  */
 export function applyDraft(form: FormParts, from: FromQuotes, draft: QuoteDraft | null) {
   const manualRows = [...form.rows.filter(row => row.productId && !from.rows.includes(row.key)), ...from.absorbed.rows];
@@ -56,15 +56,15 @@ export function applyDraft(form: FormParts, from: FromQuotes, draft: QuoteDraft 
     quantity: manualExtras.filter(extra => extra.inputId === row.inputId).reduce((sum, extra) => addQuantities(sum, extra.quantity || '0'), row.quantity),
   }));
   const rows = [...quoteRows, ...manualRows.filter(row => !items.some(item => item.productId === row.productId))];
-  const groups: PrintGroup[] = draft?.slots.length ? draft.slots.map((slot, index) => ({
-    key: index, plates: slot.plates?.toString() ?? '', printerId: slot.printerId,
+  const plates: PrintPlate[] = draft?.slots.length ? draft.slots.map((slot, index) => ({
+    key: index, printerId: slot.printerId,
     hours: slot.minutes >= 60 ? String(Math.floor(slot.minutes / 60)) : '', minutes: slot.minutes % 60 ? String(slot.minutes % 60) : '',
     // A forecast start is only a suggestion: the new order checks it against the agenda like any start.
     start: slot.plannedStart ? localValue(new Date(slot.plannedStart)) : '',
-  })) : [blankGroup(0)];
+  })) : [blankPlate(0)];
   return {
     rows: rows.length ? rows : [{ key: key++, productId: '', quantity: '', salePrice: '', marginPercent: '' }],
-    groups,
+    plates,
     expenses: [...quoteExpenses, ...manualExpenses],
     extras: [...quoteExtras, ...manualExtras.filter(row => !quoteExtras.some(extra => extra.inputId === row.inputId))],
     from: {
