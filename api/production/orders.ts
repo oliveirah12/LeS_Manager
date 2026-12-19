@@ -23,7 +23,7 @@ import {
   forecastFields, forecastWhere, forecastWithin, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
   plateContents, slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
 } from './slots';
-import { orderClosing, plateClosing, PlateClosing, plateShares } from './plates';
+import { orderClosing, plateClosing, PlateClosing, plateShares, replacement } from './plates';
 
 /** The products a plate may print, with the quantity the plates must add up to. */
 const plateProducts = (items: { productId: string; quantity: Prisma.Decimal }[], products: { id: string; sku: string }[]) =>
@@ -68,6 +68,11 @@ export const updateFields = z.object({
 /** Without a plate, the first one still waiting starts. */
 const startFields = z.object({ startedAt: dateField.optional(), position: z.number().int().min(1).max(20).optional() });
 const positionField = z.coerce.number().int().min(1).max(20);
+/** Lost pieces go back to a plate that has not started, or to a new plate with its own printer and time. */
+const replaceFields = z.object({
+  productId: idField, quantity: positive, position: z.number().int().min(1).max(20).optional(),
+  slot: z.object({ printerId: idField, plannedStart: dateField, minutes: minutesField }).optional(),
+}).refine(data => (data.position === undefined) !== (data.slot === undefined), 'Escolha uma placa que ainda não começou ou crie uma nova.');
 const usedField = z.array(z.object({ inputId: idField, used: nonnegative })).max(200);
 export const finishFields = z.object({
   finishedAt: dateField, printMinutes: minutesField.optional(), absorbLoss: z.boolean().default(false), shipOut: z.boolean().default(false),
@@ -757,6 +762,53 @@ export class ProductionOrderService {
     return presentOrder(updated, seeCosts);
   }
 
+  /** Lost pieces return to a plate, and the inputs they need are reserved now, or nothing changes. */
+  replace(id: string, data: z.infer<typeof replaceFields>, seeCosts: boolean) {
+    return serial(this.db, async tx => {
+      const order = await this.load(tx, id);
+      const quantity = storedDecimal(data.quantity);
+      const added = replacement(order, data.productId, quantity);
+      for (const row of added) {
+        const product = await tx.product.findUniqueOrThrow({ where: { id: row.inputId } });
+        const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id));
+        if (!product.active) throw new ConflictException('O insumo ' + product.sku + ' está inativo.');
+        if (free.lt(row.amount)) throw new ConflictException('Saldo insuficiente de ' + product.sku + ' para repor: faltam ' + row.amount.minus(free).toFixed() + '.');
+        await tx.productionConsumption.update({
+          where: { orderId_productId_inputId: { orderId: id, productId: data.productId, inputId: row.inputId } }, data: { planned: { increment: row.amount } },
+        });
+      }
+      let position = data.position;
+      if (position !== undefined) {
+        const slot = order.slots.find(row => row.position === position);
+        if (!slot || slot.startedAt) throw new ConflictException('Escolha uma placa que ainda não começou.');
+        await tx.productionSlotItem.upsert({
+          where: { slotId_productId: { slotId: slot.id, productId: data.productId } },
+          create: { slotId: slot.id, productId: data.productId, quantity }, update: { quantity: { increment: quantity } },
+        });
+      } else {
+        const plan = data.slot!;
+        const printer = await tx.printer.findUnique({ where: { id: plan.printerId } });
+        if (!printer?.active) throw new ConflictException('Escolha uma impressora ativa.');
+        requireApartSlots([...order.slots.filter(row => !row.finishedAt), plan]);
+        await this.requireFreeSlot(tx, plan.printerId, plan.plannedStart, plan.minutes, id);
+        position = Math.max(...order.slots.map(row => row.position)) + 1;
+        if (position > 20) throw new ConflictException('A ordem já tem o máximo de 20 placas.');
+        const [row] = slotRows([{ ...plan, items: [{ productId: data.productId, quantity }] }]);
+        const expectedEnd = row.expectedEnd;
+        await tx.productionSlot.create({ data: { ...row, position, orderId: id } });
+        await tx.productionOrder.update({
+          where: { id }, data: { estimatedMinutes: { increment: plan.minutes }, expectedEnd: expectedEnd > order.expectedEnd ? expectedEnd : order.expectedEnd },
+        });
+      }
+      const sku = order.items.find(item => item.productId === data.productId)!.product.sku;
+      auditChange(null, {
+        'Reposição': sku + ' × ' + quantity.toFixed(), Placa: position, ...(data.slot ? { 'Nova placa': true } : {}),
+        'Insumos reservados': added.map(row => row.sku + ' × ' + row.amount.toFixed()).sort(),
+      });
+      return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
+    });
+  }
+
   private async requireInputs(tx: Prisma.TransactionClient, order: LoadedOrder) {
     for (const input of orderInputs(order)) {
       const product = await tx.product.findUniqueOrThrow({ where: { id: input.inputId } });
@@ -893,6 +945,14 @@ export class ProductionOrderController {
   @HttpCode(200)
   finishSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
     return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(finishFields, body), request.identity.id, seesCosts(request));
+  }
+
+  @Require('production:operate')
+  @Audit('Repor peças da ordem de produção')
+  @Post(':id/replace')
+  @HttpCode(200)
+  replace(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
+    return this.orders.replace(parse(idField, id), parse(replaceFields, body), seesCosts(request));
   }
 
   @Require('production:operate')

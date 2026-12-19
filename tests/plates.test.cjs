@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
-const { orderClosing, plateClosing, plateShares } = require('../dist/api/production/plates.js');
+const { orderClosing, plateClosing, plateShares, replacement } = require('../dist/api/production/plates.js');
 
 const d = value => new Prisma.Decimal(value);
 const at = hour => new Date(Date.UTC(2026, 11, 20, hour));
@@ -74,4 +74,20 @@ test('a plate ended before plates had pieces gives its machine time to the plate
   // 120 g (12) + its own hour (6) + the old plate's hour (6) + the box (5).
   assert.deepEqual([last.machineCost.toFixed(), last.costing.totalCost.toFixed()], ['6', '29']);
   assert.deepEqual([orderClosing(stored, last).machineCost.toFixed(), orderClosing(stored, last).totalCost.toFixed()], ['12', '29']);
+});
+
+test('only lost pieces still waiting return to a plate, and each line of the plan grows by its own rate per piece', () => {
+  const ended = plate(1, '4', { finishedAt: at(11), items: [{ ...pieceRow('s1', '4'), lost: d(1) }] });
+  const stored = order([ended, plate(2, '6')], '48');
+  assert.deepEqual(replacement(stored, 'jesus', d(1)).map(row => [row.inputId, row.amount.toFixed()]), [['pla', '12']]);
+  assert.throws(() => replacement(stored, 'jesus', d(2)), /até 1 de JESUS/);
+  assert.throws(() => replacement(stored, 'vase', d(1)), /Produto fora da ordem/);
+  // Once the piece is on a plate and the plan grew, nothing waits, and the shares still close the larger plan.
+  const reprinted = order([ended, plate(2, '6'), plate(3, '1')], '48');
+  reprinted.items[0].consumption[0].planned = d(132);
+  assert.throws(() => replacement(reprinted, 'jesus', d(1)), /Nenhuma peça perdida/);
+  assert.equal(plateShares(reprinted, reprinted.slots[1])[0].planned.toFixed(), '72');
+  reprinted.slots[1].finishedAt = at(12);
+  reprinted.items[0].consumption[0].released = d(120);
+  assert.equal(plateShares(reprinted, reprinted.slots[2])[0].planned.toFixed(), '12');
 });

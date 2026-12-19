@@ -22,6 +22,10 @@ export type PlateFinish = {
   items: { productId: string; lost: Prisma.Decimal }[]; inputs: { inputId: string; used: Prisma.Decimal }[];
 };
 
+/** Pieces of a product on every plate. It passes the order's quantity when lost pieces are reprinted. */
+export const platePieces = (order: LoadedOrder, productId: string) =>
+  sumValues(order.slots.flatMap(slot => slot.items.filter(item => item.productId === productId).map(item => item.quantity)));
+
 /** Pieces of a product on the plates already ended, other than `except`. */
 const endedPieces = (order: LoadedOrder, productId: string, except?: string) => sumValues(order.slots
   .filter(slot => slot.finishedAt && slot.id !== except)
@@ -32,9 +36,10 @@ export function plateShares(order: LoadedOrder, slot: Slot) {
   return slot.items.flatMap(piece => {
     const item = order.items.find(row => row.productId === piece.productId)!;
     const reach = endedPieces(order, piece.productId, slot.id).plus(piece.quantity);
+    const pieces = platePieces(order, piece.productId);
     return item.consumption.map(row => ({
       productId: row.productId, inputId: row.inputId, familyId: row.input.unit.familyId, unitCost: row.input.currentCost,
-      unitExpense: row.input.lastPurchaseExpense, planned: round(row.planned.times(reach).div(item.planned)).minus(row.released),
+      unitExpense: row.input.lastPurchaseExpense, planned: round(row.planned.times(reach).div(pieces)).minus(row.released),
     }));
   });
 }
@@ -64,7 +69,7 @@ export function plateClosing(order: LoadedOrder, position: number, energyRate: P
   const printMinutes = data.printMinutes ?? elapsedMinutes(slot.startedAt, data.finishedAt);
   const machineCost = machineCostOf(slot.printer, energyRate, printMinutes);
   // An input expense nobody typed follows this plate's consumption. A typed or manual one is shared by the pieces each plate prints.
-  const total = sumValues(order.items.map(item => item.planned));
+  const total = sumValues(order.items.map(item => platePieces(order, item.productId)));
   const before = sumValues(order.items.map(item => endedPieces(order, item.productId, slot.id)));
   const after = before.plus(sumValues(items.map(item => item.planned)));
   const pieceShare = (value: Prisma.Decimal) => round(value.times(after).div(total)).minus(round(value.times(before).div(total)));
@@ -120,4 +125,24 @@ export function orderClosing(order: LoadedOrder, plate: PlateClosing) {
     expenseCost: sumValues(items.map(item => item.expenseCost)),
     absorbLoss: plate.absorbLoss || ended.some(slot => slot.absorbLoss),
   };
+}
+
+/**
+ * Reprinting lost pieces. Only what the ended plates lost and no plate reprints yet can return, and each line of the plan
+ * grows by the same rate per piece it already had, so the new pieces reserve their inputs like any other.
+ */
+export function replacement(order: LoadedOrder, productId: string, quantity: Prisma.Decimal) {
+  if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão repõe peças.');
+  const item = order.items.find(row => row.productId === productId);
+  if (!item) throw new NotFoundException('Produto fora da ordem.');
+  const pieces = platePieces(order, productId);
+  const lost = sumValues(order.slots.flatMap(slot => slot.items.filter(row => row.productId === productId && row.lost !== null).map(row => row.lost!)));
+  const open = lost.minus(pieces.minus(item.planned));
+  if (quantity.gt(open)) {
+    throw new BadRequestException(open.gt(0) ? 'Dá para repor até ' + open.toFixed() + ' de ' + item.product.sku + ', o que foi perdido e ainda não voltou para uma placa.'
+      : 'Nenhuma peça perdida de ' + item.product.sku + ' espera reposição.');
+  }
+  return item.consumption.map(row => ({
+    inputId: row.inputId, sku: row.input.sku, amount: round(row.planned.times(pieces.plus(quantity)).div(pieces)).minus(row.planned),
+  }));
 }

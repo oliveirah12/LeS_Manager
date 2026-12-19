@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Square, Wrench, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, RotateCcw, Square, Wrench, X } from 'lucide-react';
 import type { ColorChoice, ColoredProduct } from './color-choice';
 import { DateRangeField } from './date-range';
 import { addQuantities, decimal, duration, productsSummary, suggestedConsumption } from './format';
@@ -61,7 +61,7 @@ type Preview = PreviewTotals & {
   position: number; last: boolean; partialCost?: boolean; order: PreviewTotals | null;
   sale: (SaleValues & { feePercent: string; paymentName: string | null }) | null;
 };
-type OrderDialog = 'edit' | 'start' | 'finish' | 'cancel' | 'details' | 'correct' | 'pdf';
+type OrderDialog = 'edit' | 'start' | 'finish' | 'replace' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
 const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
@@ -117,7 +117,7 @@ function OrderActions({ order, edit, correct, open }: {
     : edit && order.status === 'PRINTING' ? { kind: 'finish', label: order.slots.length > 1 ? 'Terminar placa' : 'Concluir', Icon: CheckCircle2 } as const
     : correct && order.status === 'DONE' ? { kind: 'correct', label: 'Corrigir', Icon: Wrench } as const : null;
   const cancelable = edit && (order.status === 'PLANNED' || order.status === 'PRINTING');
-  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finish', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finish' | 'replace', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' ordem ' + order.number} onClick={() => open(kind, order)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
     {next && <button type="button" className="btn secondary small order-action-next" aria-label={next.label + ' ordem ' + order.number} onClick={() => open(next.kind, order)}>
@@ -126,6 +126,7 @@ function OrderActions({ order, edit, correct, open }: {
     {side('pdf', 'PDF', FileText)}
     {edit && order.status === 'PLANNED' && side('edit', 'Editar', Pencil)}
     {edit && order.status === 'PRINTING' && waitingPlates(order).length > 0 && openPlates(order).length > 0 && side('finish', 'Terminar placa', Square)}
+    {edit && order.status === 'PRINTING' && awaitingReplacement(order).length > 0 && side('replace', 'Repor peças', RotateCcw)}
     {cancelable && side('cancel', 'Cancelar', X)}
   </div>;
 }
@@ -222,6 +223,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     </ModalForm>}
     {dialog?.kind === 'finish' && <Modal wide title={(dialog.order.slots.length > 1 ? 'Terminar placa da ordem #' : 'Concluir ordem #') + dialog.order.number} close={() => setDialog(undefined)}>
       <FinishOrder order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
+    {data && dialog?.kind === 'replace' && <ReplacePieces order={dialog.order} printers={data.printers} close={() => setDialog(undefined)} done={done} />}
     {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar ordem #' + dialog.order.number} label="Cancelar ordem" cancel="Voltar" danger close={() => setDialog(undefined)}
       action={async values => {
         const inputs = dialog.order.status === 'PRINTING'
@@ -453,4 +455,53 @@ function BudgetSummary({ budget, minutes }: { budget: Budget; minutes: number })
       <div><dt>Total estimado</dt><dd><strong>≈ {brl(budget.totalCost)}</strong></dd></div>
     </dl>
   </>;
+}
+
+/** Each product's lost pieces that no plate reprints yet: lost on ended plates minus what the plates print beyond the order. */
+export function awaitingReplacement(order: Order) {
+  return order.items.flatMap(item => {
+    const rows = order.slots.flatMap(slot => slot.items.filter(row => row.productId === item.productId));
+    const lost = rows.reduce((sum, row) => addQuantities(sum, row.lost ?? '0'), '0');
+    const pieces = rows.reduce((sum, row) => addQuantities(sum, row.quantity), '0');
+    const open = Number(lost) - (Number(pieces) - Number(item.planned));
+    return open > 0 ? [{ ...item, open: String(Math.round(open * 1e6) / 1e6) }] : [];
+  });
+}
+
+/** Lost pieces return to a plate that has not started, or to a new plate. Their inputs are reserved at once. */
+function ReplacePieces({ order, printers, close, done }: { order: Order; printers: { id: string; name: string }[]; close: () => void; done: (text: string) => Promise<void> }) {
+  const awaiting = awaitingReplacement(order);
+  const waiting = waitingPlates(order);
+  const [productId, setProductId] = useState(awaiting[0]?.productId ?? '');
+  const [target, setTarget] = useState<'new' | 'plate'>(waiting.length ? 'plate' : 'new');
+  const chosen = awaiting.find(item => item.productId === productId);
+  return <ModalForm title={'Repor peças da ordem #' + order.number} subtitle="As peças voltam para uma placa, e os insumos delas ficam reservados agora."
+    label="Repor peças" close={close} action={async values => {
+      const hours = Number(values.get('hours') || 0);
+      const minutes = hours * 60 + Number(values.get('minutes') || 0);
+      if (target === 'new' && !(Number.isInteger(minutes) && minutes > 0)) throw new Error('Informe o tempo da nova placa em horas e minutos inteiros.');
+      await api('production/orders/' + order.id + '/replace', {
+        productId, quantity: String(values.get('quantity')).trim(),
+        ...(target === 'plate' ? { position: Number(values.get('position')) }
+          : { slot: { printerId: String(values.get('printerId')), plannedStart: iso(values.get('plannedStart')), minutes } }),
+      });
+      await done('Peças repostas. Os insumos delas estão reservados.');
+    }}>
+    {awaiting.length > 1 && <Select name="productId" label="Produto" defaultValue={productId} onChange={setProductId}
+      options={awaiting.map(item => ({ id: item.productId, name: item.name + ' · ' + quantity(item.open) + ' ' + item.symbol + ' perdidas' }))} />}
+    <Field key={productId} name="quantity" label={'Peças de ' + (chosen?.name ?? '') + ' (' + (chosen?.symbol ?? '') + ')'} inputMode="decimal" defaultValue={chosen?.open}
+      hint={'Perdidas e ainda sem reposição: ' + quantity(chosen?.open ?? '0')} />
+    {waiting.length > 0 && <div className="segmented" role="radiogroup" aria-label="Para onde vão as peças">
+      <label className="check"><input type="radio" name="target" checked={target === 'plate'} onChange={() => setTarget('plate')} />Somar a uma placa que não começou</label>
+      <label className="check"><input type="radio" name="target" checked={target === 'new'} onChange={() => setTarget('new')} />Criar uma placa nova</label>
+    </div>}
+    {target === 'plate'
+      ? <Select name="position" label="Placa" options={waiting.map(slot => ({ id: String(slot.position), name: plateName(slot) + ' · prevista ' + dateTime(slot.plannedStart) }))} />
+      : <div className="form-grid">
+        <Select name="printerId" label="Impressora" options={printers} defaultValue={order.slots[order.slots.length - 1]?.printer.id} />
+        <Field name="plannedStart" label="Início previsto" type="datetime-local" defaultValue={localValue()} />
+        <Field name="hours" label="Tempo (horas)" inputMode="numeric" required={false} placeholder="1" />
+        <Field name="minutes" label="Minutos" inputMode="numeric" required={false} placeholder="0" />
+      </div>}
+  </ModalForm>;
 }
