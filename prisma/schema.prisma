@@ -26,6 +26,7 @@ enum MovementKind {
   PURCHASE_REVERSAL
   PRODUCTION_ADJUST_IN
   PRODUCTION_ADJUST_OUT
+  SALE_OUT
 }
 
 enum PurchaseCostMode {
@@ -61,6 +62,11 @@ enum QuoteStatus {
   SENT
   APPROVED
   REJECTED
+}
+
+enum SaleStatus {
+  DRAFT
+  DONE
 }
 
 /// How an extra input of a quote is shared among its products. TOTAL keeps it off the price of each piece.
@@ -99,6 +105,7 @@ model User {
   purchaseReversals Purchase[]       @relation("PurchaseReverser")
   productionRevisions ProductionRevision[]
   quotes            Quote[]
+  sales             Sale[]
 }
 
 model Session {
@@ -210,6 +217,7 @@ model Product {
   quoteColors   QuoteColorBrand[]
   quoteExtras   QuoteInput[]
   quoteRecipes  QuoteRecipeInput[]
+  saleItems     SaleItem[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -573,6 +581,7 @@ model PaymentMethod {
   active     Boolean           @default(true)
   orders     ProductionOrder[]
   quotes     Quote[]
+  sales      Sale[]
 }
 
 /// One plate of an order, printed on one printer at a time. The order's own printer, start and time sum the plates up:
@@ -709,9 +718,12 @@ model Movement {
   kit       Kit?         @relation(fields: [kitId], references: [id])
   productionOrderId String?
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
+  saleId    String?
+  sale      Sale?        @relation(fields: [saleId], references: [id], onDelete: Restrict)
   purchaseItem      PurchaseItem?
   @@index([productId, createdAt])
   @@index([productionOrderId])
+  @@index([saleId])
 }
 
 /// Who a purchase came from. A supplier with history is inactivated instead of removed.
@@ -932,4 +944,40 @@ model BankConnection {
   updatedAt          DateTime @updatedAt
   updatedById        String
   updatedBy          User     @relation(fields: [updatedById], references: [id])
+}
+
+/// A sale of finished items from stock. A draft can be edited and holds its pieces; concluding it takes them out of stock.
+model Sale {
+  id              String         @id @default(uuid())
+  number          Int            @unique @default(autoincrement())
+  status          SaleStatus     @default(DRAFT)
+  customerName    String
+  customerContact String?
+  notes           String?
+  discountPercent Decimal        @default(0) @db.Decimal(5, 2)
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  feePercent      Decimal?       @db.Decimal(5, 2)
+  userId          String
+  user            User           @relation(fields: [userId], references: [id])
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  concludedAt     DateTime?
+  items           SaleItem[]
+  movements       Movement[]
+  @@index([status])
+  @@index([createdAt])
+}
+
+/// A product of a sale, in its base unit. `unitCost` is the average frozen when the sale is concluded.
+model SaleItem {
+  saleId    String
+  sale      Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Decimal  @db.Decimal(30, 12)
+  salePrice Decimal  @db.Decimal(30, 12)
+  unitCost  Decimal? @db.Decimal(30, 12)
+  @@id([saleId, productId])
+  @@index([productId])
 }

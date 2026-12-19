@@ -11,7 +11,7 @@ import { Database, idField, nameField, parse, positive, serial, skuField, stored
 import { colorLabel, colorLabelSelect, colorLine } from './colors';
 import { belowMinimum, kitCosting, recipeEstimate, saleMargin, stockValue, sumValues } from '../stock/cost';
 import { currentEnergyRate, pricingSelect, productPricing, recipeColors } from './pricing';
-import { partialOrders, reservations } from '../stock/reservations';
+import { draftSales, partialOrders, reservations } from '../stock/reservations';
 
 export { marginField } from './pricing';
 
@@ -95,7 +95,7 @@ const kitValues = (kit: AuditedKit) => ({
 const kitAudit = { components: { include: { product: { select: { sku: true } } } } } as const;
 const productUsage = {
   _count: { select: {
-    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
+    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, saleItems: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
   } },
 } as const;
 const kitUsage = { _count: { select: { movements: true } } } as const;
@@ -103,11 +103,12 @@ const kitUsage = { _count: { select: { movements: true } } } as const;
 /** Why a product is in use. Such a product cannot be deleted or moved to another unit family. */
 function productBlock(usage: {
   movements: number; kitComponents: number; inventoryRows: number; recipe: number; colorRecipe: number; usedInRecipes: number; productionItems: number; productionInputs: number; replacedInputs: number; quoteItems: number; quoteColors: number;
-  quoteExtras?: number; quoteRecipes?: number;
+  quoteExtras?: number; quoteRecipes?: number; saleItems?: number;
 }) {
   if (usage.movements) return 'O produto tem movimentações no histórico.';
   if (usage.productionItems || usage.productionInputs || usage.replacedInputs) return 'O produto consta em ordens de produção.';
   if (usage.quoteItems || usage.quoteColors || usage.quoteExtras || usage.quoteRecipes) return 'O produto consta em orçamentos.';
+  if (usage.saleItems) return 'O produto consta em vendas.';
   if (usage.kitComponents) return 'O produto compõe um kit.';
   if (usage.inventoryRows) return 'O produto consta em inventário confirmado.';
   if (usage.recipe || usage.colorRecipe) return 'O produto tem ficha técnica.';
@@ -412,7 +413,7 @@ export class CatalogService {
   }
 
   async stockView() {
-    const [products, kits, reserved, energyRate, partial] = await Promise.all([
+    const [products, kits, reserved, energyRate, partial, held] = await Promise.all([
       this.db.product.findMany({ where: { active: true }, select: { ...stockProduct, ...pricingSelect }, orderBy: { sku: 'asc' } }),
       this.db.kit.findMany({
         where: { active: true }, include: { components: { include: { product: { select: stockProduct } } } }, orderBy: { sku: 'asc' },
@@ -420,6 +421,7 @@ export class CatalogService {
       reservations(this.db),
       currentEnergyRate(this.db),
       partialOrders(this.db),
+      draftSales(this.db),
     ]);
     const colors = await recipeColors(this.db, products);
     // Values are computed here with exact decimals, so the panel only formats them.
@@ -428,7 +430,7 @@ export class CatalogService {
       const { wastePercent: _waste, printMinutes: _minutes, printer: _printer, recipe: _recipe, colorRecipe: _colorRecipe, costs: _costs, ...product } = row;
       const { suggestedPrice, belowTargetMargin } = productPricing(row, energyRate, colors);
       return {
-        ...product, reserved: reserved(product.id), partialOrders: partial(product.id), value: stockValue(product.quantity, product.currentCost),
+        ...product, reserved: reserved(product.id), partialOrders: partial(product.id), draftSales: held(product.id), value: stockValue(product.quantity, product.currentCost),
         available: Prisma.Decimal.max(0, product.quantity.minus(reserved(product.id))),
         belowMinimum: belowMinimum(product.quantity, reserved(product.id), product.minStock),
         margin: saleMargin(product.salePrice, product.currentCost), suggestedPrice, belowTargetMargin,

@@ -25,6 +25,7 @@ const controllers = [
   require('../dist/api/purchases/purchases.js').PurchaseController,
   require('../dist/api/purchases/suppliers.js').SupplierController,
   require('../dist/api/quotes/quotes.js').QuoteController,
+  require('../dist/api/sales/sales.js').SaleController,
   require('../dist/api/registrations/company.js').CompanyController,
   require('../dist/api/registrations/costs.js').CostItemController,
   require('../dist/api/stock/controller.js').StockController,
@@ -81,6 +82,20 @@ test('quote routes read with quotes:view, write with quotes:operate, and approvi
     assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
   }
   assert.ok(require('../dist/api/access/security.js').configurablePermissions.includes('quotes:operate'));
+});
+
+test('sale routes read with sales:view and write with sales:operate, each with its own label', () => {
+  const controller = require('../dist/api/sales/sales.js').SaleController;
+  const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
+  assert.equal(routes.length, 5);
+  const labels = { create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda' };
+  for (const name of routes) {
+    const handler = controller.prototype[name];
+    const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
+    assert.deepEqual(Reflect.getMetadata('permissions', handler), [reads ? 'sales:view' : 'sales:operate'], name);
+    assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
+  }
+  assert.ok(require('../dist/api/access/security.js').configurablePermissions.includes('sales:operate'));
 });
 
 test('correcting a finished order needs its own permission, which nothing else grants', () => {

@@ -486,6 +486,71 @@ test('API REST com PostgreSQL', {
     assert.equal((await productMovements(product.id, 'OUT')).length, 1);
   });
 
+  await t.test('vendas: acessos, rascunho que reserva, edição, conclusão com baixa e exclusão do rascunho', async () => {
+    const reader = await session('VENDA-LEITURA', ['sales:view']);
+    const seller = await session('VENDA-OPERA', ['sales:operate']);
+    const stranger = await session('VENDA-SEM', ['stock:view']);
+    const first = await createProduct('VENDIDO-A', unit.id);
+    const second = await createProduct('VENDIDO-B', unit.id);
+    expectStatus(await movement(first.id, unit.id, 'PURCHASE', '10', '4'), 201);
+    expectStatus(await movement(second.id, unit.id, 'PURCHASE', '3', '2'), 201);
+    const method = expectStatus(await post('/payment-methods', { name: sku('VENDA-CARTAO'), feePercent: '5' }), 201);
+    const line = (product, quantity, salePrice) => ({ productId: product.id, quantity, salePrice });
+    const body = (items, extra = {}) => ({ customerName: 'Cliente da venda', discountPercent: '10', paymentMethodId: method.id, items, ...extra });
+
+    expectStatus(await stranger('/sales'), 403);
+    expectStatus(await reader('/sales'), 200);
+    expectStatus(await reader('/sales', { method: 'POST', body: body([line(first, '1', '10')]) }), 403);
+    expectStatus(await seller('/sales', { method: 'POST', body: body([line(first, '11', '10')]) }), 409);
+    expectStatus(await seller('/sales', { method: 'POST', body: body([line(first, '1', '10'), line(first, '2', '10')]) }), 400);
+    expectStatus(await seller('/sales', { method: 'POST', body: body([]) }), 400);
+    expectStatus(await seller('/sales', { method: 'POST', body: body([line(first, '0.0000000000001', '10')]) }), 400);
+
+    // A draft holds its pieces: they leave the free balance, and the stock shows which sale holds them.
+    const draft = expectStatus(await seller('/sales', { method: 'POST', body: body([line(first, '6', '10'), line(second, '1', '5')]) }), 201);
+    assert.deepEqual([draft.status, draft.gross, draft.discount, draft.total], ['DRAFT', '65', '6.5', '58.5']);
+    assert.equal('cost' in draft, false);
+    assert.equal(draft.items.some(item => 'unitCost' in item), false);
+    const held = () => admin('/stock').then(response => expectStatus(response, 200).products.find(row => row.id === first.id));
+    const holding = await held();
+    assert.deepEqual([holding.reserved, holding.available, holding.draftSales[0].number], ['6', '4', draft.number]);
+    expectStatus(await movement(first.id, unit.id, 'OUT', '5'), 409);
+    expectStatus(await post('/sales', body([line(first, '5', '10')])), 409);
+    assert.equal(expectStatus(await seller('/sales'), 200).products.find(row => row.id === first.id).free, '4');
+
+    // On an edit, what the draft already holds counts as free for it.
+    const edit = items => body(items, { updatedAt: draft.updatedAt });
+    const edited = expectStatus(await seller('/sales/' + draft.id, { method: 'PATCH', body: edit([line(first, '7', '10'), line(second, '1', '5')]) }), 200);
+    assert.equal(edited.items.find(item => item.productId === first.id).quantity, '7');
+    // A form opened before that edit is stale and never overwrites it.
+    expectStatus(await seller('/sales/' + draft.id, { method: 'PATCH', body: edit([line(first, '1', '10')]) }), 409);
+    await waitForAuditEvent({ action: 'Editar venda' }, row => row.details?.context?.Venda === '#' + draft.number);
+
+    const done = expectStatus(await seller(`/sales/${draft.id}/conclude`, { method: 'POST' }), 200);
+    assert.deepEqual([done.status, done.total, done.fee, 'cost' in done], ['DONE', '67.5', '3.375', false]);
+    const [firstRow, secondRow] = [await productRow(first.id), await productRow(second.id)];
+    assert.deepEqual([firstRow.quantity.toString(), firstRow.currentCost.toString(), secondRow.quantity.toString()], ['3', '4', '2']);
+    const outputs = await db.movement.findMany({ where: { saleId: draft.id }, orderBy: { productId: 'asc' } });
+    assert.deepEqual(outputs.map(row => row.kind), ['SALE_OUT', 'SALE_OUT']);
+    assert.equal((await held()).reserved, '0');
+    const costed = expectStatus(await admin('/sales?search=' + draft.number), 200).sales.find(row => row.id === draft.id);
+    assert.deepEqual([costed.cost, costed.items.find(item => item.productId === first.id).unitCost], ['30', '4']);
+    // The fee is frozen with the sale, so a later change to the payment method leaves it alone.
+    expectStatus(await admin('/payment-methods/' + method.id, { method: 'PATCH', body: { name: method.name, feePercent: '50', active: true } }), 200);
+    const frozen = expectStatus(await admin('/sales?search=' + draft.number), 200).sales.find(row => row.id === draft.id);
+    assert.deepEqual([frozen.feePercent, frozen.fee, frozen.net], ['5', '3.375', '64.125']);
+    expectStatus(await seller('/sales/' + draft.id, { method: 'PATCH', body: body([line(first, '1', '10')]) }), 409);
+    expectStatus(await seller(`/sales/${draft.id}/conclude`, { method: 'POST' }), 409);
+    expectStatus(await seller('/sales/' + draft.id, { method: 'DELETE' }), 409);
+
+    // A deleted draft never touched the stock and releases what it held.
+    const dropped = expectStatus(await seller('/sales', { method: 'POST', body: body([line(second, '2', '5')]) }), 201);
+    assert.equal((await productRow(second.id)).quantity.toString(), '2');
+    expectStatus(await seller('/sales/' + dropped.id, { method: 'DELETE' }), 200);
+    expectStatus(await seller('/sales/' + dropped.id, { method: 'DELETE' }), 404);
+    expectStatus(await movement(second.id, unit.id, 'OUT', '2'), 201);
+  });
+
   await t.test('inventário rejeita uma prévia desatualizada e ajusta somente os produtos contados', async () => {
     const first = await createProduct('CONTADO-1', unit.id);
     const second = await createProduct('CONTADO-2', unit.id);

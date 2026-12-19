@@ -47,7 +47,7 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
     quote: { findMany: async () => [stored], count: async () => 1 }, printer: { findMany: async () => [] }, paymentMethod: { findMany: async () => [] },
     product: { findMany: async ({ where }) => where.type?.isInput ? [] : where.OR.some(row => row.colorId) ? rolls : [product] },
     companySettings: { findUniqueOrThrow: async () => ({ quoteValidityDays: 15 }) }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
-    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, colorInput: { findMany: async () => [color] },
+    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, colorInput: { findMany: async () => [color] },
   }).overview({ page: 1 }, seeCosts);
   const chosen = quote([{ colorInputId: 'red', inputId: 'cara', input: rolls[1] }]);
   const [priced] = (await overview(chosen, true)).quotes;
