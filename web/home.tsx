@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, Package, PackageX, RefreshCw, Tag, Wallet } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, Package, PackageX, Plus, RefreshCw, Tag, Wallet } from 'lucide-react';
 import type { Page } from './main';
 import {
   baseUnit, brl, dateTime, Empty, Identity, Loading, message, PageActions, Product, quantity, relativeTime, StockView, today, useData,
@@ -15,13 +15,20 @@ const kindLabels: Record<string, string> = {
   PRODUCTION_ADJUST_IN: 'Correção de produção (entrada)', PRODUCTION_ADJUST_OUT: 'Correção de produção (saída)',
 };
 
-export function Home({ identity, can, navigate }: { identity: Identity; can: (permission: string) => boolean; navigate: (page: Page) => void }) {
+type Navigate = (page: Page, query?: string) => void;
+
+export function Home({ identity, can, navigate }: { identity: Identity; can: (permission: string) => boolean; navigate: Navigate }) {
   const stock = can('stock:view');
   const finance = can('finance:view');
   const catalog = can('catalog:view');
+  const quoting = can('quotes:operate');
+  const stocking = stock && can('stock:operate');
   return <>
-    {stock && can('stock:operate') && <PageActions>
-      <button type="button" className="btn" onClick={() => navigate('stock')}><Package size={16} aria-hidden="true" />Ir para o estoque</button>
+    {(quoting || stocking) && <PageActions>
+      {stocking && <button type="button" className={'btn' + (quoting ? ' ghost' : '')} onClick={() => navigate('stock')}>
+        <Package size={16} aria-hidden="true" />Ir para o estoque</button>}
+      {quoting && <button type="button" className="btn" onClick={() => navigate('quotes', 'novo=1')}>
+        <Plus size={16} aria-hidden="true" />Novo orçamento</button>}
     </PageActions>}
     {stock && <StockSummary navigate={navigate} />}
     {finance && <FinanceSummary navigate={navigate} edit={can('finance:operate')} />}

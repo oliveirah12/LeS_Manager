@@ -30,6 +30,11 @@ import './style.css';
 
 const groups = [
   { id: 'home', label: 'Início', icon: HomeIcon, section: 'ops', permission: null, pages: [{ id: 'home', label: 'Início' }] },
+  // The main modules come first, so they open with one click and fill the phone's bottom bar.
+  { id: 'quotes', label: 'Orçamentos', icon: ClipboardList, section: 'ops', permission: 'quotes:view', pages: [{ id: 'quotes', label: 'Orçamentos' }] },
+  { id: 'production', label: 'Produção', icon: Printer, section: 'ops', permission: 'production:view', pages: [
+    { id: 'production-orders', label: 'Ordens' }, { id: 'printers', label: 'Impressoras' },
+  ] },
   { id: 'stock', label: 'Estoque', icon: Package, section: 'ops', permission: 'stock:view', pages: [{ id: 'stock', label: 'Estoque' }] },
   { id: 'purchases', label: 'Compras', icon: ShoppingCart, section: 'ops', permission: 'purchases:view', pages: [{ id: 'purchases', label: 'Compras' }, { id: 'purchase-documents', label: 'Documentos' }] },
   { id: 'catalog', label: 'Catálogo', icon: Tag, section: 'ops', permission: 'catalog:view', pages: [
@@ -37,10 +42,6 @@ const groups = [
   ] },
   { id: 'finance', label: 'Financeiro', icon: Wallet, section: 'ops', permission: 'finance:view', pages: [
     { id: 'balance', label: 'Saldo' }, { id: 'statement', label: 'Extrato' }, { id: 'reconciliation', label: 'Conciliação' }, { id: 'integration', label: 'Integração' },
-  ] },
-  { id: 'quotes', label: 'Orçamentos', icon: ClipboardList, section: 'ops', permission: 'quotes:view', pages: [{ id: 'quotes', label: 'Orçamentos' }] },
-  { id: 'production', label: 'Produção', icon: Printer, section: 'ops', permission: 'production:view', pages: [
-    { id: 'production-orders', label: 'Ordens' }, { id: 'printers', label: 'Impressoras' },
   ] },
   { id: 'registrations', label: 'Cadastros', icon: Layers, section: 'admin', permission: 'registrations:view', pages: [
     { id: 'register-catalog', label: 'Produtos' }, { id: 'register-classification', label: 'Classificação' }, { id: 'register-commercial', label: 'Comercial' },
@@ -257,13 +258,14 @@ function App() {
     shownPage.current = screen.id;
   }, [identity, screen?.id, active, hash]);
 
-  function navigate(page: Page) {
+  /** The query carries how a screen opens, such as "novo=1" for its new-record form. */
+  function navigate(page: Page, query = '') {
     const shown = sectionOf(page) ?? page;
     const group = allowed.find(item => item.pages.some(itemPage => itemPage.id === shown));
     if (group && group.pages.length > 1) setExpanded(previous => ({ ...previous, [group.id]: true }));
     setMenuOpen(false);
     if (hashPath(location.hash) === hashOf(page)) requestAnimationFrame(() => heading.current?.focus());
-    else location.hash = hashOf(page);
+    else location.hash = hashOf(page) + (query ? '?' + query : '');
   }
   function signedOut(message = '') {
     setIdentity(null); setExpanded({}); setNotice(message); setLogout(false);

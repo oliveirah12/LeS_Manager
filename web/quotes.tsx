@@ -68,7 +68,10 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   }, [typed, search]);
   const query = new URLSearchParams({ page: String(page), sort: sortParam(sort)!, ...filters, ...(search ? { search } : {}) });
   const { data, error, loading, reload } = useData<QuotesView>('quotes?' + query);
-  const [dialog, setDialog] = useState<Dialog>();
+  // The Home shortcut opens the new-quote form once; the address then forgets it, so a reload does not reopen it.
+  const [opening, setOpening] = useUrlState('novo', text(), '');
+  const [dialog, setDialog] = useState<Dialog | undefined>(() => edit && opening === '1' ? { kind: 'new' } : undefined);
+  useEffect(() => { if (opening) setOpening(''); }, []);
   const [marked, setMarked] = useState<Marked[]>([]);
   // Only a quote that could be approved goes into an order, and creating the order approves it.
   const markable = (quote: Quote) => edit && approve && quote.actions.includes('approve');
