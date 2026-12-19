@@ -1,0 +1,77 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { Prisma } = require('@prisma/client');
+const { orderClosing, plateClosing, plateShares } = require('../dist/api/production/plates.js');
+
+const d = value => new Prisma.Decimal(value);
+const at = hour => new Date(Date.UTC(2026, 11, 20, hour));
+const unit = { symbol: 'g', familyId: 'mass' };
+const printer = { id: 'p', name: 'Impressora', powerWatts: d(0), hourlyCost: d(6), active: true };
+const pieceRow = (slotId, quantity) => ({ slotId, productId: 'jesus', quantity: d(quantity), lost: null, unitCost: null, totalCost: null, lossCost: null, expenseCost: null, product: { sku: 'JESUS' } });
+const plate = (position, quantity, values = {}) => ({
+  id: 's' + position, position, startedAt: at(8 + position), finishedAt: null, printMinutes: null, machineCost: null, absorbLoss: false, minutes: 60,
+  printer, items: [pieceRow('s' + position, quantity)], inputs: [], ...values,
+});
+/** Ten pieces of 12 g of PLA at 0.10, with a manual expense of 5 shared by the pieces. */
+const order = (slots, released = '0') => ({
+  id: 'o', number: 7, status: 'PRINTING', discountPercent: d(0), feePercent: null, paymentMethod: null,
+  expenses: [{ id: 'm', source: 'MANUAL', inputId: null, title: 'Caixa', value: d(5), edited: true }],
+  items: [{
+    productId: 'jesus', planned: d(10), salePrice: d(20), product: { sku: 'JESUS', name: 'Mini Jesus', unit },
+    consumption: [{ productId: 'jesus', inputId: 'pla', planned: d(120), released: d(released), input: { sku: 'PLA', currentCost: d('0.1'), lastPurchaseExpense: null, unit } }],
+  }],
+  slots,
+});
+const finish = (hour, values = {}) => ({ finishedAt: at(hour), absorbLoss: false, shipOut: false, items: [], inputs: [], ...values });
+
+test('each plate takes its share of the plan, and the last one closes it without rounding drift', () => {
+  const thirds = [plate(1, '1'), plate(2, '1'), plate(3, '1')];
+  const three = order(thirds.map(row => ({ ...row, items: [{ ...row.items[0], quantity: d(1) }] })));
+  three.items[0].planned = d(3);
+  three.items[0].consumption[0].planned = d(10);
+  assert.equal(plateShares(three, three.slots[0])[0].planned.toFixed(), '3.333333333333');
+  three.slots[0].finishedAt = at(10);
+  three.items[0].consumption[0].released = d('3.333333333333');
+  assert.equal(plateShares(three, three.slots[1])[0].planned.toFixed(), '3.333333333334');
+  three.slots[1].finishedAt = at(11);
+  three.items[0].consumption[0].released = d('6.666666666667');
+  assert.equal(plateShares(three, three.slots[2])[0].planned.toFixed(), '3.333333333333');
+});
+
+test('a plate costs its own inputs, machine time and share of the expenses, and its losses stay on it', () => {
+  const first = plateClosing(order([plate(1, '4'), plate(2, '6')]), 1, d(1), finish(11, { items: [{ productId: 'jesus', lost: d(1) }] }));
+  assert.equal(first.last, false);
+  // 48 g of PLA (4.80) + 2 h at 6 (12) + 4/10 of the box (2) = 18.80 for 4 pieces; the lost one keeps its cost on the plate.
+  assert.deepEqual([first.used.get('pla').toFixed(), first.machineCost.toFixed(), first.costing.totalCost.toFixed()], ['48', '12', '18.8']);
+  assert.deepEqual([first.costing.items[0].good.toFixed(), first.costing.items[0].unitCost.toFixed(), first.costing.items[0].lossCost.toFixed()], ['3', '4.7', '4.7']);
+  assert.throws(() => plateClosing(order([plate(1, '4'), plate(2, '6')]), 1, d(1), finish(11, { shipOut: true })), /última placa/);
+  assert.throws(() => plateClosing(order([plate(1, '4'), plate(2, '6')]), 1, d(1), finish(11, { items: [{ productId: 'jesus', lost: d(5) }] })), /passa das peças desta placa/);
+  assert.throws(() => plateClosing(order([plate(1, '4'), plate(2, '6', { startedAt: null })]), 2, d(1), finish(11)), /não está imprimindo/);
+});
+
+test('the last plate ends the order with the sum of every plate, as each one entered stock', () => {
+  const ended = plate(1, '4', {
+    finishedAt: at(11), printMinutes: 120, machineCost: d(12),
+    items: [{ ...pieceRow('s1', '4'), lost: d(1), unitCost: d('4.7'), totalCost: d('18.8'), lossCost: d('4.7'), expenseCost: d(2) }],
+    inputs: [{ slotId: 's1', productId: 'jesus', inputId: 'pla', planned: d(48), used: d(50), unitCost: d('0.1') }],
+  });
+  const stored = order([ended, plate(2, '6')], '48');
+  const last = plateClosing(stored, 2, d(1), finish(11));
+  // 72 g (7.20) + 1 h (6) + the rest of the box (3) = 16.20 for 6 pieces.
+  assert.deepEqual([last.last, last.used.get('pla').toFixed(), last.costing.totalCost.toFixed()], [true, '72', '16.2']);
+  const total = orderClosing(stored, last);
+  const item = total.items[0];
+  assert.deepEqual([item.good.toFixed(), item.lost.toFixed(), item.totalCost.toFixed(), item.expenseCost.toFixed()], ['9', '1', '35', '5']);
+  // 3 good pieces at 4.70 and 6 at 2.70.
+  assert.equal(item.unitCost.toFixed(), '3.366666666667');
+  assert.deepEqual([total.lines[0].used.toFixed(), total.printMinutes, total.machineCost.toFixed()], ['122', 180, '18']);
+});
+
+test('a plate ended before plates had pieces gives its machine time to the plate holding the pieces', () => {
+  const legacy = plate(1, '0', { finishedAt: at(10), printMinutes: 60, machineCost: d(6), items: [] });
+  const stored = order([legacy, plate(2, '10')]);
+  const last = plateClosing(stored, 2, d(1), finish(11));
+  // 120 g (12) + its own hour (6) + the old plate's hour (6) + the box (5).
+  assert.deepEqual([last.machineCost.toFixed(), last.costing.totalCost.toFixed()], ['6', '29']);
+  assert.deepEqual([orderClosing(stored, last).machineCost.toFixed(), orderClosing(stored, last).totalCost.toFixed()], ['12', '29']);
+});

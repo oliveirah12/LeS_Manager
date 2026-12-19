@@ -11,6 +11,7 @@ import { Database, idField, nameField, parse, positive, serial, skuField, stored
 import { colorLabel, colorLabelSelect, colorLine } from './colors';
 import { belowMinimum, kitCosting, recipeEstimate, saleMargin, stockValue, sumValues } from '../stock/cost';
 import { currentEnergyRate, pricingSelect, productPricing, recipeColors } from './pricing';
+import { reservations } from '../stock/reservations';
 
 export { marginField } from './pricing';
 
@@ -292,23 +293,20 @@ export class CatalogService {
 
   /** Balance and cost of every product, kept apart from the catalog because they need stock:view. */
   async balances() {
-    const [products, reservations] = await Promise.all([
+    const [products, held] = await Promise.all([
       this.db.product.findMany({ select: { id: true, quantity: true, currentCost: true } }),
-      this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } }),
+      reservations(this.db),
     ]);
-    const reservedById = new Map(reservations.map(row => [row.inputId, row._sum.planned ?? new Prisma.Decimal(0)]));
     return products.map(product => {
-      const reserved = reservedById.get(product.id) ?? new Prisma.Decimal(0);
+      const reserved = held(product.id);
       return {
         ...product, reserved, available: Prisma.Decimal.max(0, product.quantity.minus(reserved)), value: stockValue(product.quantity, product.currentCost),
       };
     });
   }
 
-  private async reservedById() {
-    const rows = await this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } });
-    const reserved = new Map(rows.map(row => [row.inputId, row._sum.planned ?? new Prisma.Decimal(0)]));
-    return (id: string) => reserved.get(id) ?? new Prisma.Decimal(0);
+  private reservedById() {
+    return reservations(this.db);
   }
 
   /** Each block only leaves the API for a profile that may see it: stock for costs, operate for recipes, production for orders. */
@@ -413,16 +411,15 @@ export class CatalogService {
   }
 
   async stockView() {
-    const [products, kits, reservations, energyRate] = await Promise.all([
+    const [products, kits, reserved, energyRate] = await Promise.all([
       this.db.product.findMany({ where: { active: true }, select: { ...stockProduct, ...pricingSelect }, orderBy: { sku: 'asc' } }),
       this.db.kit.findMany({
         where: { active: true }, include: { components: { include: { product: { select: stockProduct } } } }, orderBy: { sku: 'asc' },
       }),
-      this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } }),
+      reservations(this.db),
       currentEnergyRate(this.db),
     ]);
     const colors = await recipeColors(this.db, products);
-    const reserved = (id: string) => reservations.find(row => row.inputId === id)?._sum.planned ?? new Prisma.Decimal(0);
     // Values are computed here with exact decimals, so the panel only formats them.
     const valued = products.map(row => {
       // The pricing columns only feed the suggestion, so they stay out of the response.

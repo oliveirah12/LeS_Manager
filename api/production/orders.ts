@@ -8,7 +8,7 @@ import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
 import { Database, dayRange, idField, listFilter, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
-import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
+import { printerHourCost, productionBudget, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
@@ -20,9 +20,10 @@ import { PlanRow, planExpenses, setInputTotals, splitColor, substituteInputs } f
 import { orderSale, saleFields, saleResult } from './sale';
 import { busyWithin, findClash, Period } from './schedule';
 import {
-  forecastFields, forecastWhere, forecastWithin, machineCostOf, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
+  forecastFields, forecastWhere, forecastWithin, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
   plateContents, slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
 } from './slots';
+import { orderClosing, plateClosing, PlateClosing, plateShares } from './plates';
 
 /** The products a plate may print, with the quantity the plates must add up to. */
 const plateProducts = (items: { productId: string; quantity: Prisma.Decimal }[], products: { id: string; sku: string }[]) =>
@@ -66,19 +67,18 @@ export const updateFields = z.object({
 });
 /** Without a plate, the first one still waiting starts. */
 const startFields = z.object({ startedAt: dateField.optional(), position: z.number().int().min(1).max(20).optional() });
-const slotFinishFields = z.object({ finishedAt: dateField });
 const positionField = z.coerce.number().int().min(1).max(20);
 const usedField = z.array(z.object({ inputId: idField, used: nonnegative })).max(200);
 export const finishFields = z.object({
   finishedAt: dateField, printMinutes: minutesField.optional(), absorbLoss: z.boolean().default(false), shipOut: z.boolean().default(false),
-  items: z.array(z.object({ productId: idField, lost: nonnegative })).max(50), inputs: usedField,
+  items: z.array(z.object({ productId: idField, lost: nonnegative })).max(50).default([]), inputs: usedField.default([]),
 });
 const cancelFields = z.object({ inputs: usedField.default([]) });
 type Finish = z.infer<typeof finishFields>;
 
 export const orderInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } },
-  slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } } } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } }, inputs: true } },
   expenses: { orderBy: { title: 'asc' } },
   items: {
     orderBy: { productId: 'asc' },
@@ -166,7 +166,16 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     slots: order.slots.map(slot => ({
       position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
       expectedEnd: slot.expectedEnd, startedAt: slot.startedAt, finishedAt: slot.finishedAt, printMinutes: slot.printMinutes,
-      items: slot.items.map(item => ({ productId: item.productId, quantity: item.quantity })),
+      absorbLoss: slot.absorbLoss,
+      items: slot.items.map(item => ({
+        productId: item.productId, quantity: item.quantity, lost: item.lost,
+        ...(seeCosts ? { unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost } : {}),
+      })),
+      // An open plate shows its share of the plan, which its finish form starts from. An ended one shows what it used.
+      inputs: slot.finishedAt
+        ? slot.inputs.map(row => ({ productId: row.productId, inputId: row.inputId, planned: row.planned, used: row.used }))
+        : order.status === 'PRINTING' || order.status === 'PLANNED'
+          ? plateShares(order, slot).map(row => ({ productId: row.productId, inputId: row.inputId, planned: row.planned, used: null })) : [],
       ...(seeCosts ? { machineCost: slot.machineCost } : {}),
     })),
     sale: presentSale(order, seeCosts, estimatedCost ?? order.totalCost),
@@ -207,45 +216,17 @@ function orderBudget(order: LoadedOrder, energyRate: Prisma.Decimal) {
   };
 }
 
-/** Everything a conclusion decides, shared by the preview and the real finish so both show the same numbers. */
-function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
-  if (order.status !== 'PRINTING' || !order.startedAt) throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
-  if (order.slots.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todas as placas antes de concluir a ordem.');
-  const running = order.slots.filter(slot => !slot.finishedAt);
-  if (running.some(slot => data.finishedAt <= slot.startedAt!)) throw new BadRequestException('O término precisa ser depois do início.');
-  if (data.printMinutes !== undefined && running.length > 1) {
-    throw new BadRequestException('Mais de uma placa ainda imprime. Termine as outras antes ou deixe o tempo pelo relógio.');
-  }
-  if (data.items.some(row => !order.items.some(item => item.productId === row.productId))) throw new BadRequestException('Produto fora da ordem.');
-  const inputs = orderInputs(order);
-  if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
-  const items = order.items.map(item => {
-    const lost = storedDecimal(data.items.find(row => row.productId === item.productId)?.lost ?? new Prisma.Decimal(0));
-    if (lost.gt(item.planned)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
-    return { productId: item.productId, planned: item.planned, lost };
-  });
-  const used = new Map(inputs.map(input => [
-    input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? input.planned),
-  ]));
-  // Each plate running now ends with the order. Plates finished before keep the minutes and cost frozen then.
-  const slots = running.map(slot => {
-    const minutes = data.printMinutes ?? elapsedMinutes(slot.startedAt!, data.finishedAt);
-    return { id: slot.id, printMinutes: minutes, machineCost: machineCostOf(slot.printer, energyRate, minutes) };
-  });
-  const done = order.slots.filter(slot => slot.finishedAt);
-  const printMinutes = [...done, ...slots].reduce((sum, slot) => sum + slot.printMinutes!, 0);
-  const machineCost = sumValues([...done.map(slot => slot.machineCost!), ...slots.map(slot => slot.machineCost)]).toDecimalPlaces(12);
-  const expenses = resolveExpenses(order.expenses, inputUses(order, used));
-  const costing = productionCosting({ items, rows: costingRows(order), used, machineCost, absorbLoss: data.absorbLoss, expenses });
-  // Only good pieces can be sold, so a loss lowers the sale of the order.
-  const feePercent = orderFee(order);
-  const sale = orderSale(costing.items.map(item => ({
-    quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
-  })), order.discountPercent, feePercent);
-  return { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots };
+/** The plate the order-level routes end: the only one still open once the others ended. */
+function lastOpenPlate(order: LoadedOrder) {
+  if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
+  const open = order.slots.filter(slot => !slot.finishedAt);
+  if (open.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todas as placas antes de concluir a ordem.');
+  if (open.length !== 1) throw new ConflictException('Mais de uma placa ainda imprime. Termine cada uma em Terminar placa.');
+  return open[0].position;
 }
 
-const elapsedMinutes = (start: Date, end: Date) => Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000));
+const skuOf = (order: LoadedOrder, productId: string) => order.items.find(item => item.productId === productId)?.product.sku
+  ?? order.items.flatMap(item => item.consumption).find(row => row.inputId === productId)?.input.sku ?? productId;
 
 export const recipeProductInclude = {
   type: true, recipe: { include: { input: true } }, colorRecipe: { include: { colorInput: { select: colorLabelSelect } } },
@@ -675,22 +656,105 @@ export class ProductionOrderService {
     });
   }
 
-  /** A plate that ends before the others frees its printer. The last one ends with the order, when pieces and losses are counted. */
-  finishSlot(id: string, position: number, data: z.infer<typeof slotFinishFields>, seeCosts: boolean) {
+  /**
+   * Ending a plate counts its own losses and consumption: its inputs leave stock and its reservation, and its good pieces
+   * enter stock at the plate's cost, held for the order. The last plate also ends the order with the sum of every plate.
+   */
+  finishSlot(id: string, position: number | null, data: Finish, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão tem placas para terminar.');
-      const slot = order.slots.find(row => row.position === position);
-      if (!slot) throw new NotFoundException('Placa não encontrada.');
-      if (!slot.startedAt || slot.finishedAt) throw new ConflictException('Esta placa não está imprimindo.');
-      if (order.slots.every(row => row.id === slot.id || row.finishedAt)) throw new ConflictException('Esta é a última placa: conclua a ordem para terminá-la.');
-      if (data.finishedAt <= slot.startedAt) throw new BadRequestException('O término precisa ser depois do início.');
-      const printMinutes = elapsedMinutes(slot.startedAt, data.finishedAt);
-      const machineCost = machineCostOf(slot.printer, await this.energyRate(tx), printMinutes);
-      await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes, machineCost } });
-      auditChange({ ['Placa ' + position]: 'Imprimindo' }, { ['Placa ' + position]: 'Terminada', 'Tempo (min)': printMinutes });
-      return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
+      const energyRate = await this.energyRate(tx);
+      const plate = plateClosing(order, position ?? lastOpenPlate(order), energyRate, data);
+      const { slot, costing } = plate;
+      const reason = 'Ordem de produção #' + order.number + (order.slots.length > 1 ? ' · placa ' + slot.position : '');
+      for (const [inputId, amount] of plate.used) {
+        if (!amount.gt(0)) continue;
+        const product = await tx.product.findUniqueOrThrow({ where: { id: inputId } });
+        await this.stock.record(tx, product, amount.neg(), 'PRODUCTION_OUT', userId, reason, product.currentCost, undefined, id);
+      }
+      for (const row of costing.rows) {
+        await tx.productionConsumption.update({
+          where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } }, data: { released: { increment: row.planned } },
+        });
+      }
+      await tx.productionSlotInput.createMany({ data: costing.rows.map(row => ({
+        slotId: slot.id, productId: row.productId, inputId: row.inputId, planned: row.planned, used: row.used, unitCost: row.unitCost,
+      })) });
+      await tx.productionSlot.update({
+        where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes: plate.printMinutes, machineCost: plate.machineCost, absorbLoss: data.absorbLoss },
+      });
+      for (const item of costing.items) {
+        await tx.productionSlotItem.update({
+          where: { slotId_productId: { slotId: slot.id, productId: item.productId } },
+          data: { lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+        });
+        if (!item.good.gt(0)) continue;
+        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+        await this.stock.record(tx, product, item.good, 'PRODUCTION_IN', userId, reason, item.unitCost, undefined, id);
+      }
+      const name = order.slots.length > 1 ? 'Placa ' + slot.position : 'Impressão';
+      const ended = {
+        [name]: 'Terminada', 'Tempo (min)': plate.printMinutes, 'Custo da placa': costing.totalCost.toFixed(),
+        'Peças boas': costing.items.map(item => skuOf(order, item.productId) + ' × ' + item.good.toFixed()).sort(),
+        'Peças perdidas': costing.items.filter(item => item.lost.gt(0)).map(item => skuOf(order, item.productId) + ' × ' + item.lost.toFixed()).sort(),
+        Consumo: [...plate.used].map(([inputId, amount]) => skuOf(order, inputId) + ' × ' + amount.toFixed()).sort(),
+        'Perda nas peças boas': data.absorbLoss ? 'Sim' : 'Não',
+      };
+      if (!plate.last) {
+        auditChange({ [name]: 'Imprimindo' }, ended);
+        return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
+      }
+      return this.conclude(tx, order, plate, data, userId, seeCosts, ended);
     });
+  }
+
+  /** The last plate ended: the order freezes the sum of its plates, its sale and its expenses. */
+  private async conclude(tx: Prisma.TransactionClient, order: LoadedOrder, plate: PlateClosing, data: Finish, userId: string, seeCosts: boolean, ended: Record<string, unknown>) {
+    const id = order.id;
+    const total = orderClosing(order, plate);
+    for (const line of total.lines) {
+      await tx.productionConsumption.update({
+        where: { orderId_productId_inputId: { orderId: id, productId: line.productId, inputId: line.inputId } }, data: { used: line.used, unitCost: line.unitCost },
+      });
+    }
+    const used = new Map<string, Prisma.Decimal>();
+    for (const line of total.lines) used.set(line.inputId, (used.get(line.inputId) ?? new Prisma.Decimal(0)).plus(line.used));
+    for (const row of resolveExpenses(order.expenses, inputUses(order, used))) {
+      await tx.productionExpense.update({ where: { id: row.id }, data: { value: storedDecimal(row.value) } });
+    }
+    for (const item of total.items) {
+      await tx.productionItem.update({
+        where: { orderId_productId: { orderId: id, productId: item.productId } },
+        data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+      });
+      if (!data.shipOut || !item.good.gt(0)) continue;
+      const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+      await this.stock.record(tx, stocked, item.good.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
+    }
+    const feePercent = orderFee(order);
+    // Only good pieces can be sold, so a loss lowers the sale of the order.
+    const sale = orderSale(total.items.map(item => ({
+      quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
+    })), order.discountPercent, feePercent);
+    auditChange({ 'Situação': statusNames.PRINTING }, {
+      ...ended, 'Situação': statusNames.DONE, 'Custo total': total.totalCost.toFixed(), Despesas: total.expenseCost.toFixed(), 'Custo da perda': total.lossCost.toFixed(),
+      'Saída direta': data.shipOut ? 'Sim' : 'Não',
+      'Venda bruta': sale?.gross.toFixed() ?? null, 'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null,
+      'Taxa (%)': feePercent.toFixed(), 'Venda líquida': sale?.net.toFixed() ?? null,
+    });
+    const updated = await tx.productionOrder.update({
+      where: { id },
+      data: {
+        status: 'DONE', finishedAt: data.finishedAt, printMinutes: total.printMinutes, absorbLoss: total.absorbLoss, machineCost: total.machineCost,
+        energyRate: await this.energyRate(tx), powerWatts: order.printer.powerWatts, hourlyCost: order.printer.hourlyCost,
+        totalCost: total.totalCost, lossCost: total.lossCost, expenseCost: total.expenseCost,
+        // The sale is frozen with the cost, so a later change in the method or the fee never rewrites this order.
+        feePercent, paymentName: order.paymentMethod?.name ?? null, saleGross: sale?.gross ?? null, saleDiscount: sale?.discount ?? null,
+        saleTotal: sale?.total ?? null, saleFee: sale?.fee ?? null, saleNet: sale?.net ?? null,
+      },
+      include: orderInclude,
+    });
+    return presentOrder(updated, seeCosts);
   }
 
   private async requireInputs(tx: Prisma.TransactionClient, order: LoadedOrder) {
@@ -704,26 +768,37 @@ export class ProductionOrderService {
     }
   }
 
-  /** An operator without stock:view still reviews pieces and time before finishing, just without the values. */
-  async preview(id: string, data: Finish, seeCosts: boolean) {
+  /** An operator without stock:view still reviews pieces and time before ending a plate, just without the values. */
+  async preview(id: string, position: number | null, data: Finish, seeCosts: boolean) {
     const order = await this.load(this.db, id);
-    const result = closing(order, await this.energyRate(this.db), data);
+    const plate = plateClosing(order, position ?? lastOpenPlate(order), await this.energyRate(this.db), data);
+    const total = plate.last ? orderClosing(order, plate) : null;
     const named = (productId: string) => {
       const product = order.items.find(row => row.productId === productId)!.product;
       return { sku: product.sku, name: product.name, symbol: symbolOf(product) };
     };
-    const sale = result.sale && { ...result.sale, feePercent: result.feePercent, paymentName: order.paymentMethod?.name ?? null };
+    const feePercent = orderFee(order);
+    const sale = total && orderSale(total.items.map(item => ({
+      quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
+    })), order.discountPercent, feePercent);
+    const priced = sale && { ...sale, feePercent, paymentName: order.paymentMethod?.name ?? null };
+    const pieces = (items: { productId: string; planned: Prisma.Decimal; good: Prisma.Decimal; lost: Prisma.Decimal }[]) =>
+      items.map(item => ({ productId: item.productId, planned: item.planned, good: item.good, lost: item.lost, ...named(item.productId) }));
     if (!seeCosts) {
       return {
-        printMinutes: result.printMinutes, sale,
-        items: result.costing.items.map(item => ({ productId: item.productId, planned: item.planned, good: item.good, lost: item.lost, ...named(item.productId) })),
+        position: plate.slot.position, last: plate.last, printMinutes: plate.printMinutes, items: pieces(plate.costing.items), sale: priced,
+        order: total && { printMinutes: total.printMinutes, items: pieces(total.items) },
       };
     }
     return {
-      printMinutes: result.printMinutes, machineCost: result.machineCost, expenseCost: result.costing.expenseCost, totalCost: result.costing.totalCost,
-      lossCost: result.costing.lossCost, partialCost: result.costing.partialCost,
-      sale: sale && { ...sale, ...saleResult(sale, result.costing.totalCost) },
-      items: result.costing.items.map(item => ({ ...item, ...named(item.productId) })),
+      position: plate.slot.position, last: plate.last, printMinutes: plate.printMinutes, machineCost: plate.machineCost, expenseCost: plate.costing.expenseCost,
+      totalCost: plate.costing.totalCost, lossCost: plate.costing.lossCost, partialCost: plate.costing.partialCost,
+      items: plate.costing.items.map(item => ({ ...item, ...named(item.productId) })),
+      order: total && {
+        printMinutes: total.printMinutes, machineCost: total.machineCost, expenseCost: total.expenseCost, totalCost: total.totalCost, lossCost: total.lossCost,
+        items: total.items.map(item => ({ ...item, ...named(item.productId) })),
+      },
+      sale: priced && { ...priced, ...saleResult(priced, total!.totalCost) },
     };
   }
 
@@ -736,60 +811,14 @@ export class ProductionOrderService {
     }
   }
 
-  finish(id: string, data: Finish, userId: string, seeCosts: boolean) {
-    return serial(this.db, async tx => {
-      const order = await this.load(tx, id);
-      const energyRate = await this.energyRate(tx);
-      const { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots } = closing(order, energyRate, data);
-      await this.consume(tx, order, used, userId);
-      for (const slot of slots) {
-        await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes: slot.printMinutes, machineCost: slot.machineCost } });
-      }
-      for (const row of costing.rows) {
-        await tx.productionConsumption.update({
-          where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } },
-          data: { used: row.used, unitCost: row.unitCost },
-        });
-      }
-      for (const row of expenses) await tx.productionExpense.update({ where: { id: row.id }, data: { value: storedDecimal(row.value) } });
-      for (const item of costing.items) {
-        await tx.productionItem.update({
-          where: { orderId_productId: { orderId: id, productId: item.productId } },
-          data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
-        });
-        if (item.good.lte(0)) continue;
-        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        await this.stock.record(tx, product, item.good, 'PRODUCTION_IN', userId, 'Ordem de produção #' + order.number, item.unitCost, undefined, id);
-        if (!data.shipOut) continue;
-        const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        await this.stock.record(tx, stocked, item.good.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
-      }
-      auditChange({ 'Situação': statusNames.PRINTING }, {
-        'Situação': statusNames.DONE, 'Custo total': costing.totalCost.toFixed(), Despesas: costing.expenseCost.toFixed(), 'Custo da perda': costing.lossCost.toFixed(),
-        'Perda nas peças boas': data.absorbLoss ? 'Sim' : 'Não', 'Saída direta': data.shipOut ? 'Sim' : 'Não',
-        'Venda bruta': sale?.gross.toFixed() ?? null, 'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null,
-        'Taxa (%)': feePercent.toFixed(), 'Venda líquida': sale?.net.toFixed() ?? null,
-      });
-      const updated = await tx.productionOrder.update({
-        where: { id },
-        data: {
-          status: 'DONE', finishedAt: data.finishedAt, printMinutes, absorbLoss: data.absorbLoss, machineCost, energyRate,
-          powerWatts: order.printer.powerWatts, hourlyCost: order.printer.hourlyCost, totalCost: costing.totalCost, lossCost: costing.lossCost, expenseCost: costing.expenseCost,
-          // The sale is frozen with the cost, so a later change in the method or the fee never rewrites this order.
-          feePercent, paymentName: order.paymentMethod?.name ?? null, saleGross: sale?.gross ?? null, saleDiscount: sale?.discount ?? null,
-          saleTotal: sale?.total ?? null, saleFee: sale?.fee ?? null, saleNet: sale?.net ?? null,
-        },
-        include: orderInclude,
-      });
-      return presentOrder(updated, seeCosts);
-    });
-  }
-
   /** A canceled print only takes from stock what it really used; the rest of the reservation is released. */
   cancel(id: string, data: z.infer<typeof cancelFields>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Esta ordem já foi encerrada.');
+      if (order.slots.some(slot => slot.inputs.length || slot.items.some(item => item.lost !== null))) {
+        throw new ConflictException('Esta ordem já tem placa terminada, com peças no estoque. Termine as placas que faltam para encerrá-la.');
+      }
       const inputs = orderInputs(order);
       if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
       if (order.status === 'PLANNED' && data.inputs.some(row => row.used.gt(0))) throw new BadRequestException('Uma ordem planejada ainda não consumiu insumos.');
@@ -863,7 +892,15 @@ export class ProductionOrderController {
   @Post(':id/slots/:position/finish')
   @HttpCode(200)
   finishSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
-    return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(slotFinishFields, body), seesCosts(request));
+    return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(finishFields, body), request.identity.id, seesCosts(request));
+  }
+
+  @Require('production:operate')
+  @Audit(false)
+  @Post(':id/slots/:position/preview')
+  @HttpCode(200)
+  previewSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
+    return this.orders.preview(parse(idField, id), parse(positionField, position), parse(finishFields, body), seesCosts(request));
   }
 
   @Require('production:operate')
@@ -871,7 +908,7 @@ export class ProductionOrderController {
   @Post(':id/preview')
   @HttpCode(200)
   preview(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.orders.preview(parse(idField, id), parse(finishFields, body), seesCosts(request));
+    return this.orders.preview(parse(idField, id), null, parse(finishFields, body), seesCosts(request));
   }
 
   @Require('production:operate')
@@ -879,7 +916,7 @@ export class ProductionOrderController {
   @Post(':id/finish')
   @HttpCode(200)
   finish(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.orders.finish(parse(idField, id), parse(finishFields, body), request.identity.id, seesCosts(request));
+    return this.orders.finishSlot(parse(idField, id), null, parse(finishFields, body), request.identity.id, seesCosts(request));
   }
 
   @Require('production:operate')

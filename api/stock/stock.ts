@@ -9,6 +9,7 @@ import { formsCycle } from '../catalog/recipe';
 import { auditChange, auditContext } from '../audit/recorder';
 import { purchaseDateField, storedDate } from '../purchases/rules';
 import { costItemFields, costSummary } from '../registrations/costs';
+import { reservations } from './reservations';
 import { averageCost, costPerBaseUnit } from './cost';
 import {
   DailyTask, Database, decimalField, idField, money, nameField, nonnegative, parse, positive, serial, skuField, storedDecimal,
@@ -82,11 +83,7 @@ export class StockService {
 
   /** Balance held by running prints. A finishing order leaves its own reservation out. */
   async reservedBalance(tx: Prisma.TransactionClient, productId: string, exceptOrderId?: string) {
-    const { _sum } = await tx.productionConsumption.aggregate({
-      _sum: { planned: true },
-      where: { inputId: productId, item: { order: { status: 'PRINTING', ...(exceptOrderId ? { id: { not: exceptOrderId } } : {}) } } },
-    });
-    return _sum.planned ?? new Prisma.Decimal(0);
+    return (await reservations(tx, { productIds: [productId], exceptOrderId }))(productId);
   }
 
   async record(

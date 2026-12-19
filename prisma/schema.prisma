@@ -198,6 +198,7 @@ model Product {
   usedInRecipes ProductInput[]  @relation("RecipeInput")
   productionItems  ProductionItem[]
   productionPlates ProductionSlotItem[]
+  plateInputs      ProductionSlotInput[]
   productionInputs ProductionConsumption[] @relation("ConsumptionInput")
   replacedInputs   ProductionConsumption[] @relation("ConsumptionOriginal")
   productionExpenses ProductionExpense[]
@@ -559,20 +560,43 @@ model ProductionSlot {
   /// Frozen when the session ends: the minutes charged and their cost on this session's printer.
   printMinutes Int?
   machineCost  Decimal?        @db.Decimal(30, 12)
+  /** Whether the loss of this plate went into the cost of its good pieces. */
+  absorbLoss   Boolean         @default(false)
   items        ProductionSlotItem[]
+  inputs       ProductionSlotInput[]
   @@unique([orderId, position])
   @@index([printerId, plannedStart])
 }
 
 /// What one plate of an order prints: pieces of a product of the order. The plates together add up to each product's planned quantity.
+/// When the plate ends, its losses and costs are frozen here and its good pieces enter stock, reserved for the order until it ends.
 model ProductionSlotItem {
+  slotId      String
+  slot        ProductionSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product        @relation(fields: [productId], references: [id])
+  quantity    Decimal        @db.Decimal(30, 12)
+  lost        Decimal?       @db.Decimal(30, 12)
+  unitCost    Decimal?       @db.Decimal(30, 12)
+  totalCost   Decimal?       @db.Decimal(30, 12)
+  lossCost    Decimal?       @db.Decimal(30, 12)
+  expenseCost Decimal?       @db.Decimal(30, 12)
+  @@id([slotId, productId])
+  @@index([productId])
+}
+
+/// What one ended plate consumed of an order line, in the input's base unit: its share of the plan, the real use and the cost paid.
+model ProductionSlotInput {
   slotId    String
   slot      ProductionSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
   productId String
-  product   Product        @relation(fields: [productId], references: [id])
-  quantity  Decimal        @db.Decimal(30, 12)
-  @@id([slotId, productId])
-  @@index([productId])
+  inputId   String
+  input     Product        @relation(fields: [inputId], references: [id])
+  planned   Decimal        @db.Decimal(30, 12)
+  used      Decimal        @db.Decimal(30, 12)
+  unitCost  Decimal?       @db.Decimal(30, 12)
+  @@id([slotId, productId, inputId])
+  @@index([inputId])
 }
 
 model ProductionItem {
@@ -608,6 +632,8 @@ model ProductionConsumption {
   colorInputId    String?
   colorInput      ColorInput? @relation(fields: [colorInputId], references: [id], onDelete: Restrict)
   planned   Decimal        @db.Decimal(30, 12)
+  /// The planned share of the plates already ended. Only the rest stays reserved while the order prints.
+  released  Decimal        @default(0) @db.Decimal(30, 12)
   used      Decimal?       @db.Decimal(30, 12)
   unitCost  Decimal?       @db.Decimal(30, 12)
   @@id([orderId, productId, inputId])

@@ -1862,7 +1862,7 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(expectStatus(plateAgenda, 200).busy.map(row => [row.number, row.plate, row.start]), [
       [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
     ]);
-    // A plate only ends on its own while the order prints, and never the last one, which ends with the conclusion.
+    // A plate only ends while its order prints, and only for production:operate.
     const finishPlate = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
     expectStatus(await finishPlate(1, '2099-06-01T11:00:00.000Z'), 409);
     expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);

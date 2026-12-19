@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { idField, storedDecimal, symbolOf } from '../shared';
 import { pickBrands } from './plan';
+import { reservations } from '../stock/reservations';
 
 /** The brand chosen for each recipe color of a quote or a new order. A color left out gets its brands from the free balance. */
 export const colorBrandsField = z.array(z.object({ colorInputId: idField, inputId: idField })).max(50)
@@ -25,12 +26,8 @@ export const brandsInUse = <T extends ColorBrand>(products: ColoredProduct[], ch
 export async function rankedBrands(db: Prisma.TransactionClient, products: Pick<ColoredProduct, 'colorRecipe'>[]) {
   const colors = await colorMembersById(db, products.flatMap(product => product.colorRecipe.map(row => row.colorInput)));
   const members = new Map([...colors.values()].flat().map(member => [member.id, member]));
-  const reserved = members.size ? await db.productionConsumption.groupBy({
-    by: ['inputId'], where: { inputId: { in: [...members.keys()] }, item: { order: { status: 'PRINTING' } } }, _sum: { planned: true },
-  }) : [];
-  const free = new Map([...members.values()].map(member => [
-    member.id, member.quantity.minus(reserved.find(row => row.inputId === member.id)?._sum.planned ?? 0),
-  ]));
+  const reserved = await reservations(db, { productIds: [...members.keys()] });
+  const free = new Map([...members.values()].map(member => [member.id, member.quantity.minus(reserved(member.id))]));
   for (const brands of colors.values()) brands.sort((a, b) => free.get(b.id)!.comparedTo(free.get(a.id)!));
   return { colors, members, free };
 }

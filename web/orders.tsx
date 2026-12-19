@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, Square, Wrench, X } from 'lucide-react';
 import type { ColorChoice, ColoredProduct } from './color-choice';
 import { DateRangeField } from './date-range';
-import { decimal, duration, productsSummary, suggestedConsumption } from './format';
+import { addQuantities, decimal, duration, productsSummary, suggestedConsumption } from './format';
 import { CorrectOrder, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
@@ -26,8 +26,12 @@ export type OrderInput = {
 };
 /** A plate of the order: its own printer, start and time, and its progress. */
 export type OrderSlot = {
-  position: number; printer: { id: string; name: string }; plannedStart: string; minutes: number; items: { productId: string; quantity: string }[]; expectedEnd: string;
-  startedAt: string | null; finishedAt: string | null; printMinutes: number | null; machineCost?: string | null;
+  position: number; printer: { id: string; name: string }; plannedStart: string; minutes: number; expectedEnd: string;
+  startedAt: string | null; finishedAt: string | null; printMinutes: number | null; machineCost?: string | null; absorbLoss: boolean;
+  /** The pieces it prints. Once it ends, its losses and, with stock:view, its costs. */
+  items: { productId: string; quantity: string; lost: string | null; unitCost?: string | null; totalCost?: string | null; lossCost?: string | null }[];
+  /** Its share of the plan while open, and what it used once ended. */
+  inputs: { productId: string; inputId: string; planned: string; used: string | null }[];
 };
 export type Order = {
   slots: OrderSlot[];
@@ -51,11 +55,13 @@ export type OrdersView = {
 };
 /** The values only come with stock:view. */
 type PreviewItem = { productId: string; sku: string; name: string; symbol: string; good: string; lost: string; unitCost?: string | null; fullUnitCost?: string; lossCost?: string };
-type Preview = {
-  printMinutes: number; machineCost?: string; expenseCost?: string; totalCost?: string; lossCost?: string; partialCost?: boolean; items: PreviewItem[];
+type PreviewTotals = { printMinutes: number; machineCost?: string; expenseCost?: string; totalCost?: string; lossCost?: string; items: PreviewItem[] };
+/** One plate, and the whole order when it is the last one. */
+type Preview = PreviewTotals & {
+  position: number; last: boolean; partialCost?: boolean; order: PreviewTotals | null;
   sale: (SaleValues & { feePercent: string; paymentName: string | null }) | null;
 };
-type OrderDialog = 'edit' | 'start' | 'finish' | 'finishPlate' | 'cancel' | 'details' | 'correct' | 'pdf';
+type OrderDialog = 'edit' | 'start' | 'finish' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
 const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
@@ -95,13 +101,11 @@ function OrderProducts({ order }: { order: Order }) {
 }
 
 const waitingPlates = (order: Order) => order.slots.filter(slot => !slot.startedAt);
-/** A running plate that may end alone: the last plate still open ends with the order. */
-const finishablePlates = (order: Order) => order.slots.filter(slot => slot.startedAt && !slot.finishedAt)
-  .filter(slot => order.slots.some(other => other.position !== slot.position && !other.finishedAt));
 const plateName = (slot: OrderSlot) => 'Placa ' + slot.position + ' · ' + slot.printer.name;
 /** What a plate prints, named by the order's own products. */
 const platePieces = (order: Order, slot: OrderSlot) => slot.items
-  .map(item => quantity(item.quantity) + ' × ' + (order.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(' · ');
+  .map(item => quantity(item.quantity) + ' × ' + (order.items.find(row => row.productId === item.productId)?.name ?? item.productId)
+    + (item.lost && Number(item.lost) > 0 ? ' (' + quantity(item.lost) + ' perdidas)' : '')).join(' · ');
 const plateStatus = (slot: OrderSlot) => slot.finishedAt ? 'Terminada' : slot.startedAt ? 'Imprimindo' : 'Aguardando';
 
 /** The next step of the order keeps its name, and the rest are icons in fixed places so the rows line up. */
@@ -110,10 +114,10 @@ function OrderActions({ order, edit, correct, open }: {
 }) {
   const next = edit && order.status === 'PLANNED' ? { kind: 'start', label: 'Iniciar', Icon: Play } as const
     : edit && order.status === 'PRINTING' && waitingPlates(order).length ? { kind: 'start', label: 'Iniciar placa', Icon: Play } as const
-    : edit && order.status === 'PRINTING' ? { kind: 'finish', label: 'Concluir', Icon: CheckCircle2 } as const
+    : edit && order.status === 'PRINTING' ? { kind: 'finish', label: order.slots.length > 1 ? 'Terminar placa' : 'Concluir', Icon: CheckCircle2 } as const
     : correct && order.status === 'DONE' ? { kind: 'correct', label: 'Corrigir', Icon: Wrench } as const : null;
   const cancelable = edit && (order.status === 'PLANNED' || order.status === 'PRINTING');
-  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finishPlate', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finish', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' ordem ' + order.number} onClick={() => open(kind, order)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
     {next && <button type="button" className="btn secondary small order-action-next" aria-label={next.label + ' ordem ' + order.number} onClick={() => open(next.kind, order)}>
@@ -121,7 +125,7 @@ function OrderActions({ order, edit, correct, open }: {
     {side('details', 'Ver', Eye)}
     {side('pdf', 'PDF', FileText)}
     {edit && order.status === 'PLANNED' && side('edit', 'Editar', Pencil)}
-    {edit && order.status === 'PRINTING' && finishablePlates(order).length > 0 && side('finishPlate', 'Terminar placa', Square)}
+    {edit && order.status === 'PRINTING' && waitingPlates(order).length > 0 && openPlates(order).length > 0 && side('finish', 'Terminar placa', Square)}
     {cancelable && side('cancel', 'Cancelar', X)}
   </div>;
 }
@@ -216,17 +220,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
       <Field name="startedAt" label="Início real" type="datetime-local" defaultValue={localValue()} />
       {dialog.order.status === 'PLANNED' && <InputsTable inputs={dialog.order.inputs} />}
     </ModalForm>}
-    {dialog?.kind === 'finishPlate' && <ModalForm title={'Terminar placa da ordem #' + dialog.order.number} label="Terminar placa" close={() => setDialog(undefined)}
-      subtitle="Libera a impressora da placa. Peças e insumos são conferidos na conclusão da ordem, junto com a última placa."
-      action={async values => {
-        await api('production/orders/' + dialog.order.id + '/slots/' + values.get('position') + '/finish', { finishedAt: iso(values.get('finishedAt')) });
-        await done('Placa terminada.');
-      }}>
-      <Select name="position" label="Placa" defaultValue={String(finishablePlates(dialog.order)[0]?.position ?? '')}
-        options={finishablePlates(dialog.order).map(slot => ({ id: String(slot.position), name: plateName(slot) + ' · iniciado ' + dateTime(slot.startedAt!) }))} />
-      <Field name="finishedAt" label="Término real" type="datetime-local" defaultValue={localValue()} />
-    </ModalForm>}
-    {dialog?.kind === 'finish' && <Modal wide title={'Concluir ordem #' + dialog.order.number} close={() => setDialog(undefined)}>
+    {dialog?.kind === 'finish' && <Modal wide title={(dialog.order.slots.length > 1 ? 'Terminar placa da ordem #' : 'Concluir ordem #') + dialog.order.number} close={() => setDialog(undefined)}>
       <FinishOrder order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar ordem #' + dialog.order.number} label="Cancelar ordem" cancel="Voltar" danger close={() => setDialog(undefined)}
       action={async values => {
@@ -259,52 +253,75 @@ function InputsTable({ inputs }: { inputs: OrderInput[] }) {
     ])} />;
 }
 
+/** The order's plates still printing. Ending one opens its own form, and the last one also ends the order. */
+const openPlates = (order: Order) => order.slots.filter(slot => slot.startedAt && !slot.finishedAt);
+
 function FinishOrder({ order, seeCosts, done }: { order: Order; seeCosts: boolean; done: (text: string) => Promise<void> }) {
+  const open = openPlates(order);
+  const [position, setPosition] = useState(open[0]?.position);
+  const slot = order.slots.find(row => row.position === position);
+  if (!slot) return <p className="muted">Nenhuma placa está imprimindo.</p>;
+  return <div className="stack">
+    {open.length > 1 && <Select name="plate" label="Placa" defaultValue={String(position)} onChange={value => setPosition(Number(value))}
+      options={open.map(row => ({ id: String(row.position), name: plateName(row) + ' · iniciada ' + dateTime(row.startedAt!) }))} />}
+    <FinishPlate key={slot.position} order={order} slot={slot} seeCosts={seeCosts} done={done} />
+  </div>;
+}
+
+function FinishPlate({ order, slot, seeCosts, done }: { order: Order; slot: OrderSlot; seeCosts: boolean; done: (text: string) => Promise<void> }) {
   const [review, setReview] = useState<{ payload: Record<string, unknown>; preview: Preview; absorb: boolean; shipOut: boolean }>();
   const [lostPieces, setLostPieces] = useState<Record<string, string>>({});
   const [printed, setPrinted] = useState<Record<string, string>>({});
   const [typedUse, setTypedUse] = useState<Record<string, string>>({});
   const closePanel = useClosePanel();
-  const path = 'production/orders/' + order.id;
+  const several = order.slots.length > 1;
+  const last = order.slots.every(row => row.position === slot.position || row.finishedAt);
+  const path = 'production/orders/' + order.id + '/slots/' + slot.position;
+  const product = (productId: string) => order.items.find(item => item.productId === productId)!;
+  // This plate's share of each input, with the products that share it, so a lost piece lowers the suggestion.
+  const inputs = [...new Set(slot.inputs.map(row => row.inputId))].map(inputId => {
+    const parts = slot.inputs.filter(row => row.inputId === inputId);
+    return { ...order.inputs.find(input => input.inputId === inputId)!, planned: parts.reduce((sum, row) => addQuantities(sum, row.planned), '0'), parts };
+  });
   const lost = review?.preview.items.filter(item => Number(item.lost) > 0) ?? [];
   const hasLoss = (productId: string) => Number((lostPieces[productId] ?? '').replace(',', '.')) > 0;
-  const lossItems = order.items.map(item => ({
-    productId: item.productId, planned: item.planned, lost: lostPieces[item.productId] ?? '', printedPercent: printed[item.productId] ?? '',
+  const lossItems = slot.items.map(item => ({
+    productId: item.productId, planned: item.quantity, lost: lostPieces[item.productId] ?? '', printedPercent: printed[item.productId] ?? '',
   }));
   const clearTyped = (inputId: string) => setTypedUse(({ [inputId]: _removed, ...others }) => others);
+  const totals = review?.preview.order;
   return <>
     <div hidden={!!review}>
-      <Form label={seeCosts ? 'Conferir custos' : 'Conferir conclusão'} cancel="Cancelar" action={async values => {
+      <Form label={seeCosts ? 'Conferir custos' : 'Conferir término'} cancel="Cancelar" action={async values => {
         const minutes = String(values.get('printMinutes') ?? '').trim();
         const payload = {
           finishedAt: iso(values.get('finishedAt')), absorbLoss: values.has('absorbLoss'), shipOut: values.has('shipOut'),
           ...(minutes ? { printMinutes: Number(minutes) } : {}),
-          items: order.items.map(item => ({ productId: item.productId, lost: String(values.get('lost' + item.productId) || '0') })),
-          inputs: order.inputs.map(input => ({ inputId: input.inputId, used: String(values.get('used' + input.inputId) || input.planned) })),
+          items: slot.items.map(item => ({ productId: item.productId, lost: String(values.get('lost' + item.productId) || '0') })),
+          inputs: inputs.map(input => ({ inputId: input.inputId, used: String(values.get('used' + input.inputId) || input.planned) })),
         };
         const preview = await api<Preview>(path + '/preview', payload);
         setReview({ payload, preview, absorb: payload.absorbLoss, shipOut: payload.shipOut });
       }}>
+        {several && <p className="hint">{last ? 'É a última placa: ao terminar, a ordem é concluída com a soma de todas as placas.'
+          : 'As peças boas desta placa entram no estoque, reservadas para a ordem, e os insumos dela saem do estoque.'}</p>}
         <div className="form-grid">
           <Field name="finishedAt" label="Término real" type="datetime-local" defaultValue={localValue()} />
-          {order.slots.filter(slot => !slot.finishedAt).length > 1
-            ? <p className="hint">Mais de uma placa ainda imprime, então o tempo de cada uma vem do relógio: do início real de cada placa até este término.</p>
-            : <Field name="printMinutes" label={order.slots.length > 1 ? 'Tempo cobrado da última placa (min)' : 'Tempo cobrado (min)'} inputMode="numeric" required={false}
-              hint="Vazio: diferença entre início e término." />}
+          <Field name="printMinutes" label="Tempo cobrado (min)" inputMode="numeric" required={false} hint="Vazio: diferença entre início e término." />
         </div>
         <h3>Peças perdidas (opcional)</h3>
-        {order.items.map(item => <div className="form-grid" key={item.productId}>
-          <label>{item.sku} ({item.symbol})
+        {slot.items.map(item => <div className="form-grid" key={item.productId}>
+          <label>{product(item.productId).sku} ({product(item.productId).symbol})
             <input name={'lost' + item.productId} inputMode="decimal" placeholder="0" value={lostPieces[item.productId] ?? ''}
               onChange={event => setLostPieces(values => ({ ...values, [item.productId]: event.target.value }))} />
-            <span className="hint">De {quantity(item.planned)} {item.symbol}</span></label>
+            <span className="hint">De {quantity(item.quantity)} {product(item.productId).symbol} {several ? 'nesta placa' : ''}</span></label>
           {hasLoss(item.productId) && <label>Quanto da peça perdida foi impresso (%)
             <input name={'printed' + item.productId} inputMode="decimal" placeholder="100" value={printed[item.productId] ?? ''}
               onChange={event => setPrinted(values => ({ ...values, [item.productId]: event.target.value }))} />
             <span className="hint">Vazio: gastou todo o material da peça.</span></label>}
         </div>)}
         <h3>Consumo real</h3>
-        <div className="form-grid">{order.inputs.map(input => {
+        <div className="form-grid">{inputs.map(input => {
           const suggested = suggestedConsumption(input.planned, input.parts, lossItems);
           const typed = typedUse[input.inputId];
           return <div className="stack" style={{ gap: 6 }} key={input.inputId}>
@@ -318,7 +335,7 @@ function FinishOrder({ order, seeCosts, done }: { order: Order; seeCosts: boolea
           </div>;
         })}</div>
         <label className="check"><input name="absorbLoss" type="checkbox" />Embutir a perda no custo das peças boas</label>
-        <label className="check"><input name="shipOut" type="checkbox" />Produzir e já dar saída (encomenda)</label>
+        {last && <label className="check"><input name="shipOut" type="checkbox" />Produzir e já dar saída (encomenda)</label>}
       </Form>
     </div>
     {review && <div className="stack">
@@ -328,23 +345,34 @@ function FinishOrder({ order, seeCosts, done }: { order: Order; seeCosts: boolea
         ? <div className="info" role="alert"><strong>A perda será embutida no custo.</strong> {lost.map(item => item.sku + ' passa de ' + brl(item.fullUnitCost) + ' para ' +
           (item.unitCost === null ? '— (nenhuma peça boa)' : brl(item.unitCost)) + ' por ' + item.symbol).join('; ')}. Isso aumenta o custo médio em estoque.</div>
         : <div className="info">As peças boas mantêm o custo normal. A perda de <strong>{brl(review.preview.lossCost)}</strong> fica registrada na ordem.</div>)}
-      <Table columns={['Produto', { label: 'Boas', end: true }, { label: 'Perdidas', end: true },
-        ...(seeCosts ? [{ label: 'Custo por peça', end: true }, { label: 'Valor da perda', end: true }] : [])]}
-        rows={review.preview.items.map(item => [
-          by(item.name, <Title name={item.name} code={item.sku} />), by(item.good, quantity(item.good) + ' ' + item.symbol), by(item.lost, quantity(item.lost) + ' ' + item.symbol),
-          ...(seeCosts ? [by(item.unitCost, <strong>{brl(item.unitCost)}</strong>), by(item.lossCost, brl(item.lossCost))] : []),
-        ])}
-        footer={seeCosts ? <><span>Máquina e energia: {brl(review.preview.machineCost)} · {duration(review.preview.printMinutes)} · Despesas: {brl(review.preview.expenseCost)}</span>
-          <span>Custo total: <strong>{brl(review.preview.totalCost)}</strong></span></> : <span>Tempo cobrado: {duration(review.preview.printMinutes)}</span>} />
+      {several && <h3>{'Placa ' + slot.position}</h3>}
+      <PiecesTable items={review.preview.items} seeCosts={seeCosts} printMinutes={review.preview.printMinutes} machineCost={review.preview.machineCost}
+        expenseCost={review.preview.expenseCost} totalCost={review.preview.totalCost} />
+      {several && totals && <><h3>Ordem inteira</h3>
+        <PiecesTable items={totals.items} seeCosts={seeCosts} printMinutes={totals.printMinutes} machineCost={totals.machineCost}
+          expenseCost={totals.expenseCost} totalCost={totals.totalCost} /></>}
       {review.preview.sale && <SaleSummary sale={review.preview.sale} paymentName={review.preview.sale.paymentName} feePercent={review.preview.sale.feePercent} seeCosts={seeCosts} />}
-      {review.shipOut && <p className="hint">As peças boas entram e saem do estoque na mesma operação.</p>}
-      <Form label="Confirmar conclusão" extra={<button type="button" className="btn secondary" onClick={() => setReview(undefined)}>Voltar</button>} action={async () => {
+      {review.shipOut && <p className="hint">As peças boas da ordem saem do estoque na mesma operação.</p>}
+      <Form label={last ? 'Confirmar conclusão' : 'Confirmar término'} extra={<button type="button" className="btn secondary" onClick={() => setReview(undefined)}>Voltar</button>} action={async () => {
         await api(path + '/finish', review.payload);
-        await done('Ordem concluída.');
+        await done(last ? 'Ordem concluída.' : 'Placa ' + slot.position + ' terminada. As peças boas estão no estoque, reservadas para a ordem.');
         closePanel?.();
       }} />
     </div>}
   </>;
+}
+
+function PiecesTable({ items, seeCosts, printMinutes, machineCost, expenseCost, totalCost }: {
+  items: PreviewItem[]; seeCosts: boolean; printMinutes: number; machineCost?: string; expenseCost?: string; totalCost?: string;
+}) {
+  return <Table columns={['Produto', { label: 'Boas', end: true }, { label: 'Perdidas', end: true },
+    ...(seeCosts ? [{ label: 'Custo por peça', end: true }, { label: 'Valor da perda', end: true }] : [])]}
+    rows={items.map(item => [
+      by(item.name, <Title name={item.name} code={item.sku} />), by(item.good, quantity(item.good) + ' ' + item.symbol), by(item.lost, quantity(item.lost) + ' ' + item.symbol),
+      ...(seeCosts ? [by(item.unitCost, <strong>{brl(item.unitCost)}</strong>), by(item.lossCost, brl(item.lossCost))] : []),
+    ])}
+    footer={seeCosts ? <><span>Máquina e energia: {brl(machineCost)} · {duration(printMinutes)} · Despesas: {brl(expenseCost)}</span>
+      <span>Custo total: <strong>{brl(totalCost)}</strong></span></> : <span>Tempo cobrado: {duration(printMinutes)}</span>} />;
 }
 
 function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) {
