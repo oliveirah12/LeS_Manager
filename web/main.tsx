@@ -3,7 +3,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import { ReleaseNotices } from './release-notices';
 import { createRoot } from 'react-dom/client';
 import {
-  ChevronDown, ClipboardList, Home as HomeIcon, Layers, LogOut, Menu, Moon, MoreHorizontal, Package, PanelLeftClose, PanelLeftOpen, Printer,
+  ChevronDown, ClipboardList, Home as HomeIcon, Layers, LogOut, Menu, Moon, MoreHorizontal, Package, PanelLeftClose, PanelLeftOpen, Printer, ShoppingBag,
   ShieldCheck, ShoppingCart, Sun, Tag, UserRound, Users, Wallet,
 } from 'lucide-react';
 import { AccountSettings, Administration, SignIn } from './access';
@@ -22,6 +22,7 @@ import { PurchaseDocuments } from './purchase-documents';
 import { Purchases } from './purchases';
 import { InstallApp } from './pwa';
 import { Quotes } from './quotes';
+import { Sales } from './sales';
 import { referenceKinds, RegistrationPage, Registrations } from './registrations';
 import { Stock } from './stock';
 import { Suppliers } from './suppliers';
@@ -32,6 +33,7 @@ const groups = [
   { id: 'home', label: 'Início', icon: HomeIcon, section: 'ops', permission: null, pages: [{ id: 'home', label: 'Início' }] },
   // The main modules come first, so they open with one click and fill the phone's bottom bar.
   { id: 'quotes', label: 'Orçamentos', icon: ClipboardList, section: 'ops', permission: 'quotes:view', pages: [{ id: 'quotes', label: 'Orçamentos' }] },
+  { id: 'sales', label: 'Vendas', icon: ShoppingBag, section: 'ops', permission: 'sales:view', pages: [{ id: 'sales', label: 'Vendas' }] },
   { id: 'production', label: 'Produção', icon: Printer, section: 'ops', permission: 'production:view', pages: [
     { id: 'production-orders', label: 'Ordens' }, { id: 'printers', label: 'Impressoras' },
   ] },
@@ -96,6 +98,7 @@ const pageDescriptions: Record<Page, string> = {
   reconciliation: 'Confira os lançamentos do banco com as referências internas.',
   integration: 'Credenciais e certificado usados para ler o saldo e o extrato.',
   quotes: 'Propostas para clientes, com PDF e aprovação que gera a ordem de produção.',
+  sales: 'Vendas de pronta entrega: o rascunho reserva as peças e a conclusão dá baixa no estoque.',
   'production-orders': 'Planeje, acompanhe e conclua as impressões.',
   printers: 'Impressoras e tarifa de energia usadas no custo da produção.',
   audit: 'Inclusões, alterações, acessos e tentativas negadas dos últimos 12 meses.',
@@ -107,7 +110,7 @@ const paths = {
   home: '', products: 'catalogo/produtos', inputs: 'catalogo/insumos', kits: 'catalogo/kits',
   stock: 'estoque', purchases: 'compras', 'purchase-documents': 'compras/documentos',
   balance: 'financeiro/saldo', statement: 'financeiro/extrato', reconciliation: 'financeiro/conciliacao', integration: 'financeiro/integracao',
-  quotes: 'orcamentos', 'production-orders': 'producao/ordens', printers: 'producao/impressoras',
+  quotes: 'orcamentos', sales: 'vendas', 'production-orders': 'producao/ordens', printers: 'producao/impressoras',
   audit: 'auditoria', admin: 'acessos/usuarios', 'admin-account': 'acessos/minha-conta', account: 'conta',
   ...Object.fromEntries(Object.entries(sections).flatMap(([id, section]) => [
     [id, section.path], ...section.tabs.map(tab => [tab.id, section.path + '/' + tab.path]),
@@ -337,6 +340,7 @@ function App() {
       <Finance key={page} page={page} edit={can('finance:operate')} admin={admin} openStatement={() => navigate('statement')}
         openIntegration={() => navigate('integration')} />}
     {page === 'quotes' && <Quotes edit={can('quotes:operate')} approve={can('production:operate')} seeCosts={can('stock:view')} />}
+    {page === 'sales' && <Sales edit={can('sales:operate')} seeCosts={can('stock:view')} />}
     {page === 'production-orders' && <ProductionOrders edit={can('production:operate')} correct={can('production:correct')} seeCosts={can('stock:view')} importQuotes={can('quotes:operate')} />}
     {page === 'printers' && <Printers edit={can('production:operate')} />}
     {page === 'admin' && <Administration onUserChanged={async id => { if (id === identity.id) await signIn(); }} />}

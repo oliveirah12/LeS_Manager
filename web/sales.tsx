@@ -1,0 +1,234 @@
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import { DateRangeField } from './date-range';
+import { productsSummary, saleEstimate, saleSummary } from './format';
+import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
+import { pageNumber, record, sorting, text, useUrlState } from './url-state';
+import {
+  api, Badge, brl, dateTime, Field, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
+  SearchInput, sortParam, SortState, Table, useClosePanel, useData,
+} from './ui';
+
+type SaleStatus = 'DRAFT' | 'DONE';
+type SaleAction = 'edit' | 'conclude' | 'delete';
+type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string };
+export type Sale = {
+  id: string; number: number; status: SaleStatus; statusName: string; customerName: string; customerContact: string | null; notes: string | null;
+  discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
+  createdAt: string; updatedAt: string; concludedAt: string | null; userName: string; items: SaleItem[];
+  gross: string; discount: string; total: string; fee: string; net: string;
+  cost?: string; result?: { profit: string; marginPercent: string | null }; actions: SaleAction[];
+};
+type SaleProduct = { id: string; sku: string; name: string; symbol: string; quantity: string; free: string; salePrice: string | null; currentCost?: string | null };
+type SalesView = {
+  page: number; pageSize: number; total: number; sales: Sale[]; products: SaleProduct[];
+  paymentMethods: { id: string; name: string; feePercent: string | null }[];
+};
+
+const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' }> = { DRAFT: { name: 'Rascunho', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' } };
+const statusOptions = (Object.keys(statuses) as SaleStatus[]).map(id => ({ id, name: statuses[id].name }));
+const newestFirst = { key: 'number', direction: 'desc' } as const;
+const filterFields = ['status', 'from', 'to'] as const;
+/** A draft left alone this long gets a warning, since it keeps holding its pieces. */
+const staleDays = 7;
+type Dialog = { kind: 'new' } | { kind: 'details' | SaleAction; sale: Sale };
+
+const summary = (sale: Sale) => productsSummary(sale.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })));
+const number = (value: string) => Number(value.trim().replace(',', '.')) || 0;
+const stale = (sale: Sale) => sale.status === 'DRAFT' && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
+
+function SaleActions({ sale, edit, open }: { sale: Sale; edit: boolean; open: (kind: Dialog['kind'], sale: Sale) => void }) {
+  const can = (action: SaleAction) => edit && sale.actions.includes(action);
+  const side = (kind: 'details' | SaleAction, label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+    aria-label={label + ' venda ' + sale.number} onClick={() => open(kind, sale)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
+  return <div className="order-actions">
+    {can('conclude') && <button type="button" className="btn secondary small order-action-next" aria-label={'Concluir venda ' + sale.number} onClick={() => open('conclude', sale)}>
+      <CheckCircle2 size={15} aria-hidden="true" />Concluir</button>}
+    {side('details', 'Ver', Eye)}
+    {can('edit') && side('edit', 'Editar', Pencil)}
+    {can('delete') && side('delete', 'Excluir', Trash2)}
+  </div>;
+}
+
+export function Sales({ edit, seeCosts }: { edit: boolean; seeCosts: boolean }) {
+  const [page, setPage] = useUrlState('pagina', pageNumber, 1);
+  const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
+  const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
+  const [filtersForm, setFiltersForm] = useState(0);
+  const [search, setSearch] = useUrlState('busca', text(), '');
+  const [typed, setTyped] = useState(search);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (typed.trim() === search) return;
+      setSearch(typed.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [typed, search]);
+  const query = new URLSearchParams({ page: String(page), sort: sortParam(sort)!, ...filters, ...(search ? { search } : {}) });
+  const { data, error, loading, reload } = useData<SalesView>('sales?' + query);
+  // The Home shortcut opens the new-sale form once; the address then forgets it, so a reload does not reopen it.
+  const [opening, setOpening] = useUrlState('novo', text(), '');
+  const [dialog, setDialog] = useState<Dialog | undefined>(() => edit && opening === '1' ? { kind: 'new' } : undefined);
+  useEffect(() => { if (opening) setOpening(''); }, []);
+  const applyFilters = (values: Record<string, string>) => {
+    setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value)));
+    setPage(1);
+  };
+  async function done(message: string) {
+    notify(message);
+    await reload();
+  }
+  /** Returns to the default view, where the newest sale is on the first page. */
+  async function created(message: string) {
+    if (page === 1 && sort?.key === newestFirst.key && sort.direction === newestFirst.direction && !Object.keys(filters).length && !typed) return done(message);
+    notify(message);
+    setPage(1);
+    setSort(newestFirst);
+    setFilters({});
+    setFiltersForm(version => version + 1);
+    setTyped('');
+    setSearch('');
+  }
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+  const open = (kind: Dialog['kind'], sale: Sale) => setDialog(kind === 'new' ? { kind } : { kind, sale });
+  const close = () => setDialog(undefined);
+  return <>
+    {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova venda</button></PageActions>}
+    <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar vendas" placeholder="Buscar por cliente, produto ou nº" /></div>
+    <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
+      <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
+      <DateRangeField label="Criada em" from={filters.from} to={filters.to} />
+    </Filters>
+    {message(error)}
+    {!data ? loading && <Loading label="Carregando vendas…" /> : <Table empty={search || Object.keys(filters).length ? 'Nenhuma venda encontrada.' : 'Nenhuma venda.'}
+      sort={sort} onSort={next => { setSort(next ?? (sort?.key === newestFirst.key ? { key: newestFirst.key, direction: 'asc' } : newestFirst)); setPage(1); }}
+      footer={pages > 1 && <>
+        <span>Página {data.page} de {pages} · {data.total} vendas</span>
+        <div className="actions">
+          <button type="button" className="btn secondary small" disabled={page <= 1} onClick={() => setPage(page - 1)}>Anterior</button>
+          <button type="button" className="btn secondary small" disabled={page >= pages} onClick={() => setPage(page + 1)}>Próxima</button>
+        </div>
+      </>}
+      columns={[{ label: 'Venda', sortKey: 'number' }, { label: 'Cliente', sortKey: 'customer' }, 'Produtos', { label: 'Situação', sortKey: 'status' },
+        { label: 'Data', sortKey: 'createdAt' }, { label: 'Total', end: true }, ...(seeCosts ? [{ label: 'Margem', end: true }] : []), { label: 'Ações', actions: true }]}
+      rows={data.sales.map(sale => [
+        <span className="cell-title">#{sale.number}</span>,
+        <span><strong>{sale.customerName}</strong>{sale.customerContact && <span className="hint" style={{ display: 'block' }}>{sale.customerContact}</span>}</span>,
+        <span className="muted">{summary(sale)}</span>,
+        <span><Badge tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
+          {stale(sale) && <span className="hint" style={{ display: 'block' }} title="O rascunho continua segurando as peças no estoque.">Parado há mais de {staleDays} dias</span>}</span>,
+        <span className="muted">{dateTime(sale.concludedAt ?? sale.createdAt)}</span>,
+        brl(sale.total),
+        ...(seeCosts ? [sale.result?.marginPercent ? <span title={sale.status === 'DRAFT' ? 'Estimativa com o custo médio de hoje.' : 'Custo congelado na conclusão.'}>
+          {sale.status === 'DRAFT' && '≈ '}{sale.result.marginPercent.replace('.', ',')}%</span> : '—'] : []),
+        <SaleActions sale={sale} edit={edit} open={open} />,
+      ])} />}
+
+    {data && dialog?.kind === 'new' && <Modal wide title="Nova venda" close={close}><SaleForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
+    {data && dialog?.kind === 'edit' && <Modal wide title={'Editar venda #' + dialog.sale.number} subtitle="Rascunho" close={close}>
+      <SaleForm view={data} sale={dialog.sale} seeCosts={seeCosts} done={done} /></Modal>}
+    {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
+      <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
+    {dialog?.kind === 'conclude' && <ModalForm title={'Concluir venda #' + dialog.sale.number} label="Concluir e dar baixa" cancel="Voltar" close={close}
+      action={async () => {
+        await api('sales/' + dialog.sale.id + '/conclude', {});
+        await done('Venda concluída. As peças saíram do estoque.');
+      }}>
+      <p className="muted">Todas as peças saem do estoque agora, pelo custo médio de hoje, e a venda deixa de ser editável.</p>
+      <dl className="dl">
+        <div><dt>Cliente</dt><dd>{dialog.sale.customerName}</dd></div>
+        <div><dt>Produtos</dt><dd>{dialog.sale.items.map(item => quantity(item.quantity) + ' ' + item.symbol + ' ' + item.sku).join(', ')}</dd></div>
+        <div><dt>Total</dt><dd>{brl(dialog.sale.total)}</dd></div>
+      </dl>
+    </ModalForm>}
+    {dialog?.kind === 'delete' && <ModalForm title={'Excluir venda #' + dialog.sale.number} label="Excluir rascunho" cancel="Voltar" danger close={close}
+      action={async () => {
+        await api('sales/' + dialog.sale.id, undefined, 'DELETE');
+        await done('Rascunho excluído. As peças voltaram a ficar livres.');
+      }}>
+      <p className="muted">O rascunho de {dialog.sale.customerName} será apagado e as peças que ele segurava ficam livres. A exclusão fica registrada na auditoria.</p>
+    </ModalForm>}
+  </>;
+}
+
+function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
+  return <div className="stack">
+    <dl className="dl">
+      <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}</dd></div>
+      <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
+      {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
+      <div><dt>Pagamento</dt><dd>{sale.paymentName ?? 'Não informado'} · taxa de {sale.feePercent.replace('.', ',')}%</dd></div>
+      {sale.notes && <div><dt>Observação</dt><dd>{sale.notes}</dd></div>}
+    </dl>
+    <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
+      ...(seeCosts ? [{ label: sale.status === 'DONE' ? 'Custo' : 'Custo hoje', end: true }] : [])]}
+      rows={sale.items.map(item => [
+        <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
+        quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(number(item.quantity) * number(item.salePrice)),
+        ...(seeCosts ? [brl(item.unitCost)] : []),
+      ])} />
+    <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
+      {seeCosts && sale.result && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
+  </div>;
+}
+
+/** Creates a draft or, when one is given, edits it. Each line shows how much of the product is free for this sale. */
+function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale; seeCosts: boolean; done: (message: string) => Promise<void> }) {
+  const [rows, setRows] = useState<LineRow[]>(() => sale ? sale.items.map((item, key) => ({ key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: '' }))
+    : [blankLine(0)]);
+  const [discount, setDiscount] = useState(() => sale && Number(sale.discountPercent) > 0 ? sale.discountPercent : '');
+  const [paymentId, setPaymentId] = useState(sale?.paymentMethodId ?? '');
+  const [fee, setFee] = useState(() => sale?.customFee ? sale.feePercent : '');
+  const [notes, setNotes] = useState(sale?.notes ?? '');
+  const closePanel = useClosePanel();
+  // What this draft holds counts as free for it, and a product it holds stays listed even if nothing else is left.
+  const held = (productId: string) => number(sale?.items.find(item => item.productId === productId)?.quantity ?? '0');
+  const products = [...view.products, ...(sale?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
+    .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, quantity: '0', free: '0', salePrice: item.salePrice, currentCost: item.unitCost }))];
+  const payments = sale?.paymentMethodId && !view.paymentMethods.some(row => row.id === sale.paymentMethodId)
+    ? [...view.paymentMethods, { id: sale.paymentMethodId, name: sale.paymentName ?? 'Forma inativa', feePercent: sale.feePercent }] : view.paymentMethods;
+  const payment = payments.find(method => method.id === paymentId);
+  const estimate = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const cost = rows.reduce((sum, row) => sum + number(row.quantity) * number(products.find(item => item.id === row.productId)?.currentCost ?? '0'), 0);
+  if (!sale && !view.products.length) return <div className="info">Nenhum produto ativo tem saldo no estoque para vender.</div>;
+  return <Form label={sale ? 'Salvar alterações' : 'Salvar rascunho'} cancel="Cancelar" action={async values => {
+    const field = (name: string) => String(values.get(name) ?? '');
+    await api('sales' + (sale ? '/' + sale.id : ''), {
+      customerName: field('customerName'), customerContact: field('customerContact'), notes,
+      discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
+      items: rows.map(row => ({ productId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
+      ...(sale ? { updatedAt: sale.updatedAt } : {}),
+    }, sale ? 'PATCH' : 'POST');
+    await done(sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
+    closePanel?.();
+  }}>
+    <FormBlock title="Cliente">
+      <div className="form-grid">
+        <Field name="customerName" label="Nome" defaultValue={sale?.customerName} />
+        <Field name="customerContact" label="Contato" required={false} placeholder="Telefone, e-mail ou rede social" defaultValue={sale?.customerContact ?? undefined} />
+      </div>
+    </FormBlock>
+    <FormBlock title="Produtos" hint="Só aparecem produtos ativos com saldo. O rascunho reserva as peças, e a baixa acontece ao concluir.">
+      <ProductLines rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired
+        colors={row => {
+          const product = products.find(item => item.id === row.productId);
+          if (!product) return null;
+          const free = number(product.free) + held(product.id);
+          const unitCost = number(product.currentCost ?? '0');
+          const price = number(row.salePrice);
+          return <p className="hint">
+            Livre para esta venda: {quantity(String(free))} {product.symbol}
+            {number(row.quantity) > free && <strong role="alert"> · passa do saldo livre</strong>}
+            {seeCosts && product.currentCost && <> · custo médio {brl(unitCost)}{price > 0 && <> · margem {((price - unitCost) / price * 100).toFixed(1).replace('.', ',')}%</>}</>}
+          </p>;
+        }} />
+    </FormBlock>
+    <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
+      summary={saleSummary({ total: estimate?.total, payment: payment?.name, discount, notes })}>
+      <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={estimate} />
+      {seeCosts && estimate && cost > 0 && <p className="hint">Custo de hoje {brl(cost)} · lucro estimado {brl(Number(estimate.net) - cost)}</p>}
+      <label>Observação interna<input name="notes" maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
+    </FoldableBlock>
+  </Form>;
+}

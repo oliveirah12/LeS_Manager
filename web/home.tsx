@@ -22,13 +22,16 @@ export function Home({ identity, can, navigate }: { identity: Identity; can: (pe
   const finance = can('finance:view');
   const catalog = can('catalog:view');
   const quoting = can('quotes:operate');
+  const selling = can('sales:operate');
   const stocking = stock && can('stock:operate');
   return <>
-    {(quoting || stocking) && <PageActions>
-      {stocking && <button type="button" className={'btn' + (quoting ? ' ghost' : '')} onClick={() => navigate('stock')}>
+    {(quoting || selling || stocking) && <PageActions>
+      {stocking && <button type="button" className={'btn' + (quoting || selling ? ' ghost' : '')} onClick={() => navigate('stock')}>
         <Package size={16} aria-hidden="true" />Ir para o estoque</button>}
-      {quoting && <button type="button" className="btn" onClick={() => navigate('quotes', 'novo=1')}>
+      {quoting && <button type="button" className={'btn' + (selling ? ' secondary' : '')} onClick={() => navigate('quotes', 'novo=1')}>
         <Plus size={16} aria-hidden="true" />Novo orçamento</button>}
+      {selling && <button type="button" className="btn" onClick={() => navigate('sales', 'novo=1')}>
+        <Plus size={16} aria-hidden="true" />Nova venda</button>}
     </PageActions>}
     {stock && <StockSummary navigate={navigate} />}
     {finance && <FinanceSummary navigate={navigate} edit={can('finance:operate')} />}

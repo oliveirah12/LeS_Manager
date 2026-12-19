@@ -105,6 +105,10 @@ function Balances({ data, edit, move, configure }: {
           <span><strong>{quantity(product.quantity)}</strong> <span className="muted">{baseUnit(product).symbol}</span>
             {Number(product.reserved) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(product.reserved!)} reservado</span>}
             {product.partialOrders.length > 0 && <PartialPieces orders={product.partialOrders} symbol={baseUnit(product).symbol} />}
+            {product.draftSales.length > 0 && <span style={{ display: 'block', marginTop: 4 }}
+              title={product.draftSales.map(sale => 'Venda #' + sale.number + ': ' + quantity(sale.quantity) + ' ' + baseUnit(product).symbol).join('\n') + '\nFicam livres quando a venda é concluída ou excluída.'}>
+              <Badge tone="brand">{product.draftSales.length === 1 ? 'Segurado pela venda #' + product.draftSales[0].number
+                : 'Segurado por ' + product.draftSales.length + ' vendas'}</Badge></span>}
             {product.belowMinimum && <span style={{ display: 'block', marginTop: 4 }}><Badge tone="warn">Abaixo do mínimo</Badge></span>}</span>),
         by(product.currentCost, brl(product.currentCost)), by(product.lastPurchaseCost, <span className="muted">{brl(product.lastPurchaseCost)}
           {Number(product.lastPurchaseExpense) > 0 && <span className="hint" style={{ display: 'block' }}>+ {brl(product.lastPurchaseExpense)} de despesas</span>}
