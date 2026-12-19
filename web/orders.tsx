@@ -3,7 +3,7 @@ import { CheckCircle2, ChevronDown, Eye, FileText, Pencil, Play, Plus, RotateCcw
 import type { ColorChoice, ColoredProduct } from './color-choice';
 import { DateRangeField } from './date-range';
 import { addQuantities, decimal, duration, productsSummary, suggestedConsumption } from './format';
-import { CorrectOrder, RevisionHistory } from './order-correction';
+import { CorrectOrder, CorrectPlate, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
@@ -63,7 +63,7 @@ type Preview = PreviewTotals & {
   position: number; last: boolean; partialCost?: boolean; order: PreviewTotals | null;
   sale: (SaleValues & { feePercent: string; paymentName: string | null }) | null;
 };
-type OrderDialog = 'edit' | 'start' | 'finish' | 'replace' | 'cancel' | 'details' | 'correct' | 'pdf';
+type OrderDialog = 'edit' | 'start' | 'finish' | 'replace' | 'correctPlate' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
 const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
@@ -119,7 +119,7 @@ function OrderActions({ order, edit, correct, open }: {
     : edit && order.status === 'PRINTING' ? { kind: 'finish', label: order.slots.length > 1 ? 'Terminar placa' : 'Concluir', Icon: CheckCircle2 } as const
     : correct && order.status === 'DONE' ? { kind: 'correct', label: 'Corrigir', Icon: Wrench } as const : null;
   const cancelable = edit && (order.status === 'PLANNED' || order.status === 'PRINTING');
-  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finish' | 'replace', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+  const side = (kind: 'details' | 'pdf' | 'edit' | 'cancel' | 'finish' | 'replace' | 'correctPlate', label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' ordem ' + order.number} onClick={() => open(kind, order)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
     {next && <button type="button" className="btn secondary small order-action-next" aria-label={next.label + ' ordem ' + order.number} onClick={() => open(next.kind, order)}>
@@ -129,6 +129,7 @@ function OrderActions({ order, edit, correct, open }: {
     {edit && order.status === 'PLANNED' && side('edit', 'Editar', Pencil)}
     {edit && order.status === 'PRINTING' && waitingPlates(order).length > 0 && openPlates(order).length > 0 && side('finish', 'Terminar placa', Square)}
     {edit && order.status === 'PRINTING' && awaitingReplacement(order).length > 0 && side('replace', 'Repor peças', RotateCcw)}
+    {edit && order.status === 'PRINTING' && order.slots.some(slot => slot.finishedAt && slot.items.some(item => item.lost !== null)) && side('correctPlate', 'Corrigir placa', Wrench)}
     {cancelable && side('cancel', 'Cancelar', X)}
   </div>;
 }
@@ -226,6 +227,8 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     {dialog?.kind === 'finish' && <Modal wide title={(dialog.order.slots.length > 1 ? 'Terminar placa da ordem #' : 'Concluir ordem #') + dialog.order.number} close={() => setDialog(undefined)}>
       <FinishOrder order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {data && dialog?.kind === 'replace' && <ReplacePieces order={dialog.order} printers={data.printers} close={() => setDialog(undefined)} done={done} />}
+    {dialog?.kind === 'correctPlate' && <Modal wide title={'Corrigir placa da ordem #' + dialog.order.number} subtitle="Correção auditada de uma placa terminada." close={() => setDialog(undefined)}>
+      <CorrectPlate order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar ordem #' + dialog.order.number} label="Cancelar ordem" cancel="Voltar" danger close={() => setDialog(undefined)}
       action={async values => {
         const inputs = dialog.order.status === 'PRINTING'

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
-const { endedItems, orderClosing, plateClosing, plateShares, replacement } = require('../dist/api/production/plates.js');
+const { endedItems, orderClosing, plateClosing, plateCorrection, plateShares, replacement } = require('../dist/api/production/plates.js');
 
 const d = value => new Prisma.Decimal(value);
 const at = hour => new Date(Date.UTC(2026, 11, 20, hour));
@@ -99,4 +99,32 @@ test('a canceled order keeps what its ended plates counted, and products no plat
   const [item] = endedItems(order([ended, plate(2, '6')], '48'));
   assert.deepEqual([item.good.toFixed(), item.lost.toFixed(), item.unitCost.toFixed(), item.lossCost.toFixed()], ['3', '1', '4.7', '4.7']);
   assert.deepEqual(endedItems(order([plate(1, '4'), plate(2, '6')])), []);
+});
+
+const endedPlate = () => plate(1, '4', {
+  finishedAt: at(11), printMinutes: 120, machineCost: d(12),
+  items: [{ ...pieceRow('s1', '4'), lost: d(1), unitCost: d('4.7'), totalCost: d('18.8'), lossCost: d('4.7'), expenseCost: d(2) }],
+  inputs: [{ slotId: 's1', productId: 'jesus', inputId: 'pla', planned: d(48), used: d(48), unitCost: d('0.1') }],
+});
+const fixing = (data, slots = [endedPlate(), plate(2, '6')]) =>
+  plateCorrection(order(slots, '48'), 1, { items: [], inputs: [], ...data }, new Map([['pla', d('0.2')]]), d(1));
+const costsOf = item => [item.good, item.lost, item.unitCost, item.totalCost, item.lossCost].map(value => value.toFixed());
+
+test('a plate correction moves only what changed, so an untouched plate keeps its frozen costs', () => {
+  assert.deepEqual(costsOf(fixing({}).items[0]), ['3', '1', '4.7', '18.8', '4.7']);
+  // The lost piece was good after all: same plate cost, now on 4 pieces.
+  assert.deepEqual(costsOf(fixing({ items: [{ productId: 'jesus', lost: d(0) }] }).items[0]), ['4', '0', '4.7', '18.8', '0']);
+  // Twelve more grams leave at the current average of 0.20, and the frozen 48 g keep 0.10.
+  const more = fixing({ inputs: [{ inputId: 'pla', used: d(60) }] });
+  assert.deepEqual([more.lines[0].extra.toFixed(), more.lines[0].unitCost.toFixed(), more.items[0].totalCost.toFixed()], ['12', '0.12', '21.2']);
+  // Half the time charged: the plate's machine cost follows the minutes it froze.
+  assert.deepEqual([fixing({ printMinutes: 60 }).machineCost.toFixed(), fixing({ printMinutes: 60 }).items[0].totalCost.toFixed()], ['6', '12.8']);
+});
+
+test('a plate correction keeps the loss that a reprint depends on, and waits for a printing order', () => {
+  const reprinted = [endedPlate(), plate(2, '6'), plate(3, '1')];
+  assert.throws(() => fixing({ items: [{ productId: 'jesus', lost: d(0) }] }, reprinted), /em reposição/);
+  assert.throws(() => fixing({ items: [{ productId: 'jesus', lost: d(5) }] }), /passa das peças desta placa/);
+  assert.throws(() => plateCorrection({ ...order([endedPlate(), plate(2, '6')]), status: 'DONE' }, 1, { items: [], inputs: [] }, new Map(), d(1)), /correção técnica/);
+  assert.throws(() => fixing({}, [endedPlate(), plate(2, '6')]) && plateCorrection(order([endedPlate(), plate(2, '6')]), 2, { items: [], inputs: [] }, new Map(), d(1)), /Só uma placa terminada/);
 });

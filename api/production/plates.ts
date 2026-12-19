@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { storedDecimal } from '../shared';
-import { productionCosting, sumValues } from '../stock/cost';
+import { allocate, productionCosting, sumValues } from '../stock/cost';
+import { blendedCost } from './correction-rules';
 import { suggestedExpense } from './expenses';
 import type { LoadedOrder } from './orders';
 import { machineCostOf } from './slots';
@@ -158,4 +159,84 @@ export function replacement(order: LoadedOrder, productId: string, quantity: Pri
   return item.consumption.map(row => ({
     inputId: row.inputId, sku: row.input.sku, amount: round(row.planned.times(pieces.plus(quantity)).div(pieces)).minus(row.planned),
   }));
+}
+
+type CostedItem = {
+  productId: string; good: Prisma.Decimal; lost: Prisma.Decimal; unitCost: Prisma.Decimal | null;
+  totalCost: Prisma.Decimal; lossCost: Prisma.Decimal; expenseCost: Prisma.Decimal;
+};
+type FrozenCost = { unitCost: Prisma.Decimal | null; totalCost: Prisma.Decimal | null; lossCost: Prisma.Decimal | null; expenseCost: Prisma.Decimal | null };
+
+/**
+ * A frozen cost moved by what a correction changed. Before and after are rebuilt the same way, so only the difference reaches
+ * the stored value, and a correction that changes nothing keeps it to the last decimal.
+ */
+export function shiftedCost(stored: FrozenCost, before: CostedItem, after: CostedItem) {
+  const shift = (key: 'totalCost' | 'lossCost' | 'expenseCost') => round((stored[key] ?? before[key]).plus(after[key]).minus(before[key]));
+  return {
+    productId: after.productId, good: after.good, lost: after.lost, totalCost: shift('totalCost'), lossCost: shift('lossCost'), expenseCost: shift('expenseCost'),
+    unitCost: after.unitCost === null ? null
+      : stored.unitCost === null || before.unitCost === null ? after.unitCost : round(stored.unitCost.plus(after.unitCost).minus(before.unitCost)),
+  };
+}
+
+export type PlateFix = { printMinutes?: number; absorbLoss?: boolean; items: { productId: string; lost: Prisma.Decimal }[]; inputs: { inputId: string; used: Prisma.Decimal }[] };
+
+/**
+ * Correcting an ended plate while its order prints. More of an input leaves at the current average and less returns at the
+ * plate's frozen cost. The pieces' costs move only by what the correction changed, so the plate keeps its own expenses.
+ */
+export function plateCorrection(order: LoadedOrder, position: number, data: PlateFix, averages: Map<string, Prisma.Decimal | null>, energyRate: Prisma.Decimal) {
+  if (order.status !== 'PRINTING') throw new ConflictException('Só a placa de uma ordem em impressão é corrigida aqui. Depois da conclusão, use a correção técnica.');
+  const slot = order.slots.find(row => row.position === position);
+  if (!slot) throw new NotFoundException('Placa não encontrada.');
+  if (!slot.finishedAt || !slot.items.some(item => item.lost !== null)) throw new ConflictException('Só uma placa terminada, com peças, pode ser corrigida.');
+  if (data.items.some(row => !slot.items.some(item => item.productId === row.productId))) throw new BadRequestException('Produto fora desta placa.');
+  if (data.inputs.some(row => !slot.inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora desta placa.');
+  const lines = [...new Set(slot.inputs.map(row => row.inputId))].map(inputId => {
+    const rows = slot.inputs.filter(row => row.inputId === inputId);
+    const before = sumValues(rows.map(row => row.used));
+    const typed = data.inputs.find(row => row.inputId === inputId);
+    const target = typed ? storedDecimal(typed.used) : before;
+    const extra = target.minus(before);
+    const frozen = rows[0].unitCost;
+    return {
+      inputId, rows, before, target, extra, frozen, unitCost: blendedCost(before, frozen, extra, averages.get(inputId) ?? null),
+      split: extra.eq(0) ? rows.map(row => row.used) : allocate(target, rows.map(row => row.planned)),
+    };
+  });
+  const familyOf = (inputId: string) => order.items.flatMap(item => item.consumption).find(row => row.inputId === inputId)!.input.unit.familyId;
+  const costingRows = (cost: (line: typeof lines[number]) => Prisma.Decimal | null) => lines.flatMap(line => line.rows.map(row => ({
+    productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: familyOf(row.inputId), unitCost: cost(line),
+  })));
+  const items = slot.items.map(piece => {
+    const typed = data.items.find(row => row.productId === piece.productId);
+    const lost = typed ? storedDecimal(typed.lost) : piece.lost!;
+    const item = order.items.find(row => row.productId === piece.productId)!;
+    if (lost.gt(piece.quantity)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa das peças desta placa.');
+    // Pieces already back on a plate for reprinting keep the loss that justified them.
+    const lostElsewhere = sumValues(order.slots.filter(row => row.id !== slot.id)
+      .flatMap(row => row.items.filter(other => other.productId === piece.productId && other.lost !== null).map(other => other.lost!)));
+    const reprinted = platePieces(order, piece.productId).minus(item.planned);
+    if (lostElsewhere.plus(lost).lt(reprinted)) {
+      throw new BadRequestException('Já há ' + reprinted.toFixed() + ' de ' + item.product.sku + ' em reposição, então a perda não fica abaixo disso.');
+    }
+    return { productId: piece.productId, planned: piece.quantity, lost };
+  });
+  const printMinutes = data.printMinutes ?? slot.printMinutes ?? 0;
+  const storedMachine = slot.machineCost ?? zero;
+  const machineCost = printMinutes === slot.printMinutes ? storedMachine
+    : slot.printMinutes ? round(storedMachine.times(printMinutes).div(slot.printMinutes)) : machineCostOf(slot.printer, energyRate, printMinutes);
+  const absorbLoss = data.absorbLoss ?? slot.absorbLoss;
+  const expenses = [{ inputId: null, value: sumValues(slot.items.map(item => item.expenseCost ?? zero)) }];
+  const before = productionCosting({
+    items: slot.items.map(piece => ({ productId: piece.productId, planned: piece.quantity, lost: piece.lost! })),
+    rows: costingRows(line => line.frozen), used: new Map(lines.map(line => [line.inputId, line.before])), machineCost: storedMachine, absorbLoss: slot.absorbLoss, expenses,
+  });
+  const after = productionCosting({
+    items, rows: costingRows(line => line.unitCost), used: new Map(lines.map(line => [line.inputId, line.target])), machineCost, absorbLoss, expenses,
+  });
+  const costs = slot.items.map(piece => shiftedCost(piece,
+    before.items.find(row => row.productId === piece.productId)!, after.items.find(row => row.productId === piece.productId)!));
+  return { slot, lines, printMinutes, machineCost, absorbLoss, items: costs };
 }

@@ -16,6 +16,7 @@ const controllers = [
   require('../dist/api/files/files.js').PendingUploadController,
   require('../dist/api/finance/finance.js').FinanceController,
   require('../dist/api/production/corrections.js').ProductionCorrectionController,
+  require('../dist/api/production/plate-corrections.js').PlateCorrectionController,
   require('../dist/api/production/orders.js').ProductionOrderController,
   require('../dist/api/production/payments.js').PaymentMethodController,
   require('../dist/api/production/production.js').ProductionController,

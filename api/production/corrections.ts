@@ -11,6 +11,7 @@ import { allocate, averageCost, printerHourCost, productionCosting, sumValues } 
 import { StockService } from '../stock/stock';
 import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } from './correction-rules';
 import { suggestedExpense } from './expenses';
+import { shiftedCost } from './plates';
 import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder } from './orders';
 import { orderSale, saleFields } from './sale';
 
@@ -54,6 +55,30 @@ function snapshotOf(order: LoadedOrder): Snapshot {
       'Custo da máquina': text(order.machineCost), 'Custo das despesas': text(order.expenseCost), 'Custo total': text(order.totalCost), 'Custo da perda': text(order.lossCost),
       'Custo por peça': order.items.map(item => item.product.sku + ': ' + (text(item.unitCost) ?? '—')).sort(),
     },
+  };
+}
+
+/**
+ * Each plate froze its own costs, which one costing of the whole order cannot rebuild. The order is rebuilt as it was stored
+ * and only the difference the correction makes moves the frozen values, so an untouched order keeps them to the last decimal.
+ */
+function platesKept(
+  order: LoadedOrder, inputs: ReturnType<typeof orderInputs>, recomputed: ReturnType<typeof productionCosting>,
+  costingRows: (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => Parameters<typeof productionCosting>[0]['rows'],
+) {
+  const stored = productionCosting({
+    items: order.items.map(item => ({ productId: item.productId, planned: item.planned, lost: item.lost! })),
+    used: new Map(inputs.map(input => [input.inputId, input.used ?? new Prisma.Decimal(0)])),
+    machineCost: order.machineCost!, absorbLoss: order.absorbLoss, rows: costingRows(row => row.unitCost),
+    expenses: order.expenses.map(row => ({ inputId: row.source === 'INPUT' ? row.inputId : null, value: row.value })),
+  });
+  const shift = (key: 'totalCost' | 'lossCost' | 'expenseCost') => (order[key] ?? stored[key]).plus(recomputed[key]).minus(stored[key]).toDecimalPlaces(12);
+  return {
+    ...recomputed, totalCost: shift('totalCost'), lossCost: shift('lossCost'), expenseCost: shift('expenseCost'),
+    items: recomputed.items.map(item => {
+      const frozen = order.items.find(row => row.productId === item.productId)!;
+      return { ...item, ...shiftedCost(frozen, stored.items.find(row => row.productId === item.productId)!, item) };
+    }),
   };
 }
 
@@ -177,13 +202,14 @@ export class ProductionCorrectionService {
       if (lost.gt(item.planned)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
       return { productId: item.productId, planned: item.planned, lost };
     });
-    const costing = productionCosting({
-      items, used, machineCost, absorbLoss,
-      rows: order.items.flatMap(item => item.consumption.map(row => ({
-        productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: row.input.unit.familyId, unitCost: unitCosts.get(row.inputId) ?? null,
-      }))),
+    const costingRows = (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => order.items.flatMap(item => item.consumption.map(row => ({
+      productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: row.input.unit.familyId, unitCost: cost(row),
+    })));
+    const recomputed = productionCosting({
+      items, used, machineCost, absorbLoss, rows: costingRows(row => unitCosts.get(row.inputId) ?? null),
       expenses: [...inputExpenses.map(row => ({ inputId: row.inputId, value: row.value })), ...manual.map(row => ({ inputId: null, value: row.value }))],
     });
+    const costing = order.slots.length > 1 ? platesKept(order, inputs, recomputed, costingRows) : recomputed;
 
     // Pieces: the difference moves stock, and a change in unit cost reaches the average only for what is still there.
     const averages = new Map<string, Prisma.Decimal | null>();

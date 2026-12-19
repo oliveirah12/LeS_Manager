@@ -19,6 +19,7 @@ import { BankConnectionService } from './finance/connection';
 import { FinanceController, FinanceService } from './finance/finance';
 import { HealthController } from './health';
 import { ProductionCorrectionController, ProductionCorrectionService } from './production/corrections';
+import { PlateCorrectionController, PlateCorrectionService } from './production/plate-corrections';
 import { ProductionOrderController, ProductionOrderService } from './production/orders';
 import { PaymentMethodController, PaymentMethodService } from './production/payments';
 import { ProductionController, ProductionService } from './production/production';
@@ -56,8 +57,8 @@ class StockModule {}
 class FinanceModule {}
 
 @Module({
-  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, ProductionOrderController, PaymentMethodController],
-  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PaymentMethodService],
+  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, ProductionOrderController, PaymentMethodController],
+  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PaymentMethodService],
   exports: [ProductionOrderService],
 })
 class ProductionModule {}

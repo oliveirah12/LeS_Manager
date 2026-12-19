@@ -169,3 +169,70 @@ export function RevisionHistory({ orderId, seeCosts }: { orderId: string; seeCos
     </div>)}
   </>;
 }
+
+type PlateMove = { productId: string; sku: string; name: string; kind: Move['kind']; quantity: string; unitCost?: string | null };
+
+/** An ended plate is corrected while its order prints. Only what changed is sent, and the difference moves stock as an adjustment. */
+export function CorrectPlate({ order, seeCosts, done }: { order: Order; seeCosts: boolean; done: (text: string) => Promise<void> }) {
+  const ended = order.slots.filter(slot => slot.finishedAt && slot.items.some(item => item.lost !== null));
+  const [position, setPosition] = useState(ended[ended.length - 1]?.position);
+  const [review, setReview] = useState<{ payload: Values; preview: { before: Values; after: Values; moves: PlateMove[] } }>();
+  const closePanel = useClosePanel();
+  const slot = ended.find(row => row.position === position);
+  if (!slot) return <p className="muted">Nenhuma placa terminada para corrigir.</p>;
+  const path = 'production/orders/' + order.id + '/slots/' + slot.position + '/correction';
+  const symbol = (productId: string) => order.items.find(item => item.productId === productId)?.symbol ?? order.inputs.find(input => input.inputId === productId)?.symbol ?? '';
+  const inputs = [...new Set(slot.inputs.map(row => row.inputId))].map(inputId => ({
+    inputId, sku: order.inputs.find(input => input.inputId === inputId)?.sku ?? inputId,
+    used: slot.inputs.filter(row => row.inputId === inputId).reduce((sum, row) => sum + Number(row.used ?? 0), 0),
+  }));
+  return <>
+    <div hidden={!!review} className="stack">
+      {ended.length > 1 && <Select name="plate" label="Placa" defaultValue={String(position)} onChange={value => { setPosition(Number(value)); setReview(undefined); }}
+        options={ended.map(row => ({ id: String(row.position), name: 'Placa ' + row.position + ' · terminada ' + dateTime(row.finishedAt!) }))} />}
+      <Form key={slot.position} label="Conferir correção" action={async values => {
+        const minutes = typed(values.get('printMinutes'));
+        const payload: Values = {
+          reason: String(values.get('reason') ?? '').trim(),
+          ...(minutes && Number(minutes) !== slot.printMinutes ? { printMinutes: Number(minutes) } : {}),
+          ...(values.has('absorbLoss') !== slot.absorbLoss ? { absorbLoss: values.has('absorbLoss') } : {}),
+          items: slot.items.filter(item => changed(String(values.get('lost' + item.productId) ?? ''), item.lost))
+            .map(item => ({ productId: item.productId, lost: typed(values.get('lost' + item.productId)) || '0' })),
+          inputs: inputs.filter(input => changed(String(values.get('used' + input.inputId) ?? ''), String(input.used)))
+            .map(input => ({ inputId: input.inputId, used: typed(values.get('used' + input.inputId)) || '0' })),
+        };
+        setReview({ payload, preview: await api(path + '/preview', payload) });
+      }}>
+        <p className="hint">A ordem ainda está em impressão. A diferença vira uma correção de produção no estoque, e o motivo fica na auditoria.</p>
+        <Field name="reason" label="Motivo" />
+        <h3>Peças perdidas</h3>
+        <div className="form-grid">{slot.items.map(item => {
+          const product = order.items.find(row => row.productId === item.productId);
+          return <Field key={item.productId} name={'lost' + item.productId} label={(product?.sku ?? '') + ' perdidas (' + symbol(item.productId) + ')'} inputMode="decimal"
+            required={false} defaultValue={item.lost ?? '0'} hint={'De ' + quantity(item.quantity) + ' nesta placa'} />;
+        })}</div>
+        <h3>Consumo real</h3>
+        <div className="form-grid">{inputs.map(input => <Field key={input.inputId} name={'used' + input.inputId} label={input.sku + ' (' + symbol(input.inputId) + ')'}
+          inputMode="decimal" defaultValue={String(input.used)} />)}</div>
+        <Field name="printMinutes" label="Tempo cobrado (min)" inputMode="numeric" required={false} defaultValue={slot.printMinutes === null ? '' : String(slot.printMinutes)} />
+        <label className="check"><input name="absorbLoss" type="checkbox" defaultChecked={slot.absorbLoss} />Embutir a perda no custo das peças boas</label>
+      </Form>
+    </div>
+    {review && <div className="stack">
+      <h3>{'O que muda na placa ' + slot.position}</h3>
+      <Differences before={review.preview.before} after={review.preview.after} />
+      <h3>Compensação no estoque</h3>
+      {review.preview.moves.length === 0 ? <p className="muted">Nenhuma movimentação de quantidade.</p> : <Table responsive={false}
+        columns={['Produto', 'Tipo', { label: 'Quantidade', end: true }, ...(seeCosts ? [{ label: 'Custo unitário', end: true }] : [])]}
+        rows={review.preview.moves.map(row => [
+          by(row.name, <Title name={row.name} code={row.sku} />), row.kind === 'PRODUCTION_ADJUST_IN' ? 'Entrada' : 'Saída',
+          by(row.quantity, quantity(row.quantity) + ' ' + symbol(row.productId)), ...(seeCosts ? [by(row.unitCost, brl(row.unitCost))] : []),
+        ])} />}
+      <Form label="Confirmar correção" extra={<button type="button" className="btn secondary" onClick={() => setReview(undefined)}>Voltar</button>} action={async () => {
+        await api(path, review.payload);
+        await done('Placa ' + slot.position + ' corrigida.');
+        closePanel?.();
+      }} />
+    </div>}
+  </>;
+}
