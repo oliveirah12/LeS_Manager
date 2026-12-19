@@ -6,6 +6,8 @@ import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './
 import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
 import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
+import { RecipeEditor } from './quote-recipe';
+import { RecipeDraft, recipeDraft, recipePayload, withDraft } from './recipe-draft';
 import { api, dateTime, Field, FoldableBlock, Form, FormBlock, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
@@ -28,6 +30,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const [rows, setRows] = useState<LineRow[]>(() => quote ? quote.items.map((item, key) => ({
     key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent ?? '',
   })) : [blankLine(0)]);
+  // Edited recipes by product. Only the ones touched here are sent, so a saved recipe stays exactly as it was.
+  const [recipes, setRecipes] = useState<Record<string, RecipeDraft | null>>(() =>
+    Object.fromEntries((quote?.items ?? []).flatMap(item => item.recipe ? [[item.productId, recipeDraft(item.recipe)]] : [])));
+  const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [brands, setBrands] = useState<Record<string, string>>(() =>
     Object.fromEntries((quote?.colors ?? []).flatMap(color => color.brand ? [[color.id, color.brand.id]] : [])));
   const [details, setDetails] = useState<DetailRow[]>(() => (quote?.details ?? []).map((row, key) => ({ key, ...row })));
@@ -50,7 +56,12 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     ? [...view.paymentMethods, { id: quote.paymentMethodId, name: quote.paymentName ?? 'Forma inativa', feePercent: quote.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(quote?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
     .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent }))];
-  const selections = colorSelections(rows, view.products, view.colors, brands);
+  const colored = view.products.map(product => withDraft(product, recipes[product.id]));
+  const selections = colorSelections(rows, colored, view.colors, brands);
+  // Frozen lines may name an input that has since left the active list.
+  const recipeInputs = [...view.inputs, ...(quote?.items ?? []).flatMap(item => item.recipe?.inputs ?? [])
+    .filter((row, index, list) => !view.inputs.some(input => input.id === row.inputId) && list.findIndex(other => other.inputId === row.inputId) === index)
+    .map(row => ({ id: row.inputId, sku: row.sku, name: row.name, symbol: row.symbol }))];
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
   const plateProducts = rows.flatMap(row => {
@@ -77,6 +88,9 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       items: rows.map(row => ({
         productId: row.productId, quantity: row.quantity, salePrice: row.salePrice.trim(),
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
+        ...(seeCosts && touched.has(row.productId) ? {
+          recipe: recipes[row.productId] ? recipePayload(recipes[row.productId]!, products.find(item => item.id === row.productId)?.sku ?? '') : null,
+        } : {}),
       })),
     }, quote ? 'PATCH' : 'POST');
     await done(quote ? 'Orçamento atualizado.' : 'Orçamento criado.');
@@ -95,12 +109,17 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     <FormBlock title="Produtos e cores">
       <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired
         colors={(row, label) => {
-          const product = view.products.find(item => item.id === row.productId);
+          const product = colored.find(item => item.id === row.productId);
           const own = selections.filter(({ color }) => product?.colors?.some(item => item.id === color.id));
-          return <ProductColors product={label} lines={selectionLines(own)}>
-            <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
-              hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
-          </ProductColors>;
+          return <>
+            <ProductColors product={label} lines={selectionLines(own)}>
+              <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
+                hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
+            </ProductColors>
+            {seeCosts && <RecipeEditor product={label} draft={recipes[row.productId] ?? null} base={product?.recipe} wastePercent={product?.wastePercent}
+              inputs={recipeInputs.filter(input => !rows.some(other => other.productId === input.id))} colors={view.colors}
+              change={draft => { setRecipes(items => ({ ...items, [row.productId]: draft })); setTouched(items => new Set(items).add(row.productId)); }} />}
+          </>;
         }} />
     </FormBlock>
     <FoldableBlock title="Detalhes para o cliente" filled={details.length > 0} hint="Linhas livres da tabela do PDF, como tamanho e personalização."

@@ -657,3 +657,15 @@ test('quotes brought into an order replace the previous ones and keep what was t
   assert.equal(new Set([...none.rows, ...none.expenses, ...none.extras].map(row => row.key)).size, 4);
   assert.equal(none.plates.length, 1);
 });
+
+test('an edited recipe replaces the exact inputs and colors the brand choice sees, and blank lines never reach the API', () => {
+  const { recipeDraft, recipePayload, withDraft } = load('../web/recipe-draft.ts', __filename);
+  const draft = recipeDraft({ inputs: [{ inputId: 'ring', quantity: '1' }], colors: [{ colorInputId: 'red', quantity: '20' }] });
+  const product = { id: 'jesus', name: 'Mini Jesus', wastePercent: '10', exactInputIds: ['bag'], colors: [{ id: 'white', needed: '5' }] };
+  assert.deepEqual(withDraft(product, draft), { ...product, exactInputIds: ['ring'], colors: [{ id: 'red', needed: '22' }] });
+  assert.equal(withDraft(product, null), product);
+  assert.deepEqual(recipePayload({ ...draft, colors: [{ key: 0, colorInputId: 'red', quantity: '2,5' }] }, 'JESUS').colors, [{ colorInputId: 'red', quantity: '2.5' }]);
+  assert.throws(() => recipePayload({ inputs: [], colors: [] }, 'JESUS'), /pelo menos um insumo ou uma cor/);
+  assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: '', quantity: '1' }], colors: [] }, 'JESUS'), /Escolha o insumo ou a cor/);
+  assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: 'ring', quantity: '0' }], colors: [] }, 'JESUS'), /maiores que zero/);
+});

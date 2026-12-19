@@ -1,4 +1,5 @@
 import type { BrandOption, ColorChoice, ColoredProduct } from './color-choice';
+import type { RecipeLines } from './recipe-draft';
 
 export type QuoteStatus = 'DRAFT' | 'SENT' | 'APPROVED' | 'REJECTED';
 export type QuoteAction = 'edit' | 'send' | 'approve' | 'reject' | 'delete';
@@ -6,6 +7,8 @@ export type QuoteDetail = { label: string; value: string };
 /** Margins, budget and result only come with stock:view. */
 export type QuoteItem = {
   productId: string; sku: string; name: string; symbol: string; imageFileId: string | null; colors: string[]; quantity: string; salePrice: string; total: string; marginPercent?: string | null;
+  /** The recipe edited for this quote, with stock:view. Null follows the registered recipe. */
+  recipe?: { inputs: { inputId: string; sku: string; name: string; symbol: string; quantity: string }[]; colors: { colorInputId: string; label: string; quantity: string }[] } | null;
 };
 export type QuoteBudget = {
   machineCost: string; expenseCost: string; materialCost: string; totalCost: string; partialCost: boolean; missingCost: string[];
@@ -37,5 +40,6 @@ export type QuotesView = {
   colors: ColorChoice[];
   /** Active inputs that can be extras. */
   inputs: { id: string; sku: string; name: string; symbol: string }[];
-  products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null })[];
+  /** The registered recipe and waste come with stock:view, to start an edited recipe. */
+  products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null; wastePercent?: string; recipe?: RecipeLines })[];
 };

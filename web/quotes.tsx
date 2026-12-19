@@ -281,7 +281,10 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       rows={quote.items.map(item => {
         const estimate = budget?.items.find(row => row.productId === item.productId);
         return [
-          by(item.name, <Title name={item.name} code={item.sku} />), by(item.quantity, quantity(item.quantity) + ' ' + item.symbol), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
+          by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
+            ...item.recipe.inputs.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.recipe.colors.map(row => row.label + ' ' + quantity(row.quantity)),
+          ].join(' · ')} por peça</span>}</span>),
+          by(item.quantity, quantity(item.quantity) + ' ' + item.symbol), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
           ...(budget ? [
             by(estimate?.pricedCost, '≈ ' + brl(estimate?.pricedCost)),
             by(estimate?.suggestedPrice, estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'),

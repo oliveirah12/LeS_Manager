@@ -95,7 +95,7 @@ const kitValues = (kit: AuditedKit) => ({
 const kitAudit = { components: { include: { product: { select: { sku: true } } } } } as const;
 const productUsage = {
   _count: { select: {
-    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
+    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
   } },
 } as const;
 const kitUsage = { _count: { select: { movements: true } } } as const;
@@ -103,10 +103,11 @@ const kitUsage = { _count: { select: { movements: true } } } as const;
 /** Why a product is in use. Such a product cannot be deleted or moved to another unit family. */
 function productBlock(usage: {
   movements: number; kitComponents: number; inventoryRows: number; recipe: number; colorRecipe: number; usedInRecipes: number; productionItems: number; productionInputs: number; replacedInputs: number; quoteItems: number; quoteColors: number;
+  quoteExtras?: number; quoteRecipes?: number;
 }) {
   if (usage.movements) return 'O produto tem movimentações no histórico.';
   if (usage.productionItems || usage.productionInputs || usage.replacedInputs) return 'O produto consta em ordens de produção.';
-  if (usage.quoteItems || usage.quoteColors) return 'O produto consta em orçamentos.';
+  if (usage.quoteItems || usage.quoteColors || usage.quoteExtras || usage.quoteRecipes) return 'O produto consta em orçamentos.';
   if (usage.kitComponents) return 'O produto compõe um kit.';
   if (usage.inventoryRows) return 'O produto consta em inventário confirmado.';
   if (usage.recipe || usage.colorRecipe) return 'O produto tem ficha técnica.';

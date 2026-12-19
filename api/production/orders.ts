@@ -12,7 +12,7 @@ import { allocate, printerHourCost, productionBudget, salePricing, sumValues } f
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
-import { approveIntoOrder } from '../quotes/import';
+import { approveIntoOrder, importedRecipes } from '../quotes/import';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
@@ -440,7 +440,7 @@ export class ProductionOrderService {
 
   create(data: OrderCreate, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
-      const order = await this.createIn(tx, data, userId, seeCosts);
+      const order = await this.createIn(tx, data, userId, seeCosts, await importedRecipes(tx, data.quoteIds));
       const numbers = await approveIntoOrder(tx, data.quoteIds, order.id);
       if (numbers.length) auditChange(null, { 'Orçamentos aprovados': numbers.map(number => '#' + number) });
       return { ...order, quotes: numbers };
@@ -448,14 +448,18 @@ export class ProductionOrderService {
   }
 
   /** Runs inside the caller's transaction, so an approved quote and its order are saved together or not at all. */
-  async createIn(tx: Prisma.TransactionClient, data: Omit<OrderCreate, 'quoteIds'>, userId: string, seeCosts: boolean) {
+  /** `recipes` are recipes edited in the quotes, which replace the registered ones of their products. */
+  async createIn(
+    tx: Prisma.TransactionClient, data: Omit<OrderCreate, 'quoteIds'>, userId: string, seeCosts: boolean,
+    recipes = new Map<string, Pick<RecipeProduct, 'recipe' | 'colorRecipe'>>(),
+  ) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Inclua cada produto apenas uma vez.');
     const slots = slotsOf(data);
     const printers = await this.requireSlots(tx, slots);
     const printer = printers.find(row => row.id === slots[0].printerId)!;
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
-    const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
+    const products = (await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude })).map(product => ({ ...product, ...recipes.get(product.id) }));
     const brands = await brandPicker(tx, products, data.colorBrands);
     const plates = plateContents(slots, plateProducts(data.items, products));
     const extras = await requireExtras(tx, data.extraInputs, ids);

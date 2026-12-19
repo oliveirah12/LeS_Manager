@@ -705,3 +705,6 @@ input.check:focus-visible { box-shadow: 0 0 0 3px var(--brand-soft); border-colo
 }
 .partial-popover:popover-open { display: flex; }
 .partial-popover ul { margin: 0; padding-left: 18px; }
+
+.recipe-editor { gap: 8px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
+.recipe-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

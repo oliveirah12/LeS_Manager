@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req, StreamableFile,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req, StreamableFile,
 } from '@nestjs/common';
 import { Prisma, QuoteStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -18,12 +18,12 @@ import { InputUse, suggestedExpense } from '../production/expenses';
 import { allocateExtras, allocationNames, extraInputsField, requireExtras } from '../production/extras';
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { plateContents, quoteSlotRows, quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slotValues } from '../production/slots';
-import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
+import { manualExpenses, minutesField, ProductionOrderService, RecipeProduct, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
-import { mergeQuotes } from './import';
+import { mergeQuotes, sharedRecipes } from './import';
 import { addDays, quoteActions, QuoteAction, quoteBlock, quoteStatusNames } from './rules';
 
 const detailField = z.object({
@@ -49,7 +49,14 @@ export const quoteFields = z.object({
   printerId: idField.optional(),
   notes: optionalText(500),
   ...saleFields,
-  items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive, marginPercent: marginField.nullable().optional() })).min(1).max(50),
+  items: z.array(z.object({
+    productId: idField, quantity: positive, salePrice: positive, marginPercent: marginField.nullable().optional(),
+    /** A recipe for this quote only, per piece and before waste. Left out on an edit it stays as it was, and null returns to the registered one. */
+    recipe: z.object({
+      inputs: z.array(z.object({ inputId: idField, quantity: positive })).max(100).default([]),
+      colors: z.array(z.object({ colorInputId: idField, quantity: positive })).max(50).default([]),
+    }).refine(recipe => recipe.inputs.length + recipe.colors.length > 0, 'A ficha personalizada precisa de pelo menos um insumo ou uma cor.').nullable().optional(),
+  })).min(1).max(50),
   manualExpenses: manualExpenses.default([]),
   /** Left out on an edit, the quote keeps its brands. */
   colorBrands: colorBrandsField.optional(),
@@ -84,7 +91,15 @@ const quotedProduct = {
 } as const;
 const quoteInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } },
-  expenses: { orderBy: { title: 'asc' } }, items: { orderBy: { productId: 'asc' }, include: { product: quotedProduct } },
+  expenses: { orderBy: { title: 'asc' } },
+  items: {
+    orderBy: { productId: 'asc' },
+    include: {
+      product: quotedProduct,
+      recipeInputs: { orderBy: { inputId: 'asc' }, include: { input: { include: productInclude } } },
+      recipeColors: { orderBy: { colorInputId: 'asc' }, include: { colorInput: { select: colorLabelSelect } } },
+    },
+  },
   colorBrands: { orderBy: { colorInputId: 'asc' }, include: { input: { select: memberSelect } } },
   slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } } } },
   inputs: {
@@ -94,6 +109,24 @@ const quoteInclude = {
 } as const;
 type LoadedQuote = Prisma.QuoteGetPayload<{ include: typeof quoteInclude }>;
 type Detail = z.infer<typeof detailField>;
+type QuoteItemRow = LoadedQuote['items'][number];
+type ProductRecipe = Pick<RecipeProduct, 'recipe' | 'colorRecipe'>;
+
+const customRecipe = (item: Pick<QuoteItemRow, 'recipeInputs' | 'recipeColors'>) => item.recipeInputs.length + item.recipeColors.length > 0;
+/**
+ * The quote with each product priced by the recipe it will produce: the one edited for the quote, frozen as it was saved,
+ * or the registered one, which still follows the catalog until the approval. Everything after the load reads only this.
+ */
+const withRecipes = (quote: LoadedQuote): LoadedQuote => ({
+  ...quote,
+  items: quote.items.map(item => customRecipe(item) ? { ...item, product: { ...item.product, recipe: item.recipeInputs, colorRecipe: item.recipeColors } } : item),
+});
+/** The edited recipes of a quote, as the order reads a product's recipe. */
+const editedRecipes = (quote: LoadedQuote) => new Map<string, ProductRecipe>(quote.items.filter(customRecipe)
+  .map(item => [item.productId, { recipe: item.recipeInputs, colorRecipe: item.recipeColors }]));
+const recipeText = (item: QuoteItemRow) => [
+  ...item.recipeInputs.map(row => row.input.sku + ' × ' + row.quantity.toFixed()), ...item.recipeColors.map(row => colorLabel(row.colorInput) + ' × ' + row.quantity.toFixed()),
+].join(', ');
 
 const day = (value: Date) => value.toISOString().slice(0, 10);
 const brazilToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
@@ -210,7 +243,15 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), imageFileId: item.product.imageFileId,
       // Only the names, which the customer may read. Brands never travel with the item.
       colors: [...new Set(item.product.colorRecipe.map(row => row.colorInput.color.name))].sort((a, b) => a.localeCompare(b, 'pt-BR')),
-      quantity: item.quantity, salePrice: item.salePrice, total: item.quantity.times(item.salePrice).toDecimalPlaces(12), ...(seeCosts ? { marginPercent: item.marginPercent } : {}),
+      quantity: item.quantity, salePrice: item.salePrice, total: item.quantity.times(item.salePrice).toDecimalPlaces(12),
+      // What one piece takes is as sensitive as the balance, so the edited recipe needs stock:view too.
+      ...(seeCosts ? {
+        marginPercent: item.marginPercent,
+        recipe: customRecipe(item) ? {
+          inputs: item.recipeInputs.map(row => ({ inputId: row.inputId, sku: row.input.sku, name: row.input.name, symbol: symbolOf(row.input), quantity: row.quantity })),
+          colors: item.recipeColors.map(row => ({ colorInputId: row.colorInputId, label: colorLabel(row.colorInput), quantity: row.quantity })),
+        } : null,
+      } : {}),
     })),
     colors: quoteColors(quote, seeCosts, pricing),
     expenses: quote.expenses.map(row => ({ title: row.title, value: row.value })),
@@ -230,6 +271,7 @@ const quoteValues = (quote: LoadedQuote) => ({
   'Início previsto': quote.plannedStart?.toISOString() ?? null, Validade: day(quote.validUntil),
   Impressora: quote.printer.name, Placas: slotValues(quote.slots), 'Observação': quote.notes,
   Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
+  'Fichas personalizadas': quote.items.filter(customRecipe).map(item => item.product.sku + ': ' + recipeText(item)),
   'Marcas por cor': quote.items.flatMap(item => item.product.colorRecipe.map(row => row.colorInput))
     .flatMap(color => quote.colorBrands.filter(row => row.colorInputId === color.id).map(row => colorLabel(color) + ': ' + row.input.sku))
     .filter((line, index, lines) => lines.indexOf(line) === index).sort(),
@@ -269,28 +311,35 @@ export class QuoteService {
     auditContext({ 'Orçamento': quote.number });
     const block = action && quoteBlock(quote.status, action);
     if (block) throw new ConflictException(block);
-    return quote;
+    return withRecipes(quote);
   }
 
   async overview(filters: QuoteList, seeCosts: boolean) {
     const { page, sort } = filters;
     const term = filters.search ? orderSearch(filters.search) : null;
     const where = quoteWhere(filters, term && { text: filters.search!, number: term.number, productIds: await matchingProductIds(this.db, term.pattern) });
-    const [quotes, total, printers, paymentMethods, products, company, inputs] = await Promise.all([
-      this.db.quote.findMany({ where, include: quoteInclude, orderBy: quoteOrder(sort), skip: (page - 1) * quotePageSize, take: quotePageSize }),
+    const [quotes, total, printers, paymentMethods, products, company, inputs, allColors] = await Promise.all([
+      this.db.quote.findMany({ where, include: quoteInclude, orderBy: quoteOrder(sort), skip: (page - 1) * quotePageSize, take: quotePageSize }).then(rows => rows.map(withRecipes)),
       this.db.quote.count({ where }),
       this.db.printer.findMany({ where: { active: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
       this.db.paymentMethod.findMany({ where: { active: true }, select: { id: true, name: true, feePercent: true }, orderBy: { name: 'asc' } }),
       // Only what an approval can turn into an order: active manufactured products with a recipe.
       this.db.product.findMany({
         where: { active: true, type: { isManufactured: true }, OR: [{ recipe: { some: {} } }, { colorRecipe: { some: {} } }] },
-        select: { id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...colorChoiceSelect, ...productInclude }, orderBy: { sku: 'asc' },
+        select: {
+          id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...colorChoiceSelect, ...productInclude,
+          recipe: { select: { inputId: true, quantity: true } },
+        },
+        orderBy: { sku: 'asc' },
       }),
       this.db.companySettings.findUniqueOrThrow({ where: { id: 'default' }, select: { quoteValidityDays: true } }),
       // What can be an extra input: any active input. The panel leaves out the products of the quote itself.
       this.db.product.findMany({ where: { active: true, type: { isInput: true } }, select: { id: true, sku: true, name: true, ...productInclude }, orderBy: { sku: 'asc' } }),
+      // Every color can enter an edited recipe, so each one comes with its brands.
+      this.db.colorInput.findMany({ select: colorLabelSelect }),
     ]);
-    const [pricing, colors] = await Promise.all([quotePricing(this.db, quotes), colorChoices(this.db, products, seeCosts)]);
+    const everyColor = { wastePercent: new Prisma.Decimal(0), recipe: [], colorRecipe: allColors.map(colorInput => ({ quantity: new Prisma.Decimal(0), colorInput })) };
+    const [pricing, colors] = await Promise.all([quotePricing(this.db, quotes), colorChoices(this.db, [...products, everyColor], seeCosts)]);
     return {
       colors,
       quotes: quotes.map(quote => presentQuote(quote, seeCosts, pricing)),
@@ -299,7 +348,14 @@ export class QuoteService {
       products: products.map(product => ({
         id: product.id, sku: product.sku, name: product.name, symbol: symbolOf(product), printMinutes: product.printMinutes, salePrice: product.salePrice,
         ...productColors(product, seeCosts),
-        ...(seeCosts ? { marginPercent: product.marginPercent } : {}),
+        // The registered recipe starts the editor of a quote's recipe, so it follows the same permission.
+        ...(seeCosts ? {
+          marginPercent: product.marginPercent, wastePercent: product.wastePercent,
+          recipe: {
+            inputs: product.recipe.map(row => ({ inputId: row.inputId, quantity: row.quantity })),
+            colors: product.colorRecipe.map(row => ({ colorInputId: row.colorInput.id, quantity: row.quantity })),
+          },
+        } : {}),
       })),
     };
   }
@@ -321,18 +377,24 @@ export class QuoteService {
       if (!method) throw new NotFoundException('Forma de pagamento não encontrada.');
       if (!method.active && paymentMethodId !== current?.paymentMethodId) throw new ConflictException('Escolha uma forma de pagamento ativa.');
     }
-    const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
+    if (!seeCosts && data.items.some(item => item.recipe !== undefined)) throw new ForbiddenException('Personalizar a ficha técnica exige acesso aos custos.');
+    const recipes = await this.recipes(tx, data, current);
+    const products = (await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude }))
+      .map(product => ({ ...product, ...recipes.get(product.id) }));
     const items = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       if (!current?.items.some(row => row.productId === product.id)) requireRecipe(product);
       const before = current?.items.find(row => row.productId === product.id);
+      const recipe = recipes.get(product.id);
       return {
         productId: product.id, quantity: storedDecimal(item.quantity), salePrice: storedDecimal(item.salePrice),
+        recipeInputs: { create: recipe?.recipe.map(row => ({ inputId: row.inputId, quantity: storedDecimal(row.quantity) })) ?? [] },
+        recipeColors: { create: recipe?.colorRecipe.map(row => ({ colorInputId: row.colorInputId, quantity: storedDecimal(row.quantity) })) ?? [] },
         // Without stock:view the margin cannot be seen, so it keeps what the quote or the product had.
         marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
       };
     });
-    const plates = plateContents(slots, items.map(item => ({ ...item, sku: products.find(product => product.id === item.productId)!.sku })));
+    const plates = plateContents(slots, items.map(item => ({ productId: item.productId, quantity: item.quantity, sku: products.find(product => product.id === item.productId)!.sku })));
     if (data.colorBrands?.length) requireBrands(products, data.colorBrands, (await rankedBrands(tx, products)).colors);
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
     await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
@@ -350,12 +412,51 @@ export class QuoteService {
     };
   }
 
+  /**
+   * The recipes edited for this quote. A product left out keeps what it had, so an edit by someone without stock:view never drops it.
+   * New lines need active inputs, which are not the quote's own products, and a color appears once per product.
+   */
+  private async recipes(tx: Prisma.TransactionClient, data: QuoteData, current?: LoadedQuote) {
+    const typed = data.items.flatMap(item => item.recipe ? [{ productId: item.productId, ...item.recipe }] : []);
+    const [inputs, colors] = await Promise.all([
+      tx.product.findMany({ where: { id: { in: typed.flatMap(row => row.inputs.map(line => line.inputId)) } }, include: { type: true, unit: true } }),
+      tx.colorInput.findMany({ where: { id: { in: typed.flatMap(row => row.colors.map(line => line.colorInputId)) } }, select: colorLabelSelect }),
+    ]);
+    const recipes = new Map<string, ProductRecipe>();
+    for (const item of data.items) {
+      const kept = item.recipe === undefined ? current?.items.find(row => row.productId === item.productId) : undefined;
+      if (kept && customRecipe(kept)) {
+        recipes.set(item.productId, { recipe: kept.recipeInputs, colorRecipe: kept.recipeColors });
+        continue;
+      }
+      if (!item.recipe) continue;
+      const { inputs: inputLines, colors: colorLines } = item.recipe;
+      if (new Set(inputLines.map(row => row.inputId)).size !== inputLines.length) throw new BadRequestException('Inclua cada insumo apenas uma vez na ficha.');
+      if (new Set(colorLines.map(row => row.colorInputId)).size !== colorLines.length) throw new BadRequestException('Inclua cada cor apenas uma vez na ficha.');
+      recipes.set(item.productId, {
+        recipe: inputLines.map(line => {
+          const input = inputs.find(row => row.id === line.inputId);
+          if (!input) throw new NotFoundException('Insumo não encontrado.');
+          if (!input.active || !input.type.isInput) throw new ConflictException(input.sku + ' não é um insumo ativo.');
+          if (data.items.some(row => row.productId === input.id)) throw new ConflictException(input.sku + ' é um produto deste orçamento.');
+          return { productId: item.productId, inputId: input.id, quantity: storedDecimal(line.quantity), input };
+        }),
+        colorRecipe: colorLines.map(line => {
+          const colorInput = colors.find(row => row.id === line.colorInputId);
+          if (!colorInput) throw new NotFoundException('Cor não encontrada.');
+          return { productId: item.productId, colorInputId: colorInput.id, quantity: storedDecimal(line.quantity), colorInput };
+        }),
+      });
+    }
+    return recipes;
+  }
+
   create(data: QuoteData, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const values = await this.lines(tx, data, seeCosts);
       const { quoteValidityDays } = await tx.companySettings.findUniqueOrThrow({ where: { id: 'default' } });
       const validUntil = new Date(data.validUntil ?? addDays(brazilToday(), quoteValidityDays));
-      const quote = await tx.quote.create({ data: { ...values, validUntil, userId }, include: quoteInclude });
+      const quote = withRecipes(await tx.quote.create({ data: { ...values, validUntil, userId }, include: quoteInclude }));
       auditChange(null, quoteValues(quote));
       return presentQuote(quote, seeCosts, await quotePricing(tx, [quote]));
     });
@@ -371,9 +472,9 @@ export class QuoteService {
       await tx.quoteColorBrand.deleteMany({ where: { quoteId: id } });
       await tx.quoteInput.deleteMany({ where: { quoteId: id } });
       await tx.quoteSlot.deleteMany({ where: { quoteId: id } });
-      const quote = await tx.quote.update({
+      const quote = withRecipes(await tx.quote.update({
         where: { id }, data: { ...values, ...(data.validUntil ? { validUntil: new Date(data.validUntil) } : {}) }, include: quoteInclude,
-      });
+      }));
       auditChange(quoteValues(before), quoteValues(quote));
       return presentQuote(quote, seeCosts, await quotePricing(tx, [quote]));
     });
@@ -383,9 +484,9 @@ export class QuoteService {
     return serial(this.db, async tx => {
       const before = await this.load(tx, id, action);
       const now = new Date();
-      const quote = await tx.quote.update({
+      const quote = withRecipes(await tx.quote.update({
         where: { id }, data: action === 'send' ? { status: 'SENT', sentAt: now } : { status: 'REJECTED', decidedAt: now }, include: quoteInclude,
-      });
+      }));
       auditChange({ 'Situação': quoteStatusNames[before.status] }, { 'Situação': quoteStatusNames[quote.status] });
       return presentQuote(quote, seeCosts, await quotePricing(tx, [quote]));
     });
@@ -412,10 +513,10 @@ export class QuoteService {
         // A recipe changed since then may have dropped a color, and its brand no longer matters.
         colorBrands: brandsInUse(before.items.map(item => item.product), before.colorBrands).map(({ colorInputId, inputId }) => ({ colorInputId, inputId })),
         extraInputs: before.inputs.map(row => ({ inputId: row.inputId, quantity: row.quantity, allocation: row.allocation })),
-      }, userId, true);
-      const quote = await tx.quote.update({
+      }, userId, true, editedRecipes(before));
+      const quote = withRecipes(await tx.quote.update({
         where: { id }, data: { status: 'APPROVED', decidedAt: new Date(), productionOrderId: order.id }, include: quoteInclude,
-      });
+      }));
       // The order describes itself in the same event; the quote's own keys come last so they win.
       auditChange({ 'Situação': quoteStatusNames[before.status] }, { 'Situação': quoteStatusNames.APPROVED, 'Ordem de produção': order.number });
       return presentQuote(quote, seeCosts, await quotePricing(tx, [quote]));
@@ -427,12 +528,14 @@ export class QuoteService {
    * could be approved enter, since creating the order approves them.
    */
   async importDraft(ids: string[], seeCosts: boolean) {
-    const quotes = await this.db.quote.findMany({ where: { id: { in: ids } }, include: quoteInclude });
+    const quotes = (await this.db.quote.findMany({ where: { id: { in: ids } }, include: quoteInclude })).map(withRecipes);
     if (quotes.length !== ids.length) throw new NotFoundException('Orçamento não encontrado.');
     const ordered = ids.map(id => quotes.find(quote => quote.id === id)!);
     for (const quote of ordered) {
       if (quoteBlock(quote.status, 'approve')) throw new ConflictException('O orçamento #' + quote.number + ' já foi aprovado ou recusado.');
     }
+    // One order line has one recipe, so the quotes must agree on it before the person adjusts the draft.
+    sharedRecipes(ordered.flatMap(quote => quote.items.map(item => ({ ...item, quote }))));
     const draft = mergeQuotes(ordered.map(quote => {
       const products = quote.items.map(item => item.product);
       const colors = products.flatMap(product => product.colorRecipe.map(row => row.colorInput));

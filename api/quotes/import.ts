@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { ExtraAllocation, Prisma } from '@prisma/client';
+import { colorLabelSelect } from '../catalog/colors';
 
 /** What the merge reads of each quote: the lines that become the order, as the approval copies them. */
 export type ImportedQuote = {
@@ -80,4 +81,41 @@ export async function approveIntoOrder(tx: Prisma.TransactionClient, quoteIds: s
   if (count !== quoteIds.length) throw new ConflictException('Um dos orçamentos já foi aprovado, recusado ou excluído. Escolha os orçamentos de novo.');
   const quotes = await tx.quote.findMany({ where: { id: { in: quoteIds } }, select: { number: true }, orderBy: { number: 'asc' } });
   return quotes.map(quote => quote.number);
+}
+
+type RecipeItem<I, C> = {
+  productId: string; product: { sku: string }; quote: { number: number };
+  recipeInputs: (I & { inputId: string; quantity: Prisma.Decimal })[]; recipeColors: (C & { colorInputId: string; quantity: Prisma.Decimal })[];
+};
+
+/**
+ * The recipe each product takes into the order. One order line has one recipe, so quotes that share a product must agree:
+ * all with the registered recipe, or all with the same edited one. The edited ones come back as the order reads a recipe.
+ */
+export function sharedRecipes<I, C>(items: RecipeItem<I, C>[]) {
+  const chosen = new Map<string, { item: RecipeItem<I, C>; key: string }>();
+  for (const item of items) {
+    const key = [
+      ...item.recipeInputs.map(row => 'i:' + row.inputId + '=' + row.quantity.toFixed()), ...item.recipeColors.map(row => 'c:' + row.colorInputId + '=' + row.quantity.toFixed()),
+    ].sort().join(';');
+    const seen = chosen.get(item.productId);
+    if (!seen) chosen.set(item.productId, { item, key });
+    else if (seen.key !== key) {
+      throw new ConflictException(item.product.sku + ' tem fichas diferentes nos orçamentos #' + seen.item.quote.number + ' e #' + item.quote.number
+        + '. Iguale as fichas ou aprove os orçamentos em ordens separadas.');
+    }
+  }
+  return new Map([...chosen].filter(([, entry]) => entry.key).map(([productId, { item }]) => [productId, { recipe: item.recipeInputs, colorRecipe: item.recipeColors }]));
+}
+
+/** The edited recipes of the quotes a new order comes from, read in the order's transaction. */
+export async function importedRecipes(tx: Prisma.TransactionClient, quoteIds: string[]) {
+  if (!quoteIds.length) return new Map();
+  return sharedRecipes(await tx.quoteItem.findMany({
+    where: { quoteId: { in: quoteIds } },
+    include: {
+      quote: { select: { number: true } }, product: { select: { sku: true } },
+      recipeInputs: { include: { input: true } }, recipeColors: { include: { colorInput: { select: colorLabelSelect } } },
+    },
+  }));
 }

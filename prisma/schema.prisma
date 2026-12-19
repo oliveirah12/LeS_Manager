@@ -209,6 +209,7 @@ model Product {
   quotePlates   QuoteSlotItem[]
   quoteColors   QuoteColorBrand[]
   quoteExtras   QuoteInput[]
+  quoteRecipes  QuoteRecipeInput[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -290,6 +291,7 @@ model ColorInput {
   recipes     ProductColorInput[]
   consumption ProductionConsumption[]
   quotes      QuoteColorBrand[]
+  quoteRecipes QuoteRecipeColor[]
   @@index([colorId])
 }
 
@@ -439,8 +441,35 @@ model QuoteItem {
   quantity      Decimal  @db.Decimal(30, 12)
   salePrice     Decimal  @db.Decimal(30, 12)
   marginPercent Decimal? @db.Decimal(5, 2)
+  /// A recipe edited for this quote only. Without lines the product follows its registered recipe until the approval.
+  recipeInputs  QuoteRecipeInput[]
+  recipeColors  QuoteRecipeColor[]
   @@id([quoteId, productId])
   @@index([productId])
+}
+
+/// An exact input of a recipe edited in the quote, per piece and before waste, as in the registered recipe. It stays as edited.
+model QuoteRecipeInput {
+  quoteId   String
+  productId String
+  item      QuoteItem @relation(fields: [quoteId, productId], references: [quoteId, productId], onDelete: Cascade)
+  inputId   String
+  input     Product   @relation(fields: [inputId], references: [id])
+  quantity  Decimal   @db.Decimal(30, 12)
+  @@id([quoteId, productId, inputId])
+  @@index([inputId])
+}
+
+/// A color of a recipe edited in the quote, per piece and before waste. Its brand follows the quote's choice, as any color.
+model QuoteRecipeColor {
+  quoteId      String
+  productId    String
+  item         QuoteItem  @relation(fields: [quoteId, productId], references: [quoteId, productId], onDelete: Cascade)
+  colorInputId String
+  colorInput   ColorInput @relation(fields: [colorInputId], references: [id])
+  quantity     Decimal    @db.Decimal(30, 12)
+  @@id([quoteId, productId, colorInputId])
+  @@index([colorInputId])
 }
 
 /// Expenses typed for this quote only. Purchase expenses of the inputs are suggested by the consumption, as in the order.
