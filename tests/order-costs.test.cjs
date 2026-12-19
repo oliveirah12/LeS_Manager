@@ -75,6 +75,20 @@ test('the sale stays visible but profit and margin need stock:view', () => {
   assert.equal(presentOrder(order(), true).sale.values.profit.toFixed(), '13.1');
 });
 
+test('pieces from stock enter the sale and its result at the average, never the production cost', () => {
+  const stored = order('PLANNED');
+  stored.items[0] = { ...stored.items[0], fromStock: d(1), product: { ...stored.items[0].product, currentCost: d(3) } };
+  const { sale, items } = presentOrder(stored, true, d(4));
+  // 3 pieces at 10 with 10% off and a 5% fee: net 25.65. Cost: 4 produced + 1 piece at 3.
+  assert.deepEqual([sale.values.gross.toFixed(), sale.values.net.toFixed(), sale.values.profit.toFixed()], ['30', '25.65', '18.65']);
+  assert.equal(items[0].stockUnitCost.toFixed(), '3');
+  const done = { ...stored, status: 'DONE', saleGross: d(30), saleDiscount: d(3), saleTotal: d(27), saleFee: d('1.35'), saleNet: d('25.65'), feePercent: d(5), paymentName: 'Pix' };
+  done.items = [{ ...stored.items[0], stockUnitCost: d(2) }];
+  // The stored production cost of 4 plus the frozen 2.00 of the stock piece.
+  assert.equal(presentOrder(done, true).sale.values.profit.toFixed(), '19.65');
+  assert.equal(presentOrder(done, false).items[0].stockUnitCost, undefined);
+});
+
 test('a finished order shows the frozen sale, even if the payment method changes later', () => {
   const stored = { ...order('DONE'), feePercent: d(5), paymentName: 'Pix', saleGross: d(20), saleDiscount: d(2), saleTotal: d(18), saleFee: d('0.9'), saleNet: d('17.1') };
   stored.paymentMethod = { id: 'pix', name: 'Pix novo', feePercent: d(50), active: false };

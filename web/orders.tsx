@@ -18,6 +18,8 @@ export type OrderItem = {
   fromStock: string;
   good: string | null; lost: string | null; unitCost?: string | null; totalCost?: string | null; lossCost?: string | null;
   salePrice: string | null; marginPercent?: string | null;
+  /** The average of the pieces from stock: frozen when the order ends, today's while it is open. */
+  stockUnitCost?: string | null;
 };
 type SaleValues = { gross: string; discount: string; total: string; fee: string; net: string; partial: boolean; profit?: string; marginPercent?: string | null };
 type Sale = { discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean; values: SaleValues | null };
@@ -400,6 +402,9 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
       {order.finishedAt && <div><dt>Encerrada em</dt><dd>{dateTime(order.finishedAt)}</dd></div>}
       {order.printMinutes !== null && <div><dt>Tempo cobrado</dt><dd>{duration(order.printMinutes)}</dd></div>}
       {seeCosts && order.machineCost != null && <div><dt>Máquina e energia</dt><dd>{brl(order.machineCost)}</dd></div>}
+      {seeCosts && order.items.some(item => Number(item.fromStock) > 0) && <div><dt>Peças do estoque</dt><dd>{order.items.filter(item => Number(item.fromStock) > 0)
+        .map(item => quantity(item.fromStock) + ' ' + item.sku + ' × ' + brl(item.stockUnitCost)).join(' · ')}
+        <span className="hint" style={{ display: 'block' }}>Entram no resultado da venda pelo custo médio, {order.status === 'DONE' ? 'congelado na conclusão' : 'de hoje'}. Não fazem parte do custo de produção.</span></dd></div>}
       {seeCosts && order.expenseCost != null && <div><dt>Despesas</dt><dd>{brl(order.expenseCost)}</dd></div>}
       {seeCosts && order.totalCost != null && <div><dt>Custo total</dt><dd>{brl(order.totalCost)}</dd></div>}
       {seeCosts && order.lossCost != null && <div><dt>Valor da perda</dt><dd>{brl(order.lossCost)}{order.absorbLoss ? ' (embutida nas peças boas)' : ''}</dd></div>}

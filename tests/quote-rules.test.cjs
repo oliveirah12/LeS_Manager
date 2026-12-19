@@ -34,14 +34,14 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   });
   const rolls = [roll('barata', 1000, '0.08'), roll('cara', 1000, '0.14')];
   const product = {
-    id: 'p', sku: 'P', name: 'Peça', active: true, imageFileId: null, quantity: d(40), salePrice: d(9), marginPercent: null, wastePercent: d(0), printMinutes: null,
+    id: 'p', sku: 'P', name: 'Peça', active: true, imageFileId: null, quantity: d(40), currentCost: d(2), salePrice: d(9), marginPercent: null, wastePercent: d(0), printMinutes: null,
     type: { isManufactured: true }, unit, costs: [], recipe: [], colorRecipe: [{ quantity: d(25), colorInput: color }],
   };
-  const quote = (colorBrands, recipeColors = []) => ({
+  const quote = (colorBrands, recipeColors = [], fromStock = d(0)) => ({
     id: 'q', number: 1, status: 'DRAFT', details: [], estimatedMinutes: 60, validUntil: new Date('2099-01-01'), printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) },
     user: { name: 'U' }, productionOrder: null, discountPercent: d(0), paymentMethod: null, paymentMethodId: null, feePercent: null, expenses: [], colorBrands, inputs: [],
     slots: [{ position: 1, printerId: 'i', plannedStart: null, minutes: 60, items: [], printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) } }],
-    items: [{ productId: 'p', quantity: d(10), fromStock: d(0), salePrice: d(9), marginPercent: null, product, recipeInputs: [], recipeColors }],
+    items: [{ productId: 'p', quantity: d(10), fromStock, salePrice: d(9), marginPercent: null, product, recipeInputs: [], recipeColors }],
   });
   const overview = (stored, seeCosts) => new QuoteService({
     quote: { findMany: async () => [stored], count: async () => 1 }, printer: { findMany: async () => [] }, paymentMethod: { findMany: async () => [] },
@@ -65,6 +65,12 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   assert.deepEqual([custom.budget.materialCost.toString(), custom.items[0].recipe.colors[0].quantity.toString(), custom.colors[0].brand.needed.toString()], ['14', '10', '100']);
   assert.equal((await overview(chosen, true)).quotes[0].items[0].recipe, null);
   assert.equal('recipe' in (await overview(edited, false)).quotes[0].items[0], false);
+  // 4 of the 10 come from stock at 2.00: the 6 produced take 150 g at 0.14 (21), and a piece costs (8 + 21) ÷ 10.
+  const [mixed] = (await overview(quote([{ colorInputId: 'red', inputId: 'cara', input: rolls[1] }], [], d(4)), true)).quotes;
+  const line = mixed.budget.items[0];
+  assert.deepEqual([mixed.budget.materialCost.toString(), mixed.budget.stockCost.toString(), mixed.budget.totalCost.toString(), line.unitCost.toString(), line.producedUnitCost.toString()],
+    ['21', '8', '29', '2.9', '3.5']);
+  assert.equal(mixed.colors[0].brand.needed.toString(), '150');
 });
 
 test('quotes merged into one order must agree on the recipe of a shared product', () => {

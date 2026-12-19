@@ -8,7 +8,8 @@ import type { Quote, QuotesView } from './quote-types';
 import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
 import { RecipeEditor } from './quote-recipe';
 import { RecipeDraft, recipeDraft, recipePayload, withDraft } from './recipe-draft';
-import { api, dateTime, Field, FoldableBlock, Form, FormBlock, quantity, Select, today, useClosePanel } from './ui';
+import { MixedCostHelp } from './margin-help';
+import { api, brl, dateTime, Field, FoldableBlock, Form, FormBlock, quantity, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
 
@@ -125,6 +126,11 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
                   onChange={event => setRows(items => items.map(item => item.key === row.key ? { ...item, fromStock: event.target.value } : item))} />
                 <span className="hint">{stock > total ? 'Passa da quantidade do produto.' : 'A produzir: ' + quantity(produced(row) || '0')
                   + (free !== undefined ? ' · livre no estoque: ' + quantity(free) : '')}</span>
+                {(() => {
+                  const estimate = quote?.budget?.items.find(item => item.productId === row.productId);
+                  return estimate && Number(estimate.fromStock) > 0 && <span className="hint with-help">Custo por peça salvo: {brl(estimate.unitCost)}, média do estoque e da produção.
+                    <MixedCostHelp cost={estimate} symbol={products.find(item => item.id === row.productId)?.symbol ?? ''} /></span>;
+                })()}
                 {free !== undefined && stock > Number(free) && <span className="hint" role="alert"><strong>Passa do saldo livre.</strong> A aprovação recusa se o saldo não cobrir as peças do estoque.</span>}</label>
             </div>
             <ProductColors product={label} lines={selectionLines(own)}>

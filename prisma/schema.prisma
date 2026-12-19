@@ -640,6 +640,8 @@ model ProductionItem {
   planned     Decimal                 @db.Decimal(30, 12)
   /// Pieces that come from stock. They stay reserved for the order until it ends, and leave with the produced ones.
   fromStock   Decimal                 @default(0) @db.Decimal(30, 12)
+  /// The average cost of the pieces from stock when the order ended. Only the sale result reads it: they were not produced.
+  stockUnitCost Decimal?              @db.Decimal(30, 12)
   good        Decimal?                @db.Decimal(30, 12)
   lost        Decimal?                @db.Decimal(30, 12)
   unitCost    Decimal?                @db.Decimal(30, 12)

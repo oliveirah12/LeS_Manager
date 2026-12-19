@@ -13,6 +13,7 @@ import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
 import { siblingsOf } from './print-plates';
 import { localValue } from './slots';
+import { MixedCostHelp } from './margin-help';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
@@ -273,7 +274,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
         <div><dt>Insumos</dt><dd>≈ {brl(budget.materialCost)}</dd></div>
         <div><dt>Máquina e energia</dt><dd>≈ {brl(budget.machineCost)}</dd></div>
         <div><dt>Despesas</dt><dd>≈ {brl(budget.expenseCost)}</dd></div>
-        <div><dt>Custo de produção</dt><dd><strong>≈ {brl(budget.totalCost)}</strong></dd></div>
+        {Number(budget.stockCost) > 0 && <div><dt>Peças do estoque</dt><dd>≈ {brl(budget.stockCost)}</dd></div>}
+        <div><dt>{Number(budget.stockCost) > 0 ? 'Custo total' : 'Custo de produção'}</dt><dd><strong>≈ {brl(budget.totalCost)}</strong></dd></div>
       </dl>
     </>}
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Total', end: true },
@@ -287,7 +289,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
           by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
           ...(budget ? [
             by(estimate?.pricedCost, '≈ ' + brl(estimate?.pricedCost)),
-            by(estimate?.suggestedPrice, estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'),
+            by(estimate?.suggestedPrice, <span className="with-help">{estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'}
+              {estimate && Number(estimate.fromStock) > 0 && <MixedCostHelp cost={estimate} symbol={item.symbol} />}</span>),
             by(estimate?.realMargin, <span title={estimate?.belowTargetMargin ? 'O preço está abaixo da margem desejada.' : undefined}>
               {estimate?.realMargin == null ? '—' : decimal(estimate.realMargin) + '%'}{estimate?.belowTargetMargin ? ' ⚠' : ''}</span>),
           ] : []),

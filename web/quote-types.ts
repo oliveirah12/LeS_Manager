@@ -1,4 +1,5 @@
 import type { BrandOption, ColorChoice, ColoredProduct } from './color-choice';
+import type { MixedCost } from './margin-help';
 import type { RecipeLines } from './recipe-draft';
 
 export type QuoteStatus = 'DRAFT' | 'SENT' | 'APPROVED' | 'REJECTED';
@@ -14,7 +15,10 @@ export type QuoteItem = {
 };
 export type QuoteBudget = {
   machineCost: string; expenseCost: string; materialCost: string; totalCost: string; partialCost: boolean; missingCost: string[];
-  items: { productId: string; totalCost: string; unitCost: string; pricedCost: string | null; salePercent: string; suggestedPrice: string | null; realMargin: string | null; belowTargetMargin: boolean }[];
+  /** What the pieces from stock cost at the product's average. */
+  stockCost: string;
+  /** `unitCost` averages the pieces from stock and the produced ones, weighted by pieces. */
+  items: (MixedCost & { productId: string; totalCost: string; pricedCost: string | null; salePercent: string; realMargin: string | null; belowTargetMargin: boolean; stockCost: string })[];
 };
 /** A color of the recipes and its brand. The block says why the brand cannot be used today, and the balance only comes with stock:view. */
 export type QuoteColor = {

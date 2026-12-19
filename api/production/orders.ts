@@ -89,7 +89,7 @@ export const orderInclude = {
   items: {
     orderBy: { productId: 'asc' },
     include: {
-      product: { select: { sku: true, name: true, ...productInclude } },
+      product: { select: { sku: true, name: true, currentCost: true, ...productInclude } },
       consumption: {
         orderBy: { inputId: 'asc' },
         include: {
@@ -150,8 +150,16 @@ const currentExpenses = (order: LoadedOrder) => order.status === 'DONE' || order
 
 const orderFee = (order: LoadedOrder) => order.feePercent ?? order.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
 
+/**
+ * What the pieces from stock cost the sale: the average frozen at the end, or today's average while the order is open.
+ * They were not produced, so they stay out of the production cost and only enter the sale result.
+ */
+export const stockPiecesCost = (order: LoadedOrder) => sumValues(order.items.filter(item => item.fromStock.gt(0))
+  .map(item => item.fromStock.times((order.status === 'DONE' ? item.stockUnitCost : item.product.currentCost) ?? 0))).toDecimalPlaces(12);
+
 /** Sale of an order: live until it finishes, then the frozen values. Profit and margin reveal the cost, so they need stock:view. */
-function presentSale(order: LoadedOrder, seeCosts: boolean, cost: Prisma.Decimal | null) {
+function presentSale(order: LoadedOrder, seeCosts: boolean, production: Prisma.Decimal | null) {
+  const cost = production && production.plus(stockPiecesCost(order));
   const live = () => orderSale(order.items.map(item => ({ quantity: item.planned.plus(item.fromStock), salePrice: item.salePrice })), order.discountPercent, orderFee(order));
   const frozen = () => order.saleGross === null ? null : {
     gross: order.saleGross, discount: order.saleDiscount!, total: order.saleTotal!, fee: order.saleFee!, net: order.saleNet!,
@@ -194,7 +202,10 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     items: order.items.map(item => ({
       orderId: item.orderId, productId: item.productId, planned: item.planned, fromStock: item.fromStock, good: item.good, lost: item.lost,
       sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), salePrice: item.salePrice,
-      ...(seeCosts ? { unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost, marginPercent: item.marginPercent } : {}),
+      ...(seeCosts ? {
+        unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost, marginPercent: item.marginPercent,
+        stockUnitCost: order.status === 'DONE' ? item.stockUnitCost : item.fromStock.gt(0) ? item.product.currentCost : null,
+      } : {}),
     })),
     ...(seeCosts ? {
       powerWatts: order.powerWatts, energyRate: order.energyRate, hourlyCost: order.hourlyCost,
@@ -768,10 +779,14 @@ export class ProductionOrderService {
         where: { orderId_productId: { orderId: id, productId: item.productId } },
         data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
       });
-      // The pieces taken from stock leave with the produced ones.
-      const leaving = soldPieces(item.good, order.items.find(row => row.productId === item.productId)!);
-      if (!data.shipOut || !leaving.gt(0)) continue;
+      // The pieces taken from stock leave with the produced ones, and their average is frozen for the sale result.
+      const line = order.items.find(row => row.productId === item.productId)!;
+      const leaving = soldPieces(item.good, line);
       const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+      if (line.fromStock.gt(0)) {
+        await tx.productionItem.update({ where: { orderId_productId: { orderId: id, productId: item.productId } }, data: { stockUnitCost: stocked.currentCost } });
+      }
+      if (!data.shipOut || !leaving.gt(0)) continue;
       await this.stock.record(tx, stocked, leaving.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
     }
     const feePercent = orderFee(order);
@@ -890,7 +905,7 @@ export class ProductionOrderService {
         printMinutes: total.printMinutes, machineCost: total.machineCost, expenseCost: total.expenseCost, totalCost: total.totalCost, lossCost: total.lossCost,
         items: total.items.map(item => ({ ...item, ...named(item.productId) })),
       },
-      sale: priced && { ...priced, ...saleResult(priced, total!.totalCost) },
+      sale: priced && { ...priced, ...saleResult(priced, total!.totalCost.plus(stockPiecesCost(order))) },
     };
   }
 

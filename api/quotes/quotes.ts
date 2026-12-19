@@ -22,7 +22,7 @@ import { manualExpenses, minutesField, ProductionOrderService, RecipeProduct, re
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, listFilter, nameField, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
-import { pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
+import { mixedLineCost, pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
 import { mergeQuotes, sharedRecipes } from './import';
 import { reservations } from '../stock/reservations';
 import { addDays, quoteActions, QuoteAction, quoteBlock, quoteStatusNames } from './rules';
@@ -86,7 +86,7 @@ type QuoteList = z.infer<typeof listFields>;
 /** What prices a product of the quote: its recipe with the input costs, the linked costs and the image. */
 const quotedProduct = {
   select: {
-    id: true, sku: true, name: true, active: true, imageFileId: true, salePrice: true, marginPercent: true, wastePercent: true, printMinutes: true,
+    id: true, sku: true, name: true, active: true, imageFileId: true, salePrice: true, marginPercent: true, wastePercent: true, printMinutes: true, currentCost: true,
     type: { select: { isManufactured: true } }, unit: productInclude.unit, costs: pricingSelect.costs,
     recipe: { select: { inputId: true, quantity: true, input: { select: { sku: true, currentCost: true, lastPurchaseExpense: true, unit: { select: { familyId: true } } } } } },
     colorRecipe: { select: { quantity: true, colorInput: { select: colorLabelSelect } } },
@@ -135,9 +135,11 @@ const day = (value: Date) => value.toISOString().slice(0, 10);
 const brazilToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 const quoteFee = (quote: LoadedQuote) => quote.feePercent ?? quote.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
 
+/** The pieces of an item that are produced. The ones from stock consume nothing. */
+const produced = (item: LoadedQuote['items'][number]) => item.quantity.minus(item.fromStock);
 /** What an item consumes of one recipe line, waste included. */
 const planned = (item: LoadedQuote['items'][number], quantity: Prisma.Decimal) =>
-  quantity.times(item.quantity).times(item.product.wastePercent.div(100).plus(1)).toDecimalPlaces(12);
+  quantity.times(produced(item)).times(item.product.wastePercent.div(100).plus(1)).toDecimalPlaces(12);
 
 /**
  * Live cost of a quote, as the order it would become: recipes with waste at the current average, the printer's hour for the
@@ -168,13 +170,14 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
     productId, inputId: row.inputId, familyId: row.input.unit.familyId, unitCost: row.input.currentCost, sku: row.input.sku, unitExpense: row.input.lastPurchaseExpense, planned,
   });
   const shared = quote.inputs.filter(row => row.allocation !== 'TOTAL');
-  for (const part of allocateExtras(quote.items.map(item => ({ productId: item.productId, planned: item.quantity, salePrice: item.salePrice })), shared)) {
+  // Extras go with the produced pieces, as the order consumes them. The ones from stock are already finished.
+  for (const part of allocateExtras(quote.items.map(item => ({ productId: item.productId, planned: produced(item), salePrice: item.salePrice })), shared)) {
     rows.push(extraRow(shared.find(row => row.inputId === part.inputId)!, part.productId, part.planned));
   }
   const uses = new Map<string, InputUse>();
   for (const row of rows) uses.set(row.inputId, { unitExpense: row.unitExpense, quantity: (uses.get(row.inputId)?.quantity ?? new Prisma.Decimal(0)).plus(row.planned) });
   const budget = productionBudget({
-    items: quote.items.map(item => ({ productId: item.productId, planned: item.quantity })), rows, minutes: quote.estimatedMinutes,
+    items: quote.items.map(item => ({ productId: item.productId, planned: produced(item) })), rows, minutes: quote.estimatedMinutes,
     hourCost: printerHourCost(quote.printer.powerWatts, energyRate, quote.printer.hourlyCost), machineCost: slotsMachineCost(quote.slots, energyRate),
     expenses: [
       ...[...uses].map(([inputId, use]) => ({ inputId, value: suggestedExpense(use) })),
@@ -184,18 +187,29 @@ function quoteBudget(quote: LoadedQuote, { energyRate, colors }: QuotePricing) {
   const total = quote.inputs.filter(row => row.allocation === 'TOTAL');
   const extraCost = sumValues(total.flatMap(row => row.input.currentCost ? [row.input.currentCost.times(row.quantity).toDecimalPlaces(12)] : []));
   const extraExpense = sumValues(total.map(row => suggestedExpense({ unitExpense: row.input.lastPurchaseExpense, quantity: row.quantity })));
+  // Pieces from stock without an average cost leave the line partial, as an input without cost does.
+  const unknownStock = quote.items.filter(item => item.fromStock.gt(0) && item.product.currentCost === null);
   const missing = [...rows, ...total.map(row => extraRow(row, '', row.quantity))].filter(row => row.unitCost === null).map(row => row.sku);
+  const lines = budget.items.map(row => {
+    const item = quote.items.find(line => line.productId === row.productId)!;
+    return { row, item, mixed: mixedLineCost({ quantity: item.quantity, fromStock: item.fromStock, producedCost: row.totalCost, stockUnitCost: item.product.currentCost }) };
+  });
+  const stockCost = sumValues(lines.map(line => line.mixed.stockCost));
   return {
-    ...budget,
-    materialCost: budget.materialCost.plus(extraCost), expenseCost: budget.expenseCost.plus(extraExpense), totalCost: budget.totalCost.plus(extraCost).plus(extraExpense),
-    partialCost: budget.partialCost || total.some(row => row.input.currentCost === null),
-    missingCost: [...new Set(missing)].sort(),
-    items: budget.items.map(row => {
-      const item = quote.items.find(line => line.productId === row.productId)!;
+    ...budget, stockCost,
+    materialCost: budget.materialCost.plus(extraCost), expenseCost: budget.expenseCost.plus(extraExpense),
+    totalCost: budget.totalCost.plus(extraCost).plus(extraExpense).plus(stockCost),
+    partialCost: budget.partialCost || total.some(row => row.input.currentCost === null) || unknownStock.length > 0,
+    missingCost: [...new Set([...missing, ...unknownStock.map(item => item.product.sku)])].sort(),
+    items: lines.map(({ row, item, mixed }) => {
       const costs = item.product.costs.map(link => link.costItem).filter(cost => cost.active);
-      const pricing = pricingBreakdown(row.unitCost, costs, item.marginPercent, item.salePrice);
+      const pricing = pricingBreakdown(mixed.unitCost, costs, item.marginPercent, item.salePrice);
       return {
-        ...row, pricedCost: pricing.totalCost, salePercent: pricing.salePercent, suggestedPrice: pricing.suggestedPrice, realMargin: pricing.realMargin, belowTargetMargin: pricing.belowTargetMargin,
+        ...row, totalCost: mixed.totalCost, unitCost: mixed.unitCost,
+        // The two parts, so the panel can explain the average.
+        produced: produced(item), producedUnitCost: row.unitCost, fromStock: item.fromStock,
+        stockUnitCost: item.fromStock.gt(0) ? item.product.currentCost : null, stockCost: mixed.stockCost,
+        pricedCost: pricing.totalCost, salePercent: pricing.salePercent, suggestedPrice: pricing.suggestedPrice, realMargin: pricing.realMargin, belowTargetMargin: pricing.belowTargetMargin,
       };
     }),
   };
