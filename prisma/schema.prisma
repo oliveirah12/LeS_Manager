@@ -218,6 +218,7 @@ model Product {
   quoteExtras   QuoteInput[]
   quoteRecipes  QuoteRecipeInput[]
   saleItems     SaleItem[]
+  saleKitParts  SaleKitComponent[]
 }
 
 /// Registered cost that prices a product. The product reads its current value, so editing the cost reprices every product.
@@ -851,6 +852,7 @@ model Kit {
   active     Boolean        @default(true)
   components KitComponent[]
   movements  Movement[]
+  saleKits   SaleKit[]
 }
 
 model KitComponent {
@@ -964,6 +966,7 @@ model Sale {
   updatedAt       DateTime       @updatedAt
   concludedAt     DateTime?
   items           SaleItem[]
+  kits            SaleKit[]
   movements       Movement[]
   @@index([status])
   @@index([createdAt])
@@ -979,5 +982,33 @@ model SaleItem {
   salePrice Decimal  @db.Decimal(30, 12)
   unitCost  Decimal? @db.Decimal(30, 12)
   @@id([saleId, productId])
+  @@index([productId])
+}
+
+/// A kit of a sale, in whole kits. `unitCost` is the cost of one kit frozen when the sale is concluded.
+model SaleKit {
+  saleId     String
+  sale       Sale               @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  kitId      String
+  kit        Kit                @relation(fields: [kitId], references: [id])
+  quantity   Decimal            @db.Decimal(30, 12)
+  salePrice  Decimal            @db.Decimal(30, 12)
+  unitCost   Decimal?           @db.Decimal(30, 12)
+  components SaleKitComponent[]
+  @@id([saleId, kitId])
+  @@index([kitId])
+}
+
+/// The kit as it was when the draft was saved: what leaves stock for this line, in the product's base unit.
+/// A later change to the kit never changes a sale. `unitCost` is the average frozen at the conclusion.
+model SaleKitComponent {
+  saleId    String
+  kitId     String
+  saleKit   SaleKit  @relation(fields: [saleId, kitId], references: [saleId, kitId], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  quantity  Decimal  @db.Decimal(30, 12)
+  unitCost  Decimal? @db.Decimal(30, 12)
+  @@id([saleId, kitId, productId])
   @@index([productId])
 }

@@ -551,6 +551,49 @@ test('API REST com PostgreSQL', {
     expectStatus(await movement(second.id, unit.id, 'OUT', '2'), 201);
   });
 
+  await t.test('vendas: kit reserva e baixa os componentes como estavam no rascunho e congela o custo', async () => {
+    const piece = await createProduct('KITV-PECA', unit.id);
+    const box = await createProduct('KITV-CAIXA', unit.id);
+    expectStatus(await movement(piece.id, unit.id, 'PURCHASE', '10', '3'), 201);
+    expectStatus(await movement(box.id, unit.id, 'PURCHASE', '10', '1'), 201);
+    const kitBody = quantity => ({ sku: sku('KITV'), name: 'Kit da venda', components: [
+      { productId: piece.id, unitId: unit.id, quantity }, { productId: box.id, unitId: unit.id, quantity: '1' },
+    ] });
+    const kit = expectStatus(await post('/catalog/kits', kitBody('2')), 201);
+    const body = (kits, items = []) => ({ customerName: 'Cliente do kit', items, kits });
+    expectStatus(await post('/sales', body([{ kitId: kit.id, quantity: '1.5', salePrice: '20' }])), 400);
+    expectStatus(await post('/sales', body([])), 400);
+    // Directly and inside the kit, the same product adds up against its free balance.
+    expectStatus(await post('/sales', body([{ kitId: kit.id, quantity: '5', salePrice: '20' }], [{ productId: piece.id, quantity: '1', salePrice: '6' }])), 409);
+    const offered = expectStatus(await admin('/sales'), 200).kits.find(row => row.id === kit.id);
+    assert.deepEqual([offered.free, offered.currentCost], ['5', '7']);
+    const draft = expectStatus(await post('/sales', body([{ kitId: kit.id, quantity: '3', salePrice: '20' }], [{ productId: piece.id, quantity: '1', salePrice: '6' }])), 201);
+    assert.deepEqual([draft.total, draft.cost, draft.kits[0].unitCost], ['66', '24', '7']);
+    const reserved = async id => expectStatus(await admin('/stock'), 200).products.find(row => row.id === id).reserved;
+    assert.deepEqual([await reserved(piece.id), await reserved(box.id)], ['7', '3']);
+
+    // A later change to the kit never changes what the draft already holds.
+    expectStatus(await admin('/catalog/kits/' + kit.id, { method: 'PATCH', body: kitBody('1') }), 200);
+    assert.equal(await reserved(piece.id), '7');
+    // Editing the draft keeps the kit as it was saved, and its own pieces count as free for it.
+    const edited = expectStatus(await admin('/sales/' + draft.id, { method: 'PATCH', body: { ...body([{ kitId: kit.id, quantity: '4', salePrice: '20' }], [{ productId: piece.id, quantity: '1', salePrice: '6' }]), updatedAt: draft.updatedAt } }), 200);
+    assert.deepEqual([edited.kits[0].components.find(part => part.productId === piece.id).quantity, await reserved(piece.id)], ['8', '9']);
+    const reverted = expectStatus(await admin('/sales/' + draft.id, { method: 'PATCH', body: body([{ kitId: kit.id, quantity: '3', salePrice: '20' }], [{ productId: piece.id, quantity: '1', salePrice: '6' }]) }), 200);
+    assert.equal(reverted.cost, '24');
+    expectStatus(await admin('/catalog/kits/' + kit.id, { method: 'DELETE' }), 409);
+
+    const done = expectStatus(await post(`/sales/${draft.id}/conclude`, {}), 200);
+    assert.deepEqual([done.status, done.kits[0].unitCost, done.cost], ['DONE', '7', '24']);
+    assert.deepEqual([(await productRow(piece.id)).quantity.toString(), (await productRow(box.id)).quantity.toString()], ['3', '7']);
+    const kitOutputs = await db.movement.findMany({ where: { saleId: draft.id, kitId: kit.id }, orderBy: { productId: 'asc' } });
+    assert.deepEqual(kitOutputs.map(row => row.kind), ['SALE_OUT', 'SALE_OUT']);
+    assert.equal(await db.movement.count({ where: { saleId: draft.id } }), 3);
+    assert.equal(await reserved(piece.id), '0');
+
+    expectStatus(await admin(`/catalog/kits/${kit.id}/status`, { method: 'POST', body: { active: false } }), 200);
+    expectStatus(await post('/sales', body([{ kitId: kit.id, quantity: '1', salePrice: '20' }])), 409);
+  });
+
   await t.test('inventário rejeita uma prévia desatualizada e ajusta somente os produtos contados', async () => {
     const first = await createProduct('CONTADO-1', unit.id);
     const second = await createProduct('CONTADO-2', unit.id);

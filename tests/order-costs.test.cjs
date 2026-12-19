@@ -179,7 +179,7 @@ const colored = (sku, exact = []) => ({ sku, wastePercent: d(10), recipe: exact.
 const brandDb = {
   product: { findMany: async () => [roll('a', 100), roll('b', 90)] },
   // Brand a has more balance, but a running print holds 30 of it.
-  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] },
+  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] },
 };
 
 test('a chosen brand takes the whole color, and without a choice the free balance decides', async () => {

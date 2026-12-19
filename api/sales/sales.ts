@@ -10,7 +10,7 @@ import { productInclude } from '../catalog/catalog';
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { optionalText } from '../registrations/company';
-import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, symbolOf } from '../shared';
+import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { sumValues } from '../stock/cost';
 import { reservations } from '../stock/reservations';
 import { StockService } from '../stock/stock';
@@ -22,10 +22,12 @@ export const saleBody = z.object({
   notes: optionalText(500),
   ...saleFields,
   /** Quantities are in the product's base unit, the one its balance uses. */
-  items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive })).min(1, 'Inclua ao menos um produto').max(100),
+  items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive })).max(100).default([]),
+  /** Whole kits. Each one takes its components out of stock. */
+  kits: z.array(z.object({ kitId: idField, quantity: positive.refine(value => value.isInteger(), 'Informe a quantidade inteira de kits'), salePrice: positive })).max(50).default([]),
   /** On an edit, the version the form opened, so an older form never overwrites a newer change. */
   updatedAt: z.iso.datetime().optional(),
-});
+}).refine(data => data.items.length + data.kits.length > 0, 'Inclua ao menos um produto ou kit');
 type SaleData = z.infer<typeof saleBody>;
 
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
@@ -42,6 +44,10 @@ const saleProduct = { select: { id: true, sku: true, name: true, active: true, c
 const saleInclude = {
   paymentMethod: true, user: { select: { name: true } },
   items: { orderBy: { productId: 'asc' }, include: { product: saleProduct } },
+  kits: {
+    orderBy: { kitId: 'asc' },
+    include: { kit: { select: { sku: true, name: true } }, components: { orderBy: { productId: 'asc' }, include: { product: saleProduct } } },
+  },
 } as const;
 type LoadedSale = Prisma.SaleGetPayload<{ include: typeof saleInclude }>;
 
@@ -50,9 +56,16 @@ const saleFee = (sale: LoadedSale) => sale.feePercent ?? sale.paymentMethod?.fee
 /** A draft is valued at today's average; a concluded sale keeps the cost frozen when it left stock. */
 const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) => (sale.status === 'DONE' ? item.unitCost : item.product.currentCost) ?? new Prisma.Decimal(0);
 
+type LoadedKit = LoadedSale['kits'][number];
+/** What a kit line costs: the components' averages frozen at the conclusion, or today's averages while it is a draft. */
+const kitLineCost = (sale: LoadedSale, kit: LoadedKit) => sumValues(kit.components.map(part =>
+  part.quantity.times((sale.status === 'DONE' ? part.unitCost : part.product.currentCost) ?? 0))).toDecimalPlaces(12);
+
 function presentSale(sale: LoadedSale, seeCosts: boolean) {
-  const values = orderSale(sale.items, sale.discountPercent, saleFee(sale))!;
-  const cost = sumValues(sale.items.map(item => item.quantity.times(itemCost(sale, item)))).toDecimalPlaces(12);
+  const values = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!;
+  const cost = sumValues([
+    ...sale.items.map(item => item.quantity.times(itemCost(sale, item))), ...sale.kits.map(kit => kitLineCost(sale, kit)),
+  ]).toDecimalPlaces(12);
   return {
     id: sale.id, number: sale.number, status: sale.status, statusName: saleStatusNames[sale.status],
     customerName: sale.customerName, customerContact: sale.customerContact, notes: sale.notes,
@@ -62,6 +75,10 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
     items: sale.items.map(item => ({
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
       quantity: item.quantity, salePrice: item.salePrice, ...(seeCosts ? { unitCost: itemCost(sale, item) } : {}),
+    })),
+    kits: sale.kits.map(kit => ({
+      kitId: kit.kitId, sku: kit.kit.sku, name: kit.kit.name, quantity: kit.quantity, salePrice: kit.salePrice, ...(seeCosts ? { unitCost: kitLineCost(sale, kit).div(kit.quantity).toDecimalPlaces(12) } : {}),
+      components: kit.components.map(part => ({ productId: part.productId, sku: part.product.sku, symbol: symbolOf(part.product), quantity: part.quantity })),
     })),
     ...values,
     ...(seeCosts ? { cost, result: saleResult(values, cost) } : {}),
@@ -73,6 +90,8 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
 const saleAudit = (sale: LoadedSale) => ({
   Cliente: sale.customerName, Contato: sale.customerContact, Observações: sale.notes,
   Produtos: sale.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
+  Kits: sale.kits.map(kit => kit.kit.sku + ' × ' + kit.quantity.toFixed() + ' · preço ' + kit.salePrice.toFixed()
+    + ' (' + kit.components.map(part => part.product.sku + ' × ' + part.quantity.toFixed()).join(', ') + ')').sort(),
   'Desconto (%)': sale.discountPercent.toFixed(), 'Forma de pagamento': sale.paymentMethod?.name ?? null, 'Taxa (%)': sale.feePercent?.toFixed() ?? null,
 });
 
@@ -83,6 +102,8 @@ function saleWhere({ status, from, to }: SaleList, found: { text: string; number
     ...(found ? { OR: [
       { customerName: { contains: found.text, mode: 'insensitive' } },
       { items: { some: { productId: { in: found.productIds } } } },
+      { kits: { some: { components: { some: { productId: { in: found.productIds } } } } } },
+      { kits: { some: { kit: { OR: [{ sku: { contains: found.text, mode: 'insensitive' } }, { name: { contains: found.text, mode: 'insensitive' } }] } } } },
       ...(found.number === null ? [] : [{ number: found.number }]),
     ] } : {}),
   };
@@ -102,7 +123,7 @@ export class SaleService {
     const { page, sort } = filters;
     const term = filters.search ? orderSearch(filters.search) : null;
     const where = saleWhere(filters, term && { text: filters.search!, number: term.number, productIds: await matchingProductIds(this.db, term.pattern) });
-    const [sales, total, paymentMethods, products, reserved] = await Promise.all([
+    const [sales, total, paymentMethods, products, kits, reserved] = await Promise.all([
       this.db.sale.findMany({ where, include: saleInclude, orderBy: saleOrder(sort), skip: (page - 1) * salePageSize, take: salePageSize }),
       this.db.sale.count({ where }),
       this.db.paymentMethod.findMany({ where: { active: true }, select: { id: true, name: true, feePercent: true }, orderBy: { name: 'asc' } }),
@@ -111,13 +132,25 @@ export class SaleService {
         where: { active: true, quantity: { gt: 0 } }, orderBy: { sku: 'asc' },
         select: { id: true, sku: true, name: true, quantity: true, salePrice: true, ...(seeCosts ? { currentCost: true } : {}), ...productInclude },
       }),
+      this.db.kit.findMany({
+        where: { active: true, components: { some: {} } }, orderBy: { sku: 'asc' },
+        include: { components: { orderBy: { productId: 'asc' }, include: { product: { select: { id: true, sku: true, active: true, quantity: true, currentCost: true, ...productInclude } } } } },
+      }),
       reservations(this.db),
     ]);
+    const free = (product: { id: string; quantity: Prisma.Decimal }) => Prisma.Decimal.max(0, product.quantity.minus(reserved(product.id)));
     return {
       page, pageSize: salePageSize, total, paymentMethods,
       sales: sales.map(sale => presentSale(sale, seeCosts)),
       products: products.map(({ unit, ...product }) => ({
-        ...product, symbol: symbolOf({ unit }), free: Prisma.Decimal.max(0, product.quantity.minus(reserved(product.id))),
+        ...product, symbol: symbolOf({ unit }), free: free(product),
+      })),
+      // A kit is offered while all its components are active. `free` is how many whole kits the free balance forms.
+      kits: kits.filter(kit => kit.components.every(part => part.product.active)).map(kit => ({
+        id: kit.id, sku: kit.sku, name: kit.name,
+        free: Prisma.Decimal.min(...kit.components.map(part => free(part.product).div(part.quantity).floor())),
+        components: kit.components.map(part => ({ productId: part.productId, sku: part.product.sku, symbol: symbolOf(part.product), quantity: part.quantity })),
+        ...(seeCosts ? { currentCost: sumValues(kit.components.map(part => part.quantity.times(part.product.currentCost ?? 0))).toDecimalPlaces(12) } : {}),
       })),
     };
   }
@@ -131,21 +164,45 @@ export class SaleService {
     return sale;
   }
 
-  /** Checks the products and the free balance. On an edit, what this draft already holds counts as free for it. */
-  private async requireItems(tx: Prisma.TransactionClient, items: SaleData['items'], saleId?: string) {
-    const repeated = repeatedProduct(items);
-    if (repeated) throw new BadRequestException('Cada produto entra uma vez na venda.');
-    const products = await tx.product.findMany({ where: { id: { in: items.map(item => item.productId) } }, select: { id: true, sku: true, active: true, quantity: true } });
-    const held = await reservations(tx, { productIds: products.map(product => product.id), exceptSaleId: saleId });
-    for (const item of items) {
-      const product = products.find(row => row.id === item.productId);
+  /**
+   * Checks the products, the kits and the free balance, adding up what a product takes directly and inside kits.
+   * On an edit, what this draft already holds counts as free for it. Returns the kits with their components frozen:
+   * a kit the draft already had keeps the composition it was saved with, even if the kit changed or was inactivated since.
+   */
+  private async requireLines(tx: Prisma.TransactionClient, data: SaleData, current?: LoadedSale) {
+    if (repeatedProduct(data.items)) throw new BadRequestException('Cada produto entra uma vez na venda.');
+    if (repeatedProduct(data.kits.map(kit => ({ productId: kit.kitId })))) throw new BadRequestException('Cada kit entra uma vez na venda.');
+    const kits = await tx.kit.findMany({ where: { id: { in: data.kits.map(kit => kit.kitId) } }, include: { components: { orderBy: { productId: 'asc' } } } });
+    const needed = new Map<string, Prisma.Decimal>();
+    const need = (productId: string, quantity: Prisma.Decimal) => needed.set(productId, (needed.get(productId) ?? new Prisma.Decimal(0)).plus(quantity));
+    for (const item of data.items) need(item.productId, item.quantity);
+    const frozen = data.kits.map(line => {
+      const kept = current?.kits.find(row => row.kitId === line.kitId);
+      if (kept) {
+        const components = kept.components.map(part => ({ productId: part.productId, quantity: storedDecimal(part.quantity.div(kept.quantity).times(line.quantity).toDecimalPlaces(12)) }));
+        for (const part of components) need(part.productId, part.quantity);
+        return { ...line, components: { create: components } };
+      }
+      const kit = kits.find(row => row.id === line.kitId);
+      if (!kit) throw new NotFoundException('Kit não encontrado.');
+      if (!kit.active) throw new ConflictException('O kit ' + kit.sku + ' está inativo.');
+      if (!kit.components.length) throw new ConflictException('O kit ' + kit.sku + ' não tem componentes.');
+      const components = kit.components.map(part => ({ productId: part.productId, quantity: storedDecimal(part.quantity.times(line.quantity)) }));
+      for (const part of components) need(part.productId, part.quantity);
+      return { ...line, components: { create: components } };
+    });
+    const products = await tx.product.findMany({ where: { id: { in: [...needed.keys()] } }, select: { id: true, sku: true, active: true, quantity: true } });
+    const held = await reservations(tx, { productIds: products.map(product => product.id), exceptSaleId: current?.id });
+    for (const [productId, quantity] of needed) {
+      const product = products.find(row => row.id === productId);
       if (!product) throw new NotFoundException('Produto não encontrado.');
       if (!product.active) throw new ConflictException('O produto ' + product.sku + ' está inativo.');
       const free = product.quantity.minus(held(product.id));
-      if (free.lt(item.quantity)) {
-        throw new ConflictException('O saldo livre de ' + product.sku + ' é ' + Prisma.Decimal.max(0, free).toFixed() + ', menos que as ' + item.quantity.toFixed() + ' da venda.');
+      if (free.lt(quantity)) {
+        throw new ConflictException('O saldo livre de ' + product.sku + ' é ' + Prisma.Decimal.max(0, free).toFixed() + ', menos que as ' + quantity.toFixed() + ' que a venda pede.');
       }
     }
+    return frozen;
   }
 
   /** An inactive method leaves the lists, but a draft that already uses it may keep it. */
@@ -167,10 +224,10 @@ export class SaleService {
 
   create(data: SaleData, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
-      await this.requireItems(tx, data.items);
+      const kits = await this.requireLines(tx, data);
       await this.requirePayment(tx, data.paymentMethodId);
       const sale = await tx.sale.create({
-        data: { ...this.values(data), userId, items: { create: data.items } }, include: saleInclude,
+        data: { ...this.values(data), userId, items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
       });
       auditContext({ Venda: '#' + sale.number });
       auditChange(null, saleAudit(sale));
@@ -184,11 +241,12 @@ export class SaleService {
       if (data.updatedAt && new Date(data.updatedAt).getTime() !== before.updatedAt.getTime()) {
         throw new ConflictException('Esta venda foi alterada depois que você a abriu. Abra-a de novo para editar.');
       }
-      await this.requireItems(tx, data.items, id);
+      const kits = await this.requireLines(tx, data, before);
       await this.requirePayment(tx, data.paymentMethodId, before.paymentMethodId);
       await tx.saleItem.deleteMany({ where: { saleId: id } });
+      await tx.saleKit.deleteMany({ where: { saleId: id } });
       const sale = await tx.sale.update({
-        where: { id }, data: { ...this.values(data, before), items: { create: data.items } }, include: saleInclude,
+        where: { id }, data: { ...this.values(data, before), items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
       });
       auditChange(saleAudit(before), saleAudit(sale));
       return presentSale(sale, seeCosts);
@@ -204,6 +262,19 @@ export class SaleService {
         const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
         await this.stock.record(tx, product, item.quantity.neg(), 'SALE_OUT', userId, reason, product.currentCost, undefined, undefined, id);
         await tx.saleItem.update({ where: { saleId_productId: { saleId: id, productId: item.productId } }, data: { unitCost: product.currentCost } });
+      }
+      // Each component leaves with the kit's link, and one kit costs the frozen averages of what it took.
+      for (const kit of sale.kits) {
+        const costs: Prisma.Decimal[] = [];
+        for (const part of kit.components) {
+          const product = await tx.product.findUniqueOrThrow({ where: { id: part.productId } });
+          await this.stock.record(tx, product, part.quantity.neg(), 'SALE_OUT', userId, reason, product.currentCost, kit.kitId, undefined, id);
+          await tx.saleKitComponent.update({
+            where: { saleId_kitId_productId: { saleId: id, kitId: kit.kitId, productId: part.productId } }, data: { unitCost: product.currentCost },
+          });
+          costs.push(part.quantity.times(product.currentCost ?? 0));
+        }
+        await tx.saleKit.update({ where: { saleId_kitId: { saleId: id, kitId: kit.kitId } }, data: { unitCost: sumValues(costs).div(kit.quantity).toDecimalPlaces(12) } });
       }
       const concluded = await tx.sale.update({ where: { id }, data: { status: 'DONE', concludedAt: new Date(), feePercent: saleFee(sale) }, include: saleInclude });
       auditChange({ Situação: saleStatusNames.DRAFT }, { Situação: saleStatusNames.DONE });

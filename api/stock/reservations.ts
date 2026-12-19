@@ -23,26 +23,39 @@ export async function reservations(db: Prisma.TransactionClient, { productIds, e
     by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), lost: { not: null }, slot: { finishedAt: { not: null }, order } },
     _sum: { quantity: true, lost: true },
   });
+  const draft = { status: 'DRAFT' as const, ...(exceptSaleId ? { id: { not: exceptSaleId } } : {}) };
   const sold = await db.saleItem.groupBy({
-    by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), sale: { status: 'DRAFT', ...(exceptSaleId ? { id: { not: exceptSaleId } } : {}) } },
-    _sum: { quantity: true },
+    by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), sale: draft }, _sum: { quantity: true },
+  });
+  // A kit of a draft holds its components as they were when the draft was saved.
+  const kitted = await db.saleKitComponent.groupBy({
+    by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), saleKit: { sale: draft } }, _sum: { quantity: true },
   });
   const held = new Map<string, Prisma.Decimal>();
   const add = (id: string, value: Prisma.Decimal) => held.set(id, (held.get(id) ?? zero).plus(value));
   for (const row of inputs) add(row.inputId, (row._sum.planned ?? zero).minus(row._sum.released ?? zero));
   for (const row of pieces) add(row.productId, (row._sum.quantity ?? zero).minus(row._sum.lost ?? zero));
   for (const row of stocked) add(row.productId, row._sum.fromStock ?? zero);
-  for (const row of sold) add(row.productId, row._sum.quantity ?? zero);
+  for (const row of [...sold, ...kitted]) add(row.productId, row._sum.quantity ?? zero);
   return (id: string) => held.get(id) ?? zero;
 }
 
 /** The pieces each draft sale holds, by product, so the stock shows which sale is holding them. */
 export async function draftSales(db: Prisma.TransactionClient) {
-  const rows = await db.saleItem.findMany({
-    where: { sale: { status: 'DRAFT' } }, select: { productId: true, quantity: true, sale: { select: { id: true, number: true } } }, orderBy: { sale: { number: 'asc' } },
-  });
+  const sale = { select: { id: true, number: true } } as const;
+  const [items, parts] = await Promise.all([
+    db.saleItem.findMany({ where: { sale: { status: 'DRAFT' } }, select: { productId: true, quantity: true, sale } }),
+    db.saleKitComponent.findMany({ where: { saleKit: { sale: { status: 'DRAFT' } } }, select: { productId: true, quantity: true, saleKit: { select: { sale } } } }),
+  ]);
   const byProduct = new Map<string, { saleId: string; number: number; quantity: Prisma.Decimal }[]>();
-  for (const row of rows) byProduct.set(row.productId, [...(byProduct.get(row.productId) ?? []), { saleId: row.sale.id, number: row.sale.number, quantity: row.quantity }]);
+  const add = (productId: string, held: { id: string; number: number }, quantity: Prisma.Decimal) => {
+    const sales = byProduct.get(productId) ?? [];
+    const found = sales.find(row => row.saleId === held.id);
+    if (found) found.quantity = found.quantity.plus(quantity);
+    else byProduct.set(productId, [...sales, { saleId: held.id, number: held.number, quantity }].sort((a, b) => a.number - b.number));
+  };
+  for (const row of items) add(row.productId, row.sale, row.quantity);
+  for (const row of parts) add(row.productId, row.saleKit.sale, row.quantity);
   return (id: string) => byProduct.get(id) ?? [];
 }
 

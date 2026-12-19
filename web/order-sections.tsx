@@ -28,12 +28,14 @@ type PaymentOption = { id: string; name: string; feePercent: string | null };
 
 /**
  * Each product in its own block. Choosing a product brings its registered price and margin, which stay editable for
- * this document only, and `colors` draws the product's colors at the bottom of its block.
+ * this document only, and `colors` draws the product's colors at the bottom of its block. `noun` names the lines,
+ * as kits in a sale, and an `optional` list may be left empty.
  */
-export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false, colors }: {
+export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false, colors, noun = 'produto', optional = false }: {
   rows: LineRow[]; setRows: Dispatch<SetStateAction<LineRow[]>>; products: LineProduct[]; estimates?: Estimate[]; seeCosts: boolean;
-  scope: string; priceRequired?: boolean; colors?: (row: LineRow, label: string) => ReactNode;
+  scope: string; priceRequired?: boolean; colors?: (row: LineRow, label: string) => ReactNode; noun?: string; optional?: boolean;
 }) {
+  const title = noun[0].toUpperCase() + noun.slice(1);
   const change = (key: number, values: Partial<LineRow>) => setRows(items => items.map(item => item.key === key ? { ...item, ...values } : item));
   function choose(key: number, productId: string) {
     const product = products.find(item => item.id === productId);
@@ -44,17 +46,17 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
       const product = products.find(item => item.id === row.productId);
       const options = products.filter(item => item.id === row.productId || !rows.some(other => other.productId === item.id));
       const estimate = estimates.find(item => item.productId === row.productId);
-      return <div className="stack product-line" role="group" aria-label={'Produto ' + (index + 1)} key={row.key}>
+      return <div className="stack product-line" role="group" aria-label={title + ' ' + (index + 1)} key={row.key}>
         <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto' }}>
-          <Select name={'product' + row.key} label={'Produto ' + (index + 1)} options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))} defaultValue={row.productId}
+          <Select name={noun + row.key} label={title + ' ' + (index + 1)} options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))} defaultValue={row.productId}
             onChange={value => choose(row.key, value)} />
           <label>{'Quantidade' + (product ? ' (' + product.symbol + ')' : '')}
             <input name={'quantity' + row.key} inputMode="decimal" required value={row.quantity} onChange={event => change(row.key, { quantity: event.target.value })} /></label>
-          <button type="button" className="icon-button" aria-label={'Remover produto ' + (index + 1)} disabled={rows.length === 1}
+          <button type="button" className="icon-button" aria-label={'Remover ' + noun + ' ' + (index + 1)} disabled={!optional && rows.length === 1}
             onClick={() => setRows(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
         </div>
         <div className="form-grid">
-          <label>Preço por unidade<input aria-label={'Preço do produto ' + (index + 1)} inputMode="decimal" required={priceRequired} value={row.salePrice}
+          <label>Preço por unidade<input aria-label={'Preço do ' + noun + ' ' + (index + 1)} inputMode="decimal" required={priceRequired} value={row.salePrice}
             placeholder={priceRequired ? undefined : seeCosts ? 'Sem preço' : 'Preço do cadastro'} onChange={event => change(row.key, { salePrice: event.target.value })} />
             {estimate?.suggestedPrice && estimate.suggestedPrice !== row.salePrice && <button type="button" className="btn ghost small" style={{ alignSelf: 'flex-start' }}
               onClick={() => change(row.key, { salePrice: estimate.suggestedPrice! })}>Usar sugerido: {brl(estimate.suggestedPrice)}</button>}
@@ -67,8 +69,8 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
       </div>;
     })}
     <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={rows.length >= products.length}
-      onClick={() => setRows(items => [...items, blankLine(Math.max(...items.map(item => item.key)) + 1)])}>
-      <Plus size={16} aria-hidden="true" />Adicionar produto</button>
+      onClick={() => setRows(items => [...items, blankLine(Math.max(-1, ...items.map(item => item.key)) + 1)])}>
+      <Plus size={16} aria-hidden="true" />Adicionar {noun}</button>
   </>;
 }
 

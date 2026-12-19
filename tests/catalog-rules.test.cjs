@@ -44,7 +44,7 @@ test('the stock view reads products through an explicit field list', async () =>
   const capture = (name, rows = []) => async args => { queries[name] = args; return rows; };
   const db = {
     product: { findMany: capture('product', [row]) }, kit: { findMany: capture('kit') },
-    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [], findMany: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
+    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [], findMany: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
   };
   const view = await new CatalogService(db).stockView();
   const componentQuery = queries.kit.include.components.include.product;

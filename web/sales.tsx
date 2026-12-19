@@ -12,16 +12,21 @@ import {
 type SaleStatus = 'DRAFT' | 'DONE';
 type SaleAction = 'edit' | 'conclude' | 'delete';
 type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string };
+type KitPart = { productId: string; sku: string; symbol: string; quantity: string };
+/** `components` hold what the whole line takes from stock, frozen when the draft was saved. */
+type SaleKit = { kitId: string; sku: string; name: string; quantity: string; salePrice: string; unitCost?: string; components: KitPart[] };
 export type Sale = {
   id: string; number: number; status: SaleStatus; statusName: string; customerName: string; customerContact: string | null; notes: string | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
-  createdAt: string; updatedAt: string; concludedAt: string | null; userName: string; items: SaleItem[];
+  createdAt: string; updatedAt: string; concludedAt: string | null; userName: string; items: SaleItem[]; kits: SaleKit[];
   gross: string; discount: string; total: string; fee: string; net: string;
   cost?: string; result?: { profit: string; marginPercent: string | null }; actions: SaleAction[];
 };
 type SaleProduct = { id: string; sku: string; name: string; symbol: string; quantity: string; free: string; salePrice: string | null; currentCost?: string | null };
+/** `components` are per kit here, and `free` is how many whole kits the free balance forms. */
+type KitOption = { id: string; sku: string; name: string; free: string; components: KitPart[]; currentCost?: string };
 type SalesView = {
-  page: number; pageSize: number; total: number; sales: Sale[]; products: SaleProduct[];
+  page: number; pageSize: number; total: number; sales: Sale[]; products: SaleProduct[]; kits: KitOption[];
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
 };
 
@@ -33,7 +38,12 @@ const filterFields = ['status', 'from', 'to'] as const;
 const staleDays = 7;
 type Dialog = { kind: 'new' } | { kind: 'details' | SaleAction; sale: Sale };
 
-const summary = (sale: Sale) => productsSummary(sale.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })));
+const summary = (sale: Sale) => productsSummary([
+  ...sale.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })),
+  ...sale.kits.map(kit => ({ sku: kit.sku, symbol: 'kit', planned: kit.quantity })),
+]);
+const lines = (sale: Sale) => [...sale.items.map(item => quantity(item.quantity) + ' ' + item.symbol + ' ' + item.sku),
+  ...sale.kits.map(kit => quantity(kit.quantity) + ' kit ' + kit.sku)].join(', ');
 const number = (value: string) => Number(value.trim().replace(',', '.')) || 0;
 const stale = (sale: Sale) => sale.status === 'DRAFT' && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
 
@@ -138,7 +148,7 @@ export function Sales({ edit, seeCosts }: { edit: boolean; seeCosts: boolean }) 
       <p className="muted">Todas as peças saem do estoque agora, pelo custo médio de hoje, e a venda deixa de ser editável.</p>
       <dl className="dl">
         <div><dt>Cliente</dt><dd>{dialog.sale.customerName}</dd></div>
-        <div><dt>Produtos</dt><dd>{dialog.sale.items.map(item => quantity(item.quantity) + ' ' + item.symbol + ' ' + item.sku).join(', ')}</dd></div>
+        <div><dt>Produtos</dt><dd>{lines(dialog.sale)}</dd></div>
         <div><dt>Total</dt><dd>{brl(dialog.sale.total)}</dd></div>
       </dl>
     </ModalForm>}
@@ -167,7 +177,11 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
         <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
         quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(number(item.quantity) * number(item.salePrice)),
         ...(seeCosts ? [brl(item.unitCost)] : []),
-      ])} />
+      ]).concat(sale.kits.map(kit => [
+        <span><strong>Kit {kit.sku}</strong><span className="hint" style={{ display: 'block' }}>{kit.name} · {kit.components.map(part => quantity(part.quantity) + ' ' + part.symbol + ' ' + part.sku).join(', ')}</span></span>,
+        quantity(kit.quantity) + ' kit', brl(kit.salePrice), brl(number(kit.quantity) * number(kit.salePrice)),
+        ...(seeCosts ? [brl(kit.unitCost)] : []),
+      ]))} />
     <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
       {seeCosts && sale.result && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
   </div>;
@@ -176,7 +190,8 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
 /** Creates a draft or, when one is given, edits it. Each line shows how much of the product is free for this sale. */
 function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale; seeCosts: boolean; done: (message: string) => Promise<void> }) {
   const [rows, setRows] = useState<LineRow[]>(() => sale ? sale.items.map((item, key) => ({ key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: '' }))
-    : [blankLine(0)]);
+    : view.products.length ? [blankLine(0)] : []);
+  const [kitRows, setKitRows] = useState<LineRow[]>(() => (sale?.kits ?? []).map((kit, key) => ({ key, productId: kit.kitId, quantity: kit.quantity, salePrice: kit.salePrice, marginPercent: '' })));
   const [discount, setDiscount] = useState(() => sale && Number(sale.discountPercent) > 0 ? sale.discountPercent : '');
   const [paymentId, setPaymentId] = useState(sale?.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => sale?.customFee ? sale.feePercent : '');
@@ -189,15 +204,24 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
   const payments = sale?.paymentMethodId && !view.paymentMethods.some(row => row.id === sale.paymentMethodId)
     ? [...view.paymentMethods, { id: sale.paymentMethodId, name: sale.paymentName ?? 'Forma inativa', feePercent: sale.feePercent }] : view.paymentMethods;
   const payment = payments.find(method => method.id === paymentId);
-  const estimate = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const cost = rows.reduce((sum, row) => sum + number(row.quantity) * number(products.find(item => item.id === row.productId)?.currentCost ?? '0'), 0);
-  if (!sale && !view.products.length) return <div className="info">Nenhum produto ativo tem saldo no estoque para vender.</div>;
+  // A kit this draft holds stays listed with its frozen components, and its own kits count as free for it.
+  const kits = [...view.kits, ...(sale?.kits ?? []).filter(kit => !view.kits.some(row => row.id === kit.kitId)).map(kit => ({
+    id: kit.kitId, sku: kit.sku, name: kit.name, free: '0', currentCost: kit.unitCost,
+    components: kit.components.map(part => ({ ...part, quantity: String(number(part.quantity) / number(kit.quantity)) })),
+  }))];
+  const kitOptions = kits.map(kit => ({ id: kit.id, sku: kit.sku, name: kit.name, symbol: 'kit', salePrice: null }));
+  const estimate = saleEstimate([...rows, ...kitRows], discount, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const cost = rows.reduce((sum, row) => sum + number(row.quantity) * number(products.find(item => item.id === row.productId)?.currentCost ?? '0'), 0)
+    + kitRows.reduce((sum, row) => sum + number(row.quantity) * number(kits.find(item => item.id === row.productId)?.currentCost ?? '0'), 0);
+  if (!sale && !view.products.length && !view.kits.length) return <div className="info">Nenhum produto ativo tem saldo no estoque para vender.</div>;
   return <Form label={sale ? 'Salvar alterações' : 'Salvar rascunho'} cancel="Cancelar" action={async values => {
     const field = (name: string) => String(values.get(name) ?? '');
+    if (!rows.length && !kitRows.length) throw new Error('Inclua ao menos um produto ou kit.');
     await api('sales' + (sale ? '/' + sale.id : ''), {
       customerName: field('customerName'), customerContact: field('customerContact'), notes,
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({ productId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
+      kits: kitRows.map(row => ({ kitId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
       ...(sale ? { updatedAt: sale.updatedAt } : {}),
     }, sale ? 'PATCH' : 'POST');
     await done(sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
@@ -210,7 +234,7 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
       </div>
     </FormBlock>
     <FormBlock title="Produtos" hint="Só aparecem produtos ativos com saldo. O rascunho reserva as peças, e a baixa acontece ao concluir.">
-      <ProductLines rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired
+      <ProductLines rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired optional={kits.length > 0}
         colors={row => {
           const product = products.find(item => item.id === row.productId);
           if (!product) return null;
@@ -224,6 +248,21 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
           </p>;
         }} />
     </FormBlock>
+    {kits.length > 0 && <FormBlock title="Kits" hint="Cada kit tira os seus componentes do estoque. O rascunho guarda o kit como está agora.">
+      <ProductLines rows={kitRows} setRows={setKitRows} products={kitOptions} seeCosts={false} scope="esta venda" priceRequired noun="kit" optional
+        colors={row => {
+          const kit = kits.find(item => item.id === row.productId);
+          if (!kit) return null;
+          const free = number(kit.free) + number(sale?.kits.find(item => item.kitId === kit.id)?.quantity ?? '0');
+          const unitCost = number(kit.currentCost ?? '0');
+          const price = number(row.salePrice);
+          return <p className="hint">
+            Leva {kit.components.map(part => quantity(part.quantity) + ' ' + part.symbol + ' ' + part.sku).join(' + ')} · livre para esta venda: {quantity(String(free))} kits
+            {number(row.quantity) > free && <strong role="alert"> · passa do saldo livre</strong>}
+            {seeCosts && kit.currentCost && <> · custo {brl(unitCost)}{price > 0 && <> · margem {((price - unitCost) / price * 100).toFixed(1).replace('.', ',')}%</>}</>}
+          </p>;
+        }} />
+    </FormBlock>}
     <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
       summary={saleSummary({ total: estimate?.total, payment: payment?.name, discount, notes })}>
       <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={estimate} />

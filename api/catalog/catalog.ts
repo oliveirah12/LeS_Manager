@@ -95,26 +95,26 @@ const kitValues = (kit: AuditedKit) => ({
 const kitAudit = { components: { include: { product: { select: { sku: true } } } } } as const;
 const productUsage = {
   _count: { select: {
-    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, saleItems: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
+    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, saleItems: true, saleKitParts: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
   } },
 } as const;
-const kitUsage = { _count: { select: { movements: true } } } as const;
+const kitUsage = { _count: { select: { movements: true, saleKits: true } } } as const;
 
 /** Why a product is in use. Such a product cannot be deleted or moved to another unit family. */
 function productBlock(usage: {
   movements: number; kitComponents: number; inventoryRows: number; recipe: number; colorRecipe: number; usedInRecipes: number; productionItems: number; productionInputs: number; replacedInputs: number; quoteItems: number; quoteColors: number;
-  quoteExtras?: number; quoteRecipes?: number; saleItems?: number;
+  quoteExtras?: number; quoteRecipes?: number; saleItems?: number; saleKitParts?: number;
 }) {
   if (usage.movements) return 'O produto tem movimentações no histórico.';
   if (usage.productionItems || usage.productionInputs || usage.replacedInputs) return 'O produto consta em ordens de produção.';
   if (usage.quoteItems || usage.quoteColors || usage.quoteExtras || usage.quoteRecipes) return 'O produto consta em orçamentos.';
-  if (usage.saleItems) return 'O produto consta em vendas.';
+  if (usage.saleItems || usage.saleKitParts) return 'O produto consta em vendas.';
   if (usage.kitComponents) return 'O produto compõe um kit.';
   if (usage.inventoryRows) return 'O produto consta em inventário confirmado.';
   if (usage.recipe || usage.colorRecipe) return 'O produto tem ficha técnica.';
   return usage.usedInRecipes ? 'O produto é insumo de uma ficha técnica.' : null;
 }
-const kitBlock = (usage: { movements: number }) => usage.movements ? 'O kit tem saídas no histórico.' : null;
+const kitBlock = (usage: { movements: number; saleKits: number }) => usage.movements ? 'O kit tem saídas no histórico.' : usage.saleKits ? 'O kit consta em vendas.' : null;
 function productTypeBlock(id: string, products: number, colorInputs = 0) {
   if (id === defaultProductType) return 'Este é o tipo padrão dos produtos.';
   if (products) return 'O tipo está em uso por ' + products + (products === 1 ? ' produto.' : ' produtos.');
