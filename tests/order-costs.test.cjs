@@ -19,7 +19,7 @@ const order = (status = 'PRINTING') => ({
   powerWatts: d(200), energyRate: d(1), hourlyCost: d(2), machineCost: d(3), totalCost: d(4), lossCost: d(1),
   printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
   slots: [{
-    id: 'slot', position: 1, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date,
+    id: 'slot', position: 1, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date, items: [],
     startedAt: status === 'PLANNED' ? null : date, finishedAt: null, printMinutes: null, machineCost: null,
     printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
   }],

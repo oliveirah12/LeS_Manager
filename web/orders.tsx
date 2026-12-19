@@ -26,7 +26,7 @@ export type OrderInput = {
 };
 /** A plate of the order: its own printer, start and time, and its progress. */
 export type OrderSlot = {
-  position: number; printer: { id: string; name: string }; plannedStart: string; minutes: number; expectedEnd: string;
+  position: number; printer: { id: string; name: string }; plannedStart: string; minutes: number; items: { productId: string; quantity: string }[]; expectedEnd: string;
   startedAt: string | null; finishedAt: string | null; printMinutes: number | null; machineCost?: string | null;
 };
 export type Order = {
@@ -99,6 +99,9 @@ const waitingPlates = (order: Order) => order.slots.filter(slot => !slot.started
 const finishablePlates = (order: Order) => order.slots.filter(slot => slot.startedAt && !slot.finishedAt)
   .filter(slot => order.slots.some(other => other.position !== slot.position && !other.finishedAt));
 const plateName = (slot: OrderSlot) => 'Placa ' + slot.position + ' · ' + slot.printer.name;
+/** What a plate prints, named by the order's own products. */
+const platePieces = (order: Order, slot: OrderSlot) => slot.items
+  .map(item => quantity(item.quantity) + ' × ' + (order.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(' · ');
 const plateStatus = (slot: OrderSlot) => slot.finishedAt ? 'Terminada' : slot.startedAt ? 'Imprimindo' : 'Aguardando';
 
 /** The next step of the order keeps its name, and the rest are icons in fixed places so the rows line up. */
@@ -362,9 +365,10 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
       {seeCosts && order.lossCost != null && <div><dt>Valor da perda</dt><dd>{brl(order.lossCost)}{order.absorbLoss ? ' (embutida nas peças boas)' : ''}</dd></div>}
       {order.notes && <div><dt>Observação</dt><dd>{order.notes}</dd></div>}
     </dl>
-    {order.slots.length > 1 && <Table responsive={false} columns={['Placa', 'Impressora', 'Início', { label: 'Tempo', end: true }, 'Situação']}
+    {order.slots.length > 1 && <Table responsive={false} columns={['Placa', 'Peças', 'Impressora', 'Início', { label: 'Tempo', end: true }, 'Situação']}
       rows={order.slots.map(slot => [
         by(slot.position, 'Placa ' + slot.position),
+        by(platePieces(order, slot), platePieces(order, slot)),
         by(slot.printer.name, slot.printer.name),
         by(slot.startedAt ?? slot.plannedStart, dateTime(slot.startedAt ?? slot.plannedStart) + (slot.startedAt ? '' : ' (previsto)')),
         by(slot.printMinutes ?? slot.minutes, duration(slot.printMinutes ?? slot.minutes)),

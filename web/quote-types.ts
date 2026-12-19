@@ -23,7 +23,7 @@ export type Quote = {
   printPlates: number; estimatedMinutes: number; deliveryDays: number | null; plannedStart: string | null; validUntil: string; expired: boolean; notes: string | null;
   printer: { id: string; name: string }; user: { name: string }; createdAt: string;
   /** The plate groups: printer, time and an optional forecast start each. */
-  slots: { position: number; printer: { id: string; name: string }; plannedStart: string | null; minutes: number }[]; sentAt: string | null; decidedAt: string | null;
+  slots: { position: number; printer: { id: string; name: string }; plannedStart: string | null; minutes: number; items: { productId: string; quantity: string }[] }[]; sentAt: string | null; decidedAt: string | null;
   productionOrder: { id: string; number: number } | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   items: QuoteItem[]; colors: QuoteColor[]; expenses: { title: string; value: string }[];

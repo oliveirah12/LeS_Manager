@@ -159,6 +159,10 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
   });
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const plateProducts = rows.flatMap(row => {
+    const product = products.find(item => item.id === row.productId);
+    return product && row.quantity.trim() ? [{ id: product.id, label: product.name, quantity: row.quantity }] : [];
+  });
   const timeSuggestion = plates.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
@@ -166,7 +170,7 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={order ? 'Salvar alterações' : 'Criar ordem'} cancel="Cancelar" action={async () => {
-    const slots = platesPayload(plates, false);
+    const slots = platesPayload(plates, false, plateProducts);
     const clash = plates.map(plate => blocked[plate.key]).find(Boolean);
     if (clash) throw new Error(clash);
     // The split lives in a panel outside the form, so the browser does not check its fields.
@@ -207,7 +211,7 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
       {picking && <QuotePicker chosen={draft?.quotes.map(quote => quote.id) ?? []} close={() => setPicking(false)} apply={bringQuotes} />}
     </FormBlock>}
     <FormBlock title="Impressora e agenda">
-      <PrintPlates plates={plates} setPlates={setPlates} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
+      <PrintPlates products={plateProducts} plates={plates} setPlates={setPlates} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
         blocked={blocked} setBlocked={setBlocked} />
     </FormBlock>
     <FormBlock title="Produtos e cores">

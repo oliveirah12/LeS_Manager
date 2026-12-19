@@ -96,6 +96,21 @@ test('a quote forecast shows only plates with a start that touch the window', ()
   assert.deepEqual(slots.forecastWithin([forecast(1, 9, 60, 1)], period(8, 20)), [{ number: 4, start: at(9), end: at(10) }]);
 });
 
+test('a single plate prints every piece, and several plates must add up to each product without repeating one', () => {
+  const { Prisma } = require('@prisma/client');
+  const d = value => new Prisma.Decimal(value);
+  const products = [{ productId: 'jesus', quantity: d(10), sku: 'JESUS' }, { productId: 'key', quantity: d(4), sku: 'CHAVEIRO' }];
+  const items = rows => rows.map(([productId, quantity]) => ({ productId, quantity: d(quantity) }));
+  const show = plates => plates.map(plate => plate.items.map(item => item.productId + ' ' + item.quantity.toFixed()));
+  assert.deepEqual(show(slots.plateContents([plate('a', 9, 60)], products)), [['jesus 10', 'key 4']]);
+  const split = [{ ...plate('a', 9, 60), items: items([['jesus', '6'], ['key', '4']]) }, { ...plate('a', 14, 60), items: items([['jesus', '4']]) }];
+  assert.deepEqual(show(slots.plateContents(split, products)), [['jesus 6', 'key 4'], ['jesus 4']]);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['jesus', '3']]) }], products), /imprimem 9 de JESUS, mas a lista tem 10/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: [] }], products), /o que a placa 2 imprime/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['jesus', '2'], ['jesus', '2']]) }], products), /cada produto uma vez na placa 2/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['vase', '4']]) }], products), /A placa 2 imprime um produto que não está na lista/);
+});
+
 test('a quote sums its plates, keeps a start when an older client leaves it out, and starts are optional', () => {
   assert.deepEqual(slots.quoteSlotSummary([plate('a', 14, 60), plate('b', 9, 30)]), { printerId: 'a', estimatedMinutes: 90, plannedStart: at(9) });
   assert.deepEqual(slots.quoteSlotSummary([{ printerId: 'a', plannedStart: null, minutes: 60 }]), { printerId: 'a', estimatedMinutes: 60, plannedStart: null });

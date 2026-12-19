@@ -53,6 +53,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const selections = colorSelections(rows, view.products, view.colors, brands);
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const plateProducts = rows.flatMap(row => {
+    const product = products.find(item => item.id === row.productId);
+    return product && row.quantity.trim() ? [{ id: product.id, label: product.name, quantity: row.quantity }] : [];
+  });
   const timeSuggestion = plates.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
@@ -61,7 +65,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={quote ? 'Salvar alterações' : 'Criar orçamento'} cancel="Cancelar" action={async values => {
-    const slots = platesPayload(plates, true);
+    const slots = platesPayload(plates, true, plateProducts);
     const text = (name: string) => String(values.get(name) ?? '');
     await api('quotes' + (quote ? '/' + quote.id : ''), {
       customerName: text('customerName'), customerContact: text('customerContact'), title: text('title'), description: text('description'),
@@ -114,7 +118,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
         <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
     </FoldableBlock>
     <FormBlock title="Produção e prazo">
-      <PrintPlates forecast path="quotes/schedule" plates={plates} setPlates={setPlates} printers={printers} ignoreQuoteId={quote?.id}
+      <PrintPlates products={plateProducts} forecast path="quotes/schedule" plates={plates} setPlates={setPlates} printers={printers} ignoreQuoteId={quote?.id}
         suggestion={timeSuggestion} blocked={blocked} setBlocked={setBlocked} />
       <p className="hint">O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
       <div className="form-grid">

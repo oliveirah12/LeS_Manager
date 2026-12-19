@@ -197,6 +197,7 @@ model Product {
   colorRecipe   ProductColorInput[]
   usedInRecipes ProductInput[]  @relation("RecipeInput")
   productionItems  ProductionItem[]
+  productionPlates ProductionSlotItem[]
   productionInputs ProductionConsumption[] @relation("ConsumptionInput")
   replacedInputs   ProductionConsumption[] @relation("ConsumptionOriginal")
   productionExpenses ProductionExpense[]
@@ -204,6 +205,7 @@ model Product {
   purchaseItems PurchaseItem[]
   costs         ProductCost[]
   quoteItems    QuoteItem[]
+  quotePlates   QuoteSlotItem[]
   quoteColors   QuoteColorBrand[]
   quoteExtras   QuoteInput[]
 }
@@ -476,8 +478,20 @@ model QuoteSlot {
   printer      Printer   @relation(fields: [printerId], references: [id])
   plannedStart DateTime?
   minutes      Int
+  items        QuoteSlotItem[]
   @@unique([quoteId, position])
   @@index([printerId, plannedStart])
+}
+
+/// What one plate of a quote prints: pieces of a product of the quote. The plates together add up to each product's quantity.
+model QuoteSlotItem {
+  slotId    String
+  slot      QuoteSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product   @relation(fields: [productId], references: [id])
+  quantity  Decimal   @db.Decimal(30, 12)
+  @@id([slotId, productId])
+  @@index([productId])
 }
 
 model QuoteExpense {
@@ -545,8 +559,20 @@ model ProductionSlot {
   /// Frozen when the session ends: the minutes charged and their cost on this session's printer.
   printMinutes Int?
   machineCost  Decimal?        @db.Decimal(30, 12)
+  items        ProductionSlotItem[]
   @@unique([orderId, position])
   @@index([printerId, plannedStart])
+}
+
+/// What one plate of an order prints: pieces of a product of the order. The plates together add up to each product's planned quantity.
+model ProductionSlotItem {
+  slotId    String
+  slot      ProductionSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product        @relation(fields: [productId], references: [id])
+  quantity  Decimal        @db.Decimal(30, 12)
+  @@id([slotId, productId])
+  @@index([productId])
 }
 
 model ProductionItem {

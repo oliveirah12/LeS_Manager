@@ -6,7 +6,7 @@ export type ImportedQuote = {
   id: string; number: number; customerName: string;
   discountPercent: Prisma.Decimal; paymentMethodId: string | null; feePercent: Prisma.Decimal | null;
   items: { productId: string; quantity: Prisma.Decimal; salePrice: Prisma.Decimal; marginPercent: Prisma.Decimal | null }[];
-  slots: { printerId: string; minutes: number; plannedStart: Date | null }[];
+  slots: { printerId: string; minutes: number; plannedStart: Date | null; items: { productId: string; quantity: Prisma.Decimal }[] }[];
   expenses: { title: string; value: Prisma.Decimal }[];
   inputs: { inputId: string; quantity: Prisma.Decimal; allocation: ExtraAllocation }[];
   colorBrands: { colorInputId: string; inputId: string; sku: string; color: string }[];
@@ -52,7 +52,9 @@ export function mergeQuotes(quotes: ImportedQuote[]) {
       productId: line.productId, quantity: line.quantity,
       salePrice: line.total.div(line.quantity).toDecimalPlaces(12), marginPercent: line.marginPercent,
     })),
-    slots: quotes.flatMap(quote => quote.slots.map(({ printerId, minutes, plannedStart }) => ({ printerId, minutes, plannedStart }))),
+    slots: quotes.flatMap(quote => quote.slots.map(({ printerId, minutes, plannedStart, items }) => ({
+      printerId, minutes, plannedStart, items: items.map(({ productId, quantity }) => ({ productId, quantity })),
+    }))),
     expenses: quotes.flatMap(quote => quote.expenses.map(row => ({
       title: (quotes.length > 1 ? '#' + quote.number + ' · ' + row.title : row.title).slice(0, expenseTitleLimit), value: row.value,
     }))),

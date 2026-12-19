@@ -251,7 +251,9 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
       {quote.details.map((row, index) => <div key={index}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
       <div><dt>{quote.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(quote.slots.map(slot => slot.printer.name))].join(', ') || quote.printer.name}</dd></div>
-      {quote.slots.length > 1 && <div><dt>Placas</dt><dd>{quote.slots.map(slot => 'Placa ' + slot.position + ': ' + slot.printer.name + ' · ' + duration(slot.minutes)
+      {quote.slots.length > 1 && <div><dt>Placas</dt><dd>{quote.slots.map(slot => 'Placa ' + slot.position + ': '
+        + slot.items.map(item => quantity(item.quantity) + ' × ' + (quote.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(', ')
+        + ' · ' + slot.printer.name + ' · ' + duration(slot.minutes)
         + (slot.plannedStart && quote.status !== 'APPROVED' ? ' · previsto ' + dateTime(slot.plannedStart) : '')).join('; ')}</dd></div>}
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ')}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma, ProductionStatus } from '@prisma/client';
 import { z } from 'zod';
-import { idField } from '../shared';
+import { idField, positive, storedDecimal } from '../shared';
 import { printerHourCost, sumValues } from '../stock/cost';
 import { overlaps, ScheduledOrder } from './schedule';
 
@@ -11,9 +11,12 @@ import { overlaps, ScheduledOrder } from './schedule';
  */
 
 export const slotMinutesField = z.number().int().positive().max(1000000);
-export type SlotPlan = { printerId: string; plannedStart: Date; minutes: number };
+/** Pieces of one product printed on a plate, in the product's base unit. */
+export type PlateItem = { productId: string; quantity: Prisma.Decimal };
+export type SlotPlan = { printerId: string; plannedStart: Date; minutes: number; items?: PlateItem[] };
 const startField = z.iso.datetime().transform(value => new Date(value));
-const plateFields = { printerId: idField, minutes: slotMinutesField };
+const plateItemsField = z.array(z.object({ productId: idField, quantity: positive })).max(50).default([]);
+const plateFields = { printerId: idField, minutes: slotMinutesField, items: plateItemsField };
 /** The plates of an order: each one books its printer. */
 export const orderSlotsField = z.array(z.object({ ...plateFields, plannedStart: startField })).min(1).max(20).optional();
 /** The plates of a quote: a forecast, so each start is optional. */
@@ -34,7 +37,7 @@ export function slotsOf(data: { slots?: SlotPlan[]; printerId?: string; plannedS
   return [{ printerId: data.printerId, plannedStart: data.plannedStart, minutes: data.estimatedMinutes }];
 }
 
-export type QuoteSlotPlan = { printerId: string; plannedStart: Date | null; minutes: number };
+export type QuoteSlotPlan = { printerId: string; plannedStart: Date | null; minutes: number; items?: PlateItem[] };
 
 /** A quote's plates, or the single printer and time of older clients. Without a start, the one saved before stays. */
 export function quoteSlotsOf(data: { slots?: QuoteSlotPlan[]; printerId?: string; plannedStart?: Date | null; estimatedMinutes?: number },
@@ -65,9 +68,41 @@ export function slotSummary(slots: SlotPlan[]) {
   };
 }
 
+/**
+ * What each plate prints. A single plate takes every piece, so a simple document needs nothing more. With several plates,
+ * each one lists its pieces, and the plates together add up to each product's quantity: no piece is left out or printed twice.
+ */
+export function plateContents<T extends { items?: PlateItem[] }>(slots: T[], products: { productId: string; quantity: Prisma.Decimal; sku: string }[]) {
+  if (slots.length === 1 && !slots[0].items?.length) {
+    return [{ ...slots[0], items: products.map(({ productId, quantity }) => ({ productId, quantity: storedDecimal(quantity) })) }];
+  }
+  const filled = slots.map((slot, index) => {
+    const name = slots.length > 1 ? 'a placa ' + (index + 1) : 'a placa';
+    const items = slot.items ?? [];
+    if (!items.length) throw new BadRequestException('Informe o que ' + name + ' imprime.');
+    if (new Set(items.map(item => item.productId)).size !== items.length) throw new BadRequestException('Informe cada produto uma vez n' + name + '.');
+    if (items.some(item => !products.some(product => product.productId === item.productId))) {
+      throw new BadRequestException(name[0].toUpperCase() + name.slice(1) + ' imprime um produto que não está na lista.');
+    }
+    return { ...slot, items: items.map(item => ({ productId: item.productId, quantity: storedDecimal(item.quantity) })) };
+  });
+  for (const product of products) {
+    const total = sumValues(filled.flatMap(slot => slot.items.filter(item => item.productId === product.productId).map(item => item.quantity)));
+    if (!total.eq(product.quantity)) {
+      throw new BadRequestException('As placas imprimem ' + total.toFixed() + ' de ' + product.sku + ', mas a lista tem ' + product.quantity.toFixed() + '. Distribua todas as peças entre as placas.');
+    }
+  }
+  return filled;
+}
+
+const plateItemRows = (items: PlateItem[] = []) => ({ create: items.map(({ productId, quantity }) => ({ productId, quantity })) });
+
 /** The rows to create, numbered in the order the person listed them. */
 export const slotRows = (slots: SlotPlan[]) => slots.map((slot, index) => ({
-  position: index + 1, printerId: slot.printerId, plannedStart: slot.plannedStart, minutes: slot.minutes, expectedEnd: endOf(slot),
+  position: index + 1, printerId: slot.printerId, plannedStart: slot.plannedStart, minutes: slot.minutes, expectedEnd: endOf(slot), items: plateItemRows(slot.items),
+}));
+export const quoteSlotRows = (slots: QuoteSlotPlan[]) => slots.map((slot, index) => ({
+  position: index + 1, printerId: slot.printerId, plannedStart: slot.plannedStart, minutes: slot.minutes, items: plateItemRows(slot.items),
 }));
 
 /** Two plates of one document never share a printer at the same time. */
@@ -109,9 +144,11 @@ export const possibleSlotClashes = ({ start, end }: { start: Date; end: Date }):
   ],
 });
 
+type PlateRow = { position: number; printer: { name: string }; plannedStart: Date | null; minutes: number; items: { quantity: Prisma.Decimal; product: { sku: string } }[] };
 /** Plain readable lines for the audit, one per plate. */
-export const slotValues = (slots: { position: number; printer: { name: string }; plannedStart: Date | null; minutes: number }[]) =>
+export const slotValues = (slots: PlateRow[]) =>
   slots.map(slot => 'Placa ' + slot.position + ' · ' + slot.printer.name
+    + ' · ' + (slot.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed()).sort().join(', ') || 'sem peças')
     + ' · ' + (slot.plannedStart?.toISOString() ?? 'sem início') + ' · ' + slot.minutes + ' min');
 
 const forecastReachDays = 31;

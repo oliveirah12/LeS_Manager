@@ -1,3 +1,5 @@
+import { addQuantities, isQuantity, quantity, sameQuantity } from './format';
+
 /** What holds a printer. `plate` names the plate of an order with several, and `own` marks another plate of the document being edited. */
 export type BusyPeriod = { number: number; plate?: number; own?: boolean; start: string; end: string };
 
@@ -39,20 +41,24 @@ export function clashingPeriods(value: string, minutes: number, busy: BusyPeriod
  */
 export type PrintPlate = {
   key: number; printerId: string; hours: string; minutes: string; start: string;
+  /** Pieces typed for each product, by product id. A single plate prints every piece and ignores it. */
+  items: Record<string, string>;
   /** What was saved, so an untouched plate keeps its time even if it overlaps an order saved before the rule. */
   stored?: { printerId: string; minutes: number; start: string };
 };
-type SavedSlot = { printer: { id: string }; plannedStart: string | null; minutes: number };
+type SavedSlot = { printer: { id: string }; plannedStart: string | null; minutes: number; items: { productId: string; quantity: string }[] };
+/** A product of the form the plates share out, with the quantity they must add up to. */
+export type PlateProduct = { id: string; label: string; quantity: string };
 
 export const plateMinutes = (plate: PrintPlate) => Number(plate.hours || 0) * 60 + Number(plate.minutes || 0);
 export const validMinutes = (minutes: number) => Number.isInteger(minutes) && minutes > 0;
-export const blankPlate = (key: number, printerId = ''): PrintPlate => ({ key, printerId, hours: '', minutes: '', start: '' });
+export const blankPlate = (key: number, printerId = ''): PrintPlate => ({ key, printerId, hours: '', minutes: '', start: '', items: {} });
 
 /** The plates saved in a document, or one empty plate for a new one. */
 export function platesFrom(slots: SavedSlot[] | undefined): PrintPlate[] {
   if (!slots?.length) return [blankPlate(0)];
   return slots.map((slot, key) => ({
-    key, printerId: slot.printer.id,
+    key, printerId: slot.printer.id, items: Object.fromEntries(slot.items.map(item => [item.productId, item.quantity])),
     hours: slot.minutes >= 60 ? String(Math.floor(slot.minutes / 60)) : '', minutes: slot.minutes % 60 ? String(slot.minutes % 60) : '',
     start: slot.plannedStart ? localValue(new Date(slot.plannedStart)) : '',
     stored: slot.plannedStart ? { printerId: slot.printer.id, minutes: slot.minutes, start: slot.plannedStart } : undefined,
@@ -65,15 +71,35 @@ export const untouched = (plate: PrintPlate) => Boolean(plate.stored && plate.pr
 const startOf = (plate: PrintPlate) => untouched(plate) ? plate.stored!.start : new Date(plate.start).toISOString();
 export const endOf = (plate: PrintPlate) => new Date(new Date(plate.start).getTime() + plateMinutes(plate) * 60000).toISOString();
 
-/** What the API receives. An order needs every start; a quote's start is only a forecast. */
-export function platesPayload(plates: PrintPlate[], forecast: boolean) {
-  return plates.map((plate, index) => {
+/** The pieces a plate prints, among the products still in the form. */
+export const plateItems = (plate: PrintPlate, products: PlateProduct[]) => products
+  .flatMap(product => (plate.items[product.id] ?? '').trim() ? [{ productId: product.id, quantity: plate.items[product.id].trim() }] : []);
+
+/** Each product whose plates do not add up to its quantity, with what they print so far. A single plate prints everything. */
+export function unsharedPieces(plates: PrintPlate[], products: PlateProduct[]) {
+  if (plates.length < 2) return [];
+  return products.filter(product => isQuantity(product.quantity)).flatMap(product => {
+    const typed = plates.map(plate => (plate.items[product.id] ?? '').trim()).filter(Boolean);
+    const printed = typed.every(isQuantity) ? typed.reduce(addQuantities, '0') : null;
+    return printed !== null && sameQuantity(printed, product.quantity) ? [] : [{ ...product, printed }];
+  });
+}
+
+/** What the API receives. An order needs every start; a quote's start is only a forecast. With several plates, each one lists its pieces. */
+export function platesPayload(plates: PrintPlate[], forecast: boolean, products: PlateProduct[] = []) {
+  const payload = plates.map((plate, index) => {
     const name = plates.length > 1 ? ' da placa ' + (index + 1) : '';
     if (!plate.printerId) throw new Error('Escolha a impressora' + name + '.');
     if (!validMinutes(plateMinutes(plate))) throw new Error('Informe o tempo de impressão' + name + ' em horas e minutos inteiros.');
     if (!forecast && !plate.start) throw new Error('Escolha o dia e o horário de início' + name + '.');
-    return { printerId: plate.printerId, minutes: plateMinutes(plate), plannedStart: plate.start ? startOf(plate) : null };
+    const items = plates.length > 1 ? plateItems(plate, products) : [];
+    if (items.some(item => !isQuantity(item.quantity) || sameQuantity(item.quantity, '0'))) throw new Error('Informe as peças' + name + ' com números maiores que zero.');
+    if (plates.length > 1 && products.length && !items.length) throw new Error('Informe as peças' + name + '.');
+    return { printerId: plate.printerId, minutes: plateMinutes(plate), plannedStart: plate.start ? startOf(plate) : null, items };
   });
+  const [missing] = unsharedPieces(plates, products);
+  if (missing) throw new Error('As placas imprimem ' + quantity(missing.printed) + ' de ' + missing.label + ', mas a lista tem ' + quantity(missing.quantity) + '. Distribua todas as peças.');
+  return payload;
 }
 
 /** The other plates of the same document on a printer, so the calendar shows them as busy too. */

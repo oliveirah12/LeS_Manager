@@ -17,7 +17,7 @@ import {
 import { InputUse, suggestedExpense } from '../production/expenses';
 import { allocateExtras, allocationNames, extraInputsField, requireExtras } from '../production/extras';
 import { matchingProductIds, orderSearch } from '../production/order-search';
-import { quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slotValues } from '../production/slots';
+import { plateContents, quoteSlotRows, quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slotValues } from '../production/slots';
 import { manualExpenses, minutesField, ProductionOrderService, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
@@ -86,7 +86,7 @@ const quoteInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } },
   expenses: { orderBy: { title: 'asc' } }, items: { orderBy: { productId: 'asc' }, include: { product: quotedProduct } },
   colorBrands: { orderBy: { colorInputId: 'asc' }, include: { input: { select: memberSelect } } },
-  slots: { orderBy: { position: 'asc' }, include: { printer: true } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } } } },
   inputs: {
     orderBy: { inputId: 'asc' },
     include: { input: { select: { sku: true, name: true, currentCost: true, lastPurchaseExpense: true, unit: productInclude.unit } } },
@@ -201,6 +201,7 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
     printer: { id: quote.printer.id, name: quote.printer.name }, user: quote.user,
     slots: quote.slots.map(slot => ({
       position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+      items: slot.items.map(item => ({ productId: item.productId, quantity: item.quantity })),
     })),
     createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder,
     discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, paymentName: quote.paymentMethod?.name ?? null,
@@ -331,6 +332,7 @@ export class QuoteService {
         marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
       };
     });
+    const plates = plateContents(slots, items.map(item => ({ ...item, sku: products.find(product => product.id === item.productId)!.sku })));
     if (data.colorBrands?.length) requireBrands(products, data.colorBrands, (await rankedBrands(tx, products)).colors);
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
     await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
@@ -338,7 +340,7 @@ export class QuoteService {
       ...quoteSlotSummary(slots), paymentMethodId,
       customerName: data.customerName, customerContact: data.customerContact, title: data.title, description: data.description,
       details: data.details, deliveryDays: data.deliveryDays, notes: data.notes,
-      slots: { create: slots.map((slot, index) => ({ position: index + 1, ...slot })) },
+      slots: { create: quoteSlotRows(plates) },
       discountPercent: data.discountPercent ?? current?.discountPercent ?? 0,
       feePercent: data.feePercent === undefined ? current?.feePercent ?? null : data.feePercent,
       items: { create: items },
@@ -402,7 +404,7 @@ export class QuoteService {
       const chosen = starts ?? (plannedStart ? [plannedStart] : []);
       if (chosen.length !== before.slots.length) throw new BadRequestException('Informe o início de cada placa.');
       const order = await this.orders.createIn(tx, {
-        slots: before.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index] })),
+        slots: before.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index], items: slot.items })),
         notes: ('Orçamento #' + before.number + ' · ' + before.customerName).slice(0, 500),
         discountPercent: before.discountPercent, paymentMethodId: before.paymentMethodId, feePercent: before.feePercent,
         items: before.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent })),

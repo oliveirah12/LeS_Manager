@@ -1,11 +1,14 @@
 import type { ExpenseRow, ExtraRow, LineRow } from './order-sections';
+import { addQuantities } from './format';
 import { blankPlate, localValue, type PrintPlate } from './slots';
+
+export { addQuantities } from './format';
 
 /** What the API drafts from the chosen quotes. Prices already carry each quote's discount. */
 export type QuoteDraft = {
   quotes: { id: string; number: number; customerName: string }[];
   items: { productId: string; quantity: string; salePrice: string; marginPercent?: string | null }[];
-  slots: { printerId: string; minutes: number; plannedStart: string | null }[];
+  slots: { printerId: string; minutes: number; plannedStart: string | null; items: { productId: string; quantity: string }[] }[];
   expenses: { title: string; value: string }[];
   extraInputs: { inputId: string; quantity: string; allocation: ExtraRow['allocation'] }[];
   colorBrands: { colorInputId: string; inputId: string }[];
@@ -20,17 +23,6 @@ type FormParts = { rows: LineRow[]; expenses: ExpenseRow[]; extras: ExtraRow[] }
 export type FromQuotes = { rows: number[]; expenses: number[]; extras: number[]; absorbed: { rows: LineRow[]; extras: ExtraRow[] } };
 export const noQuotes: FromQuotes = { rows: [], expenses: [], extras: [], absorbed: { rows: [], extras: [] } };
 
-const scale = 12;
-const toUnits = (value: string) => {
-  const [whole, fraction = ''] = value.trim().replace(',', '.').split('.');
-  return BigInt(whole || '0') * 10n ** BigInt(scale) + BigInt((fraction + '0'.repeat(scale)).slice(0, scale));
-};
-/** Sum of two non-negative decimals typed in the form, without the rounding of floating point. */
-export function addQuantities(a: string, b: string) {
-  const units = (toUnits(a) + toUnits(b)).toString().padStart(scale + 1, '0');
-  const fraction = units.slice(-scale).replace(/0+$/, '');
-  return units.slice(0, -scale) + (fraction ? '.' + fraction : '');
-}
 
 /**
  * The form after choosing quotes: what came from the previous choice leaves, the new draft comes in, and what the
@@ -57,7 +49,7 @@ export function applyDraft(form: FormParts, from: FromQuotes, draft: QuoteDraft 
   }));
   const rows = [...quoteRows, ...manualRows.filter(row => !items.some(item => item.productId === row.productId))];
   const plates: PrintPlate[] = draft?.slots.length ? draft.slots.map((slot, index) => ({
-    key: index, printerId: slot.printerId,
+    key: index, printerId: slot.printerId, items: Object.fromEntries(slot.items.map(item => [item.productId, item.quantity])),
     hours: slot.minutes >= 60 ? String(Math.floor(slot.minutes / 60)) : '', minutes: slot.minutes % 60 ? String(slot.minutes % 60) : '',
     // A forecast start is only a suggestion: the new order checks it against the agenda like any start.
     start: slot.plannedStart ? localValue(new Date(slot.plannedStart)) : '',

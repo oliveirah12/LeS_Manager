@@ -21,8 +21,12 @@ import { orderSale, saleFields, saleResult } from './sale';
 import { busyWithin, findClash, Period } from './schedule';
 import {
   forecastFields, forecastWhere, forecastWithin, machineCostOf, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
-  slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
+  plateContents, slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
 } from './slots';
+
+/** The products a plate may print, with the quantity the plates must add up to. */
+const plateProducts = (items: { productId: string; quantity: Prisma.Decimal }[], products: { id: string; sku: string }[]) =>
+  items.map(item => ({ productId: item.productId, quantity: item.quantity, sku: products.find(product => product.id === item.productId)?.sku ?? item.productId }));
 
 const dateField = z.iso.datetime().transform(value => new Date(value));
 export const minutesField = z.number().int().positive().max(1000000);
@@ -74,7 +78,7 @@ type Finish = z.infer<typeof finishFields>;
 
 export const orderInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } },
-  slots: { orderBy: { position: 'asc' }, include: { printer: true } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } } } },
   expenses: { orderBy: { title: 'asc' } },
   items: {
     orderBy: { productId: 'asc' },
@@ -162,6 +166,7 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     slots: order.slots.map(slot => ({
       position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
       expectedEnd: slot.expectedEnd, startedAt: slot.startedAt, finishedAt: slot.finishedAt, printMinutes: slot.printMinutes,
+      items: slot.items.map(item => ({ productId: item.productId, quantity: item.quantity })),
       ...(seeCosts ? { machineCost: slot.machineCost } : {}),
     })),
     sale: presentSale(order, seeCosts, estimatedCost ?? order.totalCost),
@@ -463,6 +468,7 @@ export class ProductionOrderService {
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
     const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
     const brands = await brandPicker(tx, products, data.colorBrands);
+    const plates = plateContents(slots, plateProducts(data.items, products));
     const extras = await requireExtras(tx, data.extraInputs, ids);
     const lines = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
@@ -494,7 +500,7 @@ export class ProductionOrderService {
     ];
     const order = await tx.productionOrder.create({
       data: {
-        ...slotSummary(slots), slots: { create: slotRows(slots) }, userId, notes: data.notes || null, items: { create: items },
+        ...slotSummary(slots), slots: { create: slotRows(plates) }, userId, notes: data.notes || null, items: { create: items },
         discountPercent: data.discountPercent ?? 0, paymentMethodId: payment?.id ?? null, feePercent: data.feePercent ?? null,
         expenses: { create: expenses },
       },
@@ -594,7 +600,7 @@ export class ProductionOrderService {
       const updated = await tx.productionOrder.update({
         where: { id },
         data: {
-          ...slotSummary(slots), slots: { deleteMany: {}, create: slotRows(slots) },
+          ...slotSummary(slots), slots: { deleteMany: {}, create: slotRows(plateContents(slots, plateProducts(data.items, products))) },
           notes: data.notes === undefined ? order.notes : data.notes || null,
           discountPercent: data.discountPercent ?? order.discountPercent, paymentMethodId: payment?.id ?? null,
           feePercent: data.feePercent === undefined ? order.feePercent : data.feePercent,

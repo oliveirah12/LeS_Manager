@@ -10,6 +10,23 @@ export function decimal(value: string | null | undefined) {
   return sign + grouped + (trimmed ? ',' + trimmed : '');
 }
 export const quantity = decimal;
+
+const scale = 12;
+/** A non-negative decimal typed in the form, with a comma or a dot. */
+export const isQuantity = (value: string) => /^\d+([.,]\d{1,12})?$/.test(value.trim());
+const toUnits = (value: string) => {
+  const [whole, fraction = ''] = value.trim().replace(',', '.').split('.');
+  return BigInt(whole || '0') * 10n ** BigInt(scale) + BigInt((fraction + '0'.repeat(scale)).slice(0, scale));
+};
+const fromUnits = (units: bigint) => {
+  const digits = units.toString().padStart(scale + 1, '0');
+  const fraction = digits.slice(-scale).replace(/0+$/, '');
+  return digits.slice(0, -scale) + (fraction ? '.' + fraction : '');
+};
+/** Sum of two non-negative decimals typed in the form, without the rounding of floating point. */
+export const addQuantities = (a: string, b: string) => fromUnits(toUnits(a) + toUnits(b));
+/** Whether two typed decimals hold the same value, such as 1,50 and 1.5. */
+export const sameQuantity = (a: string, b: string) => toUnits(a) === toUnits(b);
 /** Adds decimal strings with BigInt on the 12 places the database keeps, so a total never picks up a floating-point residue. */
 function exactSum(values: string[]) {
   const total = values.reduce((sum, value) => {

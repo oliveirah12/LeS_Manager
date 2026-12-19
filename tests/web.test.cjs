@@ -5,7 +5,7 @@ const { require: load } = require('tsx/cjs/api');
 const {
   accessible, applyFilters, brl, compareDecimal, decimal, displayDate, fileSize, marginShortfall, nextSort, pageFromHash, sortParam, sortRows, suggestedConsumption, suggestedMinutes, suggestedPrice, yesNo,
 } = load('../web/format.ts', __filename);
-const { clashingPeriods, dayPeriods, platesFrom, platesPayload, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
+const { clashingPeriods, dayPeriods, platesFrom, platesPayload, unsharedPieces, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
 const { Prisma } = require('@prisma/client');
 const { salePricing } = require('../dist/api/stock/cost.js');
 
@@ -570,14 +570,14 @@ test('a product block shows each color with its brand and what needs a look', ()
 
 test('plates come from what was saved, and an untouched plate sends its saved start back', () => {
   const saved = [
-    { printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90 },
-    { printer: { id: 'b' }, plannedStart: null, minutes: 45 },
+    { printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90, items: [] },
+    { printer: { id: 'b' }, plannedStart: null, minutes: 45, items: [] },
   ];
   const plates = platesFrom(saved);
   assert.deepEqual(plates.map(plate => [plate.printerId, plate.hours, plate.minutes]), [['a', '1', '30'], ['b', '', '45']]);
   assert.deepEqual(platesPayload(plates, true), [
-    { printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z' },
-    { printerId: 'b', minutes: 45, plannedStart: null },
+    { printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z', items: [] },
+    { printerId: 'b', minutes: 45, plannedStart: null, items: [] },
   ]);
   // A moved plate is sent with its new start, read in the browser's time zone.
   const moved = platesPayload([{ ...plates[0], minutes: '40' }], true)[0];
@@ -586,12 +586,30 @@ test('plates come from what was saved, and an untouched plate sends its saved st
 });
 
 test('an order needs every plate complete, and a quote only its printer and time', () => {
-  const plate = { key: 0, printerId: 'a', hours: '1', minutes: '', start: '' };
+  const plate = { key: 0, printerId: 'a', hours: '1', minutes: '', start: '', items: {} };
   assert.throws(() => platesPayload([plate], false), /Escolha o dia e o horário de início\./);
   assert.throws(() => platesPayload([plate, { ...plate, key: 1, start: '2099-06-01T10:00' }].reverse(), false), /início da placa 2/);
   assert.throws(() => platesPayload([{ ...plate, hours: '', minutes: '' }], true), /tempo de impressão/);
   assert.throws(() => platesPayload([{ ...plate, printerId: '' }], true), /impressora/);
-  assert.deepEqual(platesPayload([plate], true), [{ printerId: 'a', minutes: 60, plannedStart: null }]);
+  assert.deepEqual(platesPayload([plate], true), [{ printerId: 'a', minutes: 60, plannedStart: null, items: [] }]);
+});
+
+test('several plates share out every piece of the form, and a single plate needs none typed', () => {
+  const products = [{ id: 'jesus', label: 'Mini Jesus', quantity: '10' }, { id: 'key', label: 'Chaveiro', quantity: '1,5' }];
+  const plate = (key, items) => ({ key, printerId: 'a', hours: '1', minutes: '', start: '', items });
+  assert.deepEqual(platesPayload([plate(0, {})], true, products)[0].items, []);
+  const shared = [plate(0, { jesus: '6', key: '1.5' }), plate(1, { jesus: '4', gone: '9' })];
+  assert.deepEqual(unsharedPieces(shared, products), []);
+  // A product taken out of the form no longer counts on any plate.
+  assert.deepEqual(platesPayload(shared, true, products).map(row => row.items), [
+    [{ productId: 'jesus', quantity: '6' }, { productId: 'key', quantity: '1.5' }], [{ productId: 'jesus', quantity: '4' }],
+  ]);
+  const short = [plate(0, { jesus: '6', key: '1,5' }), plate(1, { jesus: '3' })];
+  assert.deepEqual(unsharedPieces(short, products).map(row => [row.id, row.printed]), [['jesus', '9']]);
+  assert.throws(() => platesPayload(short, true, products), /imprimem 9 de Mini Jesus, mas a lista tem 10/);
+  assert.throws(() => platesPayload([shared[0], plate(1, {})], true, products), /Informe as peças da placa 2./);
+  assert.throws(() => platesPayload([shared[0], plate(1, { jesus: '0' })], true, products), /maiores que zero/);
+  assert.equal(unsharedPieces([shared[0], plate(1, { jesus: 'x' })], products)[0].printed, null);
 });
 
 test('the calendar of a plate shows the other plates of the same document on its printer', () => {
@@ -613,7 +631,7 @@ test('quotes brought into an order replace the previous ones and keep what was t
   assert.equal(addQuantities('0.1', '0.2'), '0.3');
   assert.equal(addQuantities('3', '1,5'), '4.5');
   const draft = (items, extra = {}) => ({
-    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ printerId: 'p1', minutes: 90, plannedStart: null }],
+    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ printerId: 'p1', minutes: 90, plannedStart: null, items: [{ productId: 'cup', quantity: '0.2' }] }],
     expenses: [{ title: 'Frete', value: '7' }], extraInputs: [{ inputId: 'bag', quantity: '2', allocation: 'VALUE' }],
     colorBrands: [{ colorInputId: 'black', inputId: 'brand-a' }], conflicts: [], paymentMethodId: null, feePercent: null, notes: 'Orçamento #1 · A', ...extra,
   });
@@ -626,7 +644,7 @@ test('quotes brought into an order replace the previous ones and keep what was t
   assert.deepEqual(first.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['cup', '0.3', '4.5'], ['pen', '1', '']]);
   assert.deepEqual(first.expenses.map(row => row.title), ['Frete', 'Caixa']);
   assert.deepEqual(first.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '3', 'VALUE']]);
-  assert.deepEqual(first.plates.map(plate => [plate.printerId, plate.hours, plate.minutes, plate.start]), [['p1', '1', '30', '']]);
+  assert.deepEqual(first.plates.map(plate => [plate.printerId, plate.hours, plate.minutes, plate.start, plate.items]), [['p1', '1', '30', '', { cup: '0.2' }]]);
   assert.deepEqual(first.brands, { black: 'brand-a' });
   // A new choice takes the old quote's lines out, and no quotes leave only what was typed.
   // A typed line that joined a quote's line comes back as typed when the quote leaves.

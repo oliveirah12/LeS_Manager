@@ -1839,9 +1839,12 @@ test('API REST com PostgreSQL', {
 
     // Each plate has its printer, time and an optional start. The quote sums them up.
     const plates = [
-      { printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z' },
-      { printerId: printer.id, minutes: 30, plannedStart: null },
+      { printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z', items: [{ productId: statue.id, quantity: '20' }] },
+      { printerId: printer.id, minutes: 30, plannedStart: null, items: [{ productId: statue.id, quantity: '12' }] },
     ];
+    // Each plate lists its pieces, and the plates add up to the 32 statues.
+    expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: [plates[0], { ...plates[1], items: [] }] }) }), 400);
+    expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: [plates[0], { ...plates[1], items: [{ productId: statue.id, quantity: '11' }] }] }) }), 400);
     const planned = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: plates }) }), 201);
     assert.deepEqual([planned.estimatedMinutes, planned.printPlates, planned.plannedStart, planned.slots.length], [90, 2, '2099-06-01T10:00:00.000Z', 2]);
     // The approval asks for one start per plate, and two plates of one order never overlap on a printer.
@@ -1852,6 +1855,9 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(slots.map(row => [row.position, row.minutes, row.plannedStart.toISOString()]), [
       [1, 60, '2099-06-01T10:00:00.000Z'], [2, 30, '2099-06-02T08:00:00.000Z'],
     ]);
+    // The approval takes the pieces of each plate to the order.
+    const pieces = await db.productionSlotItem.findMany({ where: { slot: { orderId: split.productionOrder.id } }, include: { slot: true } });
+    assert.deepEqual(pieces.map(row => [row.slot.position, row.quantity.toFixed()]).sort(), [[1, '20'], [2, '12']]);
     const plateAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
     assert.deepEqual(expectStatus(plateAgenda, 200).busy.map(row => [row.number, row.plate, row.start]), [
       [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
@@ -1907,12 +1913,13 @@ test('API REST com PostgreSQL', {
     const draft = expectStatus(await approver('/quotes/import?ids=' + ids), 200);
     // 3 × 18 (20 with 10% off) + 1 × 10 = 64 for 4 pieces: one line at 16 keeps the total.
     assert.deepEqual(draft.items.map(item => [item.productId, item.quantity, item.salePrice]), [[vase.id, '4', '16']]);
-    assert.deepEqual(draft.slots.map(slot => [slot.minutes, slot.plannedStart]), [[60, '2099-08-01T10:00:00.000Z'], [60, null]]);
+    assert.deepEqual(draft.slots.map(slot => [slot.minutes, slot.plannedStart, slot.items.map(item => item.quantity)]), [[60, '2099-08-01T10:00:00.000Z', ['3']], [60, null, ['1']]]);
     assert.deepEqual(draft.expenses.map(row => row.title), ['#' + first.number + ' · Frete', '#' + second.number + ' · Frete']);
     assert.equal(draft.notes, 'Orçamentos #' + first.number + ' · Cliente A; #' + second.number + ' · Cliente B');
 
     const order = (caller, quoteIds, day = '01') => caller('/production/orders', { method: 'POST', body: {
-      slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T10:00:00.000Z' }, { printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T12:00:00.000Z' }],
+      slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T10:00:00.000Z', items: draft.slots[0].items },
+        { printerId: printer.id, minutes: 60, plannedStart: '2099-08-' + day + 'T12:00:00.000Z', items: draft.slots[1].items }],
       items: draft.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice })),
       manualExpenses: draft.expenses, notes: draft.notes, quoteIds,
     } });
