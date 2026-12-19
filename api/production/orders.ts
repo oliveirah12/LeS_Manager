@@ -8,7 +8,7 @@ import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
 import { Database, dayRange, idField, listFilter, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
-import { printerHourCost, productionBudget, salePricing, sumValues } from '../stock/cost';
+import { allocate, printerHourCost, productionBudget, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
@@ -23,7 +23,7 @@ import {
   forecastFields, forecastWhere, forecastWithin, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
   plateContents, slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
 } from './slots';
-import { orderClosing, plateClosing, PlateClosing, plateShares, replacement } from './plates';
+import { endedItems, orderClosing, plateClosing, PlateClosing, plateShares, replacement } from './plates';
 
 /** The products a plate may print, with the quantity the plates must add up to. */
 const plateProducts = (items: { productId: string; quantity: Prisma.Decimal }[], products: { id: string; sku: string }[]) =>
@@ -107,15 +107,18 @@ const statusNames = { PLANNED: 'Planejada', PRINTING: 'Em impressão', DONE: 'Co
 export function orderInputs(order: LoadedOrder) {
   const inputs = new Map<string, {
     inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
+    /** What the open plates still hold of the plan: the planned amount minus the share of the plates already ended. */
+    held: Prisma.Decimal;
     parts: { productId: string; planned: Prisma.Decimal; colorInputId: string | null }[]; replaces: string[];
     colors: (ColorKey & { id: string; label: string })[];
   }>();
   for (const row of order.items.flatMap(item => item.consumption)) {
     const line = inputs.get(row.inputId) ?? {
       inputId: row.inputId, sku: row.input.sku, name: row.input.name, brand: row.input.brand?.name ?? null, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
-      planned: new Prisma.Decimal(0), used: null, parts: [], replaces: [], colors: [],
+      planned: new Prisma.Decimal(0), used: null, held: new Prisma.Decimal(0), parts: [], replaces: [], colors: [],
     };
     line.planned = line.planned.plus(row.planned);
+    line.held = line.held.plus(row.planned).minus(row.released);
     line.parts.push({ productId: row.productId, planned: row.planned, colorInputId: row.colorInputId });
     if (row.colorInput && !line.colors.some(color => color.id === row.colorInput!.id)) {
       const { id, typeId, groupId, colorId } = row.colorInput;
@@ -863,14 +866,14 @@ export class ProductionOrderService {
     }
   }
 
-  /** A canceled print only takes from stock what it really used; the rest of the reservation is released. */
+  /**
+   * A canceled print only takes from stock what its open plates really used; the rest of the reservation is released.
+   * Pieces of plates already ended stay in stock at the cost they entered, and are free once the order no longer holds them.
+   */
   cancel(id: string, data: z.infer<typeof cancelFields>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Esta ordem já foi encerrada.');
-      if (order.slots.some(slot => slot.inputs.length || slot.items.some(item => item.lost !== null))) {
-        throw new ConflictException('Esta ordem já tem placa terminada, com peças no estoque. Termine as placas que faltam para encerrá-la.');
-      }
       const inputs = orderInputs(order);
       if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
       if (order.status === 'PLANNED' && data.inputs.some(row => row.used.gt(0))) throw new BadRequestException('Uma ordem planejada ainda não consumiu insumos.');
@@ -878,22 +881,42 @@ export class ProductionOrderService {
         input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? new Prisma.Decimal(0)),
       ]));
       await this.consume(tx, order, used, userId);
+      const zero = new Prisma.Decimal(0);
+      const ended = order.slots.flatMap(slot => slot.finishedAt ? slot.inputs : []);
       const costs = [];
-      for (const item of order.items) {
-        for (const row of item.consumption) {
-          const total = inputs.find(input => input.inputId === row.inputId)!.planned;
-          const amount = used.get(row.inputId)!.times(row.planned).div(total).toDecimalPlaces(12);
-          costs.push(amount.times(row.input.currentCost ?? 0));
+      for (const input of inputs) {
+        const rows = order.items.flatMap(item => item.consumption).filter(row => row.inputId === input.inputId);
+        // The typed use belongs to the open plates, so it is shared by what each line still held.
+        const held = rows.map(row => row.planned.minus(row.released));
+        const typed = used.get(input.inputId)!;
+        const shares = typed.gt(0) ? allocate(typed, held.some(value => value.gt(0)) ? held : rows.map(row => row.planned)) : rows.map(() => zero);
+        for (const [index, row] of rows.entries()) {
+          const before = ended.filter(line => line.productId === row.productId && line.inputId === row.inputId);
+          const amount = sumValues([...before.map(line => line.used), shares[index]]);
+          const paid = sumValues([...before.map(line => line.used.times(line.unitCost ?? 0)), shares[index].times(row.input.currentCost ?? 0)]);
+          costs.push(shares[index].times(row.input.currentCost ?? 0));
           await tx.productionConsumption.update({
             where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } },
-            data: { used: amount, unitCost: row.input.currentCost },
+            data: { used: amount, unitCost: amount.gt(0) ? paid.div(amount).toDecimalPlaces(12) : row.input.currentCost },
           });
         }
       }
-      const lossCost = sumValues(costs).toDecimalPlaces(12);
-      auditChange({ 'Situação': statusNames[order.status] }, { 'Situação': statusNames.CANCELED, 'Custo da perda': lossCost.toFixed() });
+      const wasted = sumValues(costs).toDecimalPlaces(12);
+      const pieces = endedItems(order);
+      for (const item of pieces) {
+        await tx.productionItem.update({
+          where: { orderId_productId: { orderId: id, productId: item.productId } },
+          data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+        });
+      }
+      const lossCost = sumValues([wasted, ...pieces.map(item => item.lossCost)]).toDecimalPlaces(12);
+      const totalCost = sumValues([wasted, ...pieces.map(item => item.totalCost)]).toDecimalPlaces(12);
+      auditChange({ 'Situação': statusNames[order.status] }, {
+        'Situação': statusNames.CANCELED, 'Custo da perda': lossCost.toFixed(),
+        ...(pieces.length ? { 'Peças liberadas no estoque': pieces.filter(item => item.good.gt(0)).map(item => skuOf(order, item.productId) + ' × ' + item.good.toFixed()).sort() } : {}),
+      });
       const updated = await tx.productionOrder.update({
-        where: { id }, data: { status: 'CANCELED', finishedAt: new Date(), totalCost: lossCost, lossCost }, include: orderInclude,
+        where: { id }, data: { status: 'CANCELED', finishedAt: new Date(), totalCost, lossCost }, include: orderInclude,
       });
       return presentOrder(updated, seeCosts);
     });

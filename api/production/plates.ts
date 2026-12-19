@@ -92,22 +92,35 @@ export type PlateClosing = ReturnType<typeof plateClosing>;
  * The order's totals when its last plate ends: the plates ended before, as frozen then, plus this one. Each product's
  * unit cost is the average its good pieces entered stock at. Plates ended before plates had pieces counted nothing.
  */
+type PieceCost = { good: Prisma.Decimal; lost: Prisma.Decimal; unitCost: Prisma.Decimal | null; totalCost: Prisma.Decimal; lossCost: Prisma.Decimal; expenseCost: Prisma.Decimal };
+
+/** What the ended plates froze for a product, one row per plate. Plates ended before plates had pieces counted nothing. */
+const endedPieceCosts = (order: LoadedOrder, productId: string, except?: string): PieceCost[] => order.slots
+  .filter(slot => slot.finishedAt && slot.id !== except)
+  .flatMap(slot => slot.items.filter(row => row.productId === productId && row.lost !== null).map(row => ({
+    good: row.quantity.minus(row.lost!), lost: row.lost!, unitCost: row.unitCost, totalCost: row.totalCost!, lossCost: row.lossCost!, expenseCost: row.expenseCost!,
+  })));
+
+/** A product's total over its plates. The unit cost is the average its good pieces entered stock at. */
+function summedPieces(productId: string, planned: Prisma.Decimal, pieces: PieceCost[]) {
+  const good = sumValues(pieces.map(row => row.good));
+  return {
+    productId, planned, good, lost: sumValues(pieces.map(row => row.lost)),
+    unitCost: good.gt(0) ? round(sumValues(pieces.map(row => row.unitCost ? row.unitCost.times(row.good) : zero)).div(good)) : null,
+    totalCost: sumValues(pieces.map(row => row.totalCost)), lossCost: sumValues(pieces.map(row => row.lossCost)), expenseCost: sumValues(pieces.map(row => row.expenseCost)),
+  };
+}
+
+/** The products some ended plate counted, as a canceled order keeps them. */
+export const endedItems = (order: LoadedOrder) => order.items
+  .map(item => ({ item, pieces: endedPieceCosts(order, item.productId) })).filter(row => row.pieces.length)
+  .map(({ item, pieces }) => summedPieces(item.productId, item.planned, pieces));
+
 export function orderClosing(order: LoadedOrder, plate: PlateClosing) {
   const ended = order.slots.filter(slot => slot.finishedAt && slot.id !== plate.slot.id);
-  const items = order.items.map(item => {
-    const pieces = [
-      ...ended.flatMap(slot => slot.items.filter(row => row.productId === item.productId && row.lost !== null).map(row => ({
-        good: row.quantity.minus(row.lost!), lost: row.lost!, unitCost: row.unitCost, totalCost: row.totalCost!, lossCost: row.lossCost!, expenseCost: row.expenseCost!,
-      }))),
-      ...plate.costing.items.filter(row => row.productId === item.productId),
-    ];
-    const good = sumValues(pieces.map(row => row.good));
-    return {
-      productId: item.productId, planned: item.planned, good, lost: sumValues(pieces.map(row => row.lost)),
-      unitCost: good.gt(0) ? round(sumValues(pieces.map(row => row.unitCost ? row.unitCost.times(row.good) : zero)).div(good)) : null,
-      totalCost: sumValues(pieces.map(row => row.totalCost)), lossCost: sumValues(pieces.map(row => row.lossCost)), expenseCost: sumValues(pieces.map(row => row.expenseCost)),
-    };
-  });
+  const items = order.items.map(item => summedPieces(item.productId, item.planned, [
+    ...endedPieceCosts(order, item.productId, plate.slot.id), ...plate.costing.items.filter(row => row.productId === item.productId),
+  ]));
   const lines = order.items.flatMap(item => item.consumption).map(line => {
     const uses = [
       ...ended.flatMap(slot => slot.inputs.filter(row => row.productId === line.productId && row.inputId === line.inputId)),

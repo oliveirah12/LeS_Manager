@@ -21,6 +21,8 @@ type SaleValues = { gross: string; discount: string; total: string; fee: string;
 type Sale = { discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean; values: SaleValues | null };
 export type OrderInput = {
   inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: string; used: string | null;
+  /** What the open plates still hold of the plan. */
+  held: string;
   parts: { productId: string; planned: string; colorInputId: string | null }[]; replaces: string[];
   colors: { id: string; label: string; typeId: string; groupId: string | null; colorId: string }[];
 };
@@ -227,14 +229,15 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar ordem #' + dialog.order.number} label="Cancelar ordem" cancel="Voltar" danger close={() => setDialog(undefined)}
       action={async values => {
         const inputs = dialog.order.status === 'PRINTING'
-          ? dialog.order.inputs.map(input => ({ inputId: input.inputId, used: String(values.get('used' + input.inputId) || '0') })) : [];
+          ? dialog.order.inputs.filter(input => Number(input.held) > 0).map(input => ({ inputId: input.inputId, used: String(values.get('used' + input.inputId) || '0') })) : [];
         await api('production/orders/' + dialog.order.id + '/cancel', { inputs });
         await done('Ordem cancelada.');
       }}>
       {dialog.order.status === 'PRINTING' ? <>
-        <p className="muted">Informe quanto foi gasto até aqui. Só isso sai do estoque, e o restante da reserva é liberado.</p>
-        {dialog.order.inputs.map(input => <Field key={input.inputId} name={'used' + input.inputId} label={input.sku + ' gasto (' + input.symbol + ')'}
-          inputMode="decimal" required={false} placeholder="0" hint={'Reservado: ' + quantity(input.planned) + ' ' + input.symbol} />)}
+        <p className="muted">Informe quanto as placas ainda abertas gastaram até aqui. Só isso sai do estoque, e o restante da reserva é liberado.</p>
+        {dialog.order.slots.some(slot => slot.finishedAt && slot.items.some(item => item.lost !== null)) && <div className="info">As peças das placas já terminadas continuam no estoque e deixam de ficar reservadas para a ordem.</div>}
+        {dialog.order.inputs.filter(input => Number(input.held) > 0).map(input => <Field key={input.inputId} name={'used' + input.inputId} label={input.sku + ' gasto (' + input.symbol + ')'}
+          inputMode="decimal" required={false} placeholder="0" hint={'Reservado: ' + quantity(input.held) + ' ' + input.symbol} />)}
       </> : <p className="muted">A ordem ainda não iniciou, então nada muda no estoque.</p>}
     </ModalForm>}
     {data && dialog?.kind === 'correct' && <Modal wide title={'Corrigir ordem #' + dialog.order.number} subtitle="Correção técnica auditada de uma ordem concluída." close={() => setDialog(undefined)}>

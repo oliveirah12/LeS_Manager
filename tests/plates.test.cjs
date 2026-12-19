@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
-const { orderClosing, plateClosing, plateShares, replacement } = require('../dist/api/production/plates.js');
+const { endedItems, orderClosing, plateClosing, plateShares, replacement } = require('../dist/api/production/plates.js');
 
 const d = value => new Prisma.Decimal(value);
 const at = hour => new Date(Date.UTC(2026, 11, 20, hour));
@@ -90,4 +90,13 @@ test('only lost pieces still waiting return to a plate, and each line of the pla
   reprinted.slots[1].finishedAt = at(12);
   reprinted.items[0].consumption[0].released = d(120);
   assert.equal(plateShares(reprinted, reprinted.slots[2])[0].planned.toFixed(), '12');
+});
+
+test('a canceled order keeps what its ended plates counted, and products no plate ended stay out', () => {
+  const ended = plate(1, '4', {
+    finishedAt: at(11), items: [{ ...pieceRow('s1', '4'), lost: d(1), unitCost: d('4.7'), totalCost: d('18.8'), lossCost: d('4.7'), expenseCost: d(2) }],
+  });
+  const [item] = endedItems(order([ended, plate(2, '6')], '48'));
+  assert.deepEqual([item.good.toFixed(), item.lost.toFixed(), item.unitCost.toFixed(), item.lossCost.toFixed()], ['3', '1', '4.7', '4.7']);
+  assert.deepEqual(endedItems(order([plate(1, '4'), plate(2, '6')])), []);
 });
