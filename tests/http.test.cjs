@@ -543,9 +543,25 @@ test('API REST com PostgreSQL', {
     expectStatus(await seller(`/sales/${draft.id}/conclude`, { method: 'POST' }), 409);
     expectStatus(await seller('/sales/' + draft.id, { method: 'DELETE' }), 409);
 
+    // Canceling needs its own permission and a reason, and brings the pieces back at the frozen cost without moving the average.
+    expectStatus(await seller(`/sales/${draft.id}/cancel`, { method: 'POST', body: { reason: 'Cliente desistiu' } }), 403);
+    expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: '' }), 400);
+    expectStatus(await movement(first.id, unit.id, 'PURCHASE', '3', '10'), 201);
+    const averageBefore = (await productRow(first.id)).currentCost.toString();
+    const canceled = expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: 'Cliente desistiu' }), 200);
+    assert.deepEqual([canceled.status, canceled.cancelReason, canceled.actions], ['CANCELED', 'Cliente desistiu', []]);
+    const restored = await productRow(first.id);
+    assert.deepEqual([restored.quantity.toString(), restored.currentCost.toString()], ['13', averageBefore]);
+    const returns = await db.movement.findMany({ where: { saleId: draft.id, kind: 'SALE_RETURN' }, orderBy: { productId: 'asc' } });
+    assert.equal(returns.length, 2);
+    assert.equal(returns.find(row => row.productId === first.id).unitCost.toString(), '4');
+    assert.equal(await db.movement.count({ where: { saleId: draft.id, kind: 'SALE_OUT' } }), 2);
+    expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: 'De novo' }), 409);
+    await waitForAuditEvent({ action: 'Cancelar venda' }, row => row.details?.context?.Motivo === 'Cliente desistiu');
+
     // A deleted draft never touched the stock and releases what it held.
     const dropped = expectStatus(await seller('/sales', { method: 'POST', body: body([line(second, '2', '5')]) }), 201);
-    assert.equal((await productRow(second.id)).quantity.toString(), '2');
+    assert.equal((await productRow(second.id)).quantity.toString(), '3');
     expectStatus(await seller('/sales/' + dropped.id, { method: 'DELETE' }), 200);
     expectStatus(await seller('/sales/' + dropped.id, { method: 'DELETE' }), 404);
     expectStatus(await movement(second.id, unit.id, 'OUT', '2'), 201);
@@ -589,6 +605,16 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(kitOutputs.map(row => row.kind), ['SALE_OUT', 'SALE_OUT']);
     assert.equal(await db.movement.count({ where: { saleId: draft.id } }), 3);
     assert.equal(await reserved(piece.id), '0');
+
+    // Canceling brings each component back with the kit, at its frozen cost, leaving the average alone.
+    expectStatus(await movement(piece.id, unit.id, 'PURCHASE', '3', '9'), 201);
+    const average = (await productRow(piece.id)).currentCost.toString();
+    expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: 'Devolvido na loja' }), 200);
+    const back = await db.movement.findMany({ where: { saleId: draft.id, kind: 'SALE_RETURN', kitId: kit.id }, orderBy: { productId: 'asc' } });
+    assert.deepEqual(back.map(row => [row.productId, row.quantity.toString(), row.unitCost.toString()]).sort(),
+      [[piece.id, '6', '3'], [box.id, '3', '1']].sort());
+    const pieceRow = await productRow(piece.id);
+    assert.deepEqual([pieceRow.quantity.toString(), pieceRow.currentCost.toString(), await reserved(piece.id)], ['13', average, '0']);
 
     expectStatus(await admin(`/catalog/kits/${kit.id}/status`, { method: 'POST', body: { active: false } }), 200);
     expectStatus(await post('/sales', body([{ kitId: kit.id, quantity: '1', salePrice: '20' }])), 409);

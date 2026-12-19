@@ -87,15 +87,20 @@ test('quote routes read with quotes:view, write with quotes:operate, and approvi
 test('sale routes read with sales:view and write with sales:operate, each with its own label', () => {
   const controller = require('../dist/api/sales/sales.js').SaleController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 5);
-  const labels = { create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda' };
+  assert.equal(routes.length, 6);
+  const labels = { create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda', cancel: 'Cancelar venda' };
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
-    assert.deepEqual(Reflect.getMetadata('permissions', handler), [reads ? 'sales:view' : 'sales:operate'], name);
+    // Canceling puts stock back, so it needs its own permission.
+    const expected = name === 'cancel' ? ['sales:view', 'sales:cancel'] : [reads ? 'sales:view' : 'sales:operate'];
+    assert.deepEqual(Reflect.getMetadata('permissions', handler), expected, name);
     assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
   }
-  assert.ok(require('../dist/api/access/security.js').configurablePermissions.includes('sales:operate'));
+  const { canAccess, configurablePermissions } = require('../dist/api/access/security.js');
+  assert.ok(configurablePermissions.includes('sales:operate') && configurablePermissions.includes('sales:cancel'));
+  assert.equal(canAccess(['sales:operate'], 'sales:cancel'), false);
+  assert.equal(canAccess(['admin'], 'sales:cancel'), true);
 });
 
 test('correcting a finished order needs its own permission, which nothing else grants', () => {

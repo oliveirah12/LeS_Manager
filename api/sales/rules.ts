@@ -1,14 +1,15 @@
-export type SaleStatus = 'DRAFT' | 'DONE';
-export const saleStatusNames: Record<SaleStatus, string> = { DRAFT: 'Rascunho', DONE: 'Concluída' };
+export type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
+export const saleStatusNames: Record<SaleStatus, string> = { DRAFT: 'Rascunho', DONE: 'Concluída', CANCELED: 'Cancelada' };
 
-/** Where each action is allowed. A draft holds its pieces and may change; a concluded sale has left the stock. */
-const allowed = { edit: ['DRAFT'], conclude: ['DRAFT'], delete: ['DRAFT'] } as const satisfies Record<string, readonly SaleStatus[]>;
+/** Where each action is allowed. A draft holds its pieces and may change; a concluded sale has left the stock and may only be canceled. */
+const allowed = { edit: ['DRAFT'], conclude: ['DRAFT'], delete: ['DRAFT'], cancel: ['DONE'] } as const satisfies Record<string, readonly SaleStatus[]>;
 export type SaleAction = keyof typeof allowed;
 
 const refusals: Record<SaleAction, string> = {
   edit: 'Só uma venda em rascunho pode ser editada.',
-  conclude: 'Esta venda já foi concluída.',
-  delete: 'Só uma venda em rascunho pode ser excluída.',
+  conclude: 'Só uma venda em rascunho pode ser concluída.',
+  delete: 'Só uma venda em rascunho pode ser excluída. Uma concluída é cancelada.',
+  cancel: 'Só uma venda concluída pode ser cancelada.',
 };
 
 /** Why the action is refused in this situation, or null when it is allowed. */

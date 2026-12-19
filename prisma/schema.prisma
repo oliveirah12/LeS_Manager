@@ -27,6 +27,7 @@ enum MovementKind {
   PRODUCTION_ADJUST_IN
   PRODUCTION_ADJUST_OUT
   SALE_OUT
+  SALE_RETURN
 }
 
 enum PurchaseCostMode {
@@ -67,6 +68,7 @@ enum QuoteStatus {
 enum SaleStatus {
   DRAFT
   DONE
+  CANCELED
 }
 
 /// How an extra input of a quote is shared among its products. TOTAL keeps it off the price of each piece.
@@ -103,6 +105,7 @@ model User {
   storedFiles       StoredFile[]
   purchases         Purchase[]       @relation("PurchaseAuthor")
   purchaseReversals Purchase[]       @relation("PurchaseReverser")
+  canceledSales     Sale[]           @relation("SaleCanceler")
   productionRevisions ProductionRevision[]
   quotes            Quote[]
   sales             Sale[]
@@ -965,6 +968,11 @@ model Sale {
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
   concludedAt     DateTime?
+  /// A concluded sale may be canceled with a reason. Its pieces come back and the original movements stay.
+  canceledAt      DateTime?
+  cancelReason    String?
+  canceledById    String?
+  canceledBy      User?          @relation("SaleCanceler", fields: [canceledById], references: [id])
   items           SaleItem[]
   kits            SaleKit[]
   movements       Movement[]

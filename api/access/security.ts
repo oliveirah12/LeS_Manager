@@ -39,8 +39,8 @@ export async function verifyPassword(password: string, hash: string | null) {
 }
 
 export const modules = ['catalog', 'registrations', 'stock', 'finance', 'production', 'purchases', 'quotes', 'sales'] as const;
-/** production:correct stands alone: operating production never implies it, and only admin has it by default. */
-export const standalonePermissions = ['production:correct'];
+/** These stand alone: operating the module never implies them, and only admin has them by default. */
+export const standalonePermissions = ['production:correct', 'sales:cancel'];
 export const configurablePermissions = [...modules.flatMap(module => [module + ':view', module + ':operate']), ...standalonePermissions];
 export const administrator = 'admin';
 

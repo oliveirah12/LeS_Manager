@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import { CheckCircle2, Eye, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
 import { DateRangeField } from './date-range';
 import { productsSummary, saleEstimate, saleSummary } from './format';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
@@ -9,8 +9,8 @@ import {
   SearchInput, sortParam, SortState, Table, useClosePanel, useData,
 } from './ui';
 
-type SaleStatus = 'DRAFT' | 'DONE';
-type SaleAction = 'edit' | 'conclude' | 'delete';
+type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
+type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel';
 type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string };
 type KitPart = { productId: string; sku: string; symbol: string; quantity: string };
 /** `components` hold what the whole line takes from stock, frozen when the draft was saved. */
@@ -18,7 +18,8 @@ type SaleKit = { kitId: string; sku: string; name: string; quantity: string; sal
 export type Sale = {
   id: string; number: number; status: SaleStatus; statusName: string; customerName: string; customerContact: string | null; notes: string | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
-  createdAt: string; updatedAt: string; concludedAt: string | null; userName: string; items: SaleItem[]; kits: SaleKit[];
+  createdAt: string; updatedAt: string; concludedAt: string | null; userName: string;
+  canceledAt: string | null; cancelReason: string | null; canceledByName: string | null; items: SaleItem[]; kits: SaleKit[];
   gross: string; discount: string; total: string; fee: string; net: string;
   cost?: string; result?: { profit: string; marginPercent: string | null }; actions: SaleAction[];
 };
@@ -30,7 +31,9 @@ type SalesView = {
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
 };
 
-const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' }> = { DRAFT: { name: 'Rascunho', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' } };
+const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' | 'warn' }> = {
+  DRAFT: { name: 'Rascunho', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
+};
 const statusOptions = (Object.keys(statuses) as SaleStatus[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'number', direction: 'desc' } as const;
 const filterFields = ['status', 'from', 'to'] as const;
@@ -47,8 +50,8 @@ const lines = (sale: Sale) => [...sale.items.map(item => quantity(item.quantity)
 const number = (value: string) => Number(value.trim().replace(',', '.')) || 0;
 const stale = (sale: Sale) => sale.status === 'DRAFT' && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
 
-function SaleActions({ sale, edit, open }: { sale: Sale; edit: boolean; open: (kind: Dialog['kind'], sale: Sale) => void }) {
-  const can = (action: SaleAction) => edit && sale.actions.includes(action);
+function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; cancel: boolean; open: (kind: Dialog['kind'], sale: Sale) => void }) {
+  const can = (action: SaleAction) => (action === 'cancel' ? cancel : edit) && sale.actions.includes(action);
   const side = (kind: 'details' | SaleAction, label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' venda ' + sale.number} onClick={() => open(kind, sale)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
@@ -57,10 +60,11 @@ function SaleActions({ sale, edit, open }: { sale: Sale; edit: boolean; open: (k
     {side('details', 'Ver', Eye)}
     {can('edit') && side('edit', 'Editar', Pencil)}
     {can('delete') && side('delete', 'Excluir', Trash2)}
+    {can('cancel') && side('cancel', 'Cancelar', Undo2)}
   </div>;
 }
 
-export function Sales({ edit, seeCosts }: { edit: boolean; seeCosts: boolean }) {
+export function Sales({ edit, cancel, seeCosts }: { edit: boolean; cancel: boolean; seeCosts: boolean }) {
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
   const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
@@ -128,11 +132,11 @@ export function Sales({ edit, seeCosts }: { edit: boolean; seeCosts: boolean }) 
         <span className="muted">{summary(sale)}</span>,
         <span><Badge tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
           {stale(sale) && <span className="hint" style={{ display: 'block' }} title="O rascunho continua segurando as peças no estoque.">Parado há mais de {staleDays} dias</span>}</span>,
-        <span className="muted">{dateTime(sale.concludedAt ?? sale.createdAt)}</span>,
+        <span className="muted">{dateTime(sale.canceledAt ?? sale.concludedAt ?? sale.createdAt)}</span>,
         brl(sale.total),
-        ...(seeCosts ? [sale.result?.marginPercent ? <span title={sale.status === 'DRAFT' ? 'Estimativa com o custo médio de hoje.' : 'Custo congelado na conclusão.'}>
+        ...(seeCosts ? [sale.result?.marginPercent && sale.status !== 'CANCELED' ? <span title={sale.status === 'DRAFT' ? 'Estimativa com o custo médio de hoje.' : 'Custo congelado na conclusão.'}>
           {sale.status === 'DRAFT' && '≈ '}{sale.result.marginPercent.replace('.', ',')}%</span> : '—'] : []),
-        <SaleActions sale={sale} edit={edit} open={open} />,
+        <SaleActions sale={sale} edit={edit} cancel={cancel} open={open} />,
       ])} />}
 
     {data && dialog?.kind === 'new' && <Modal wide title="Nova venda" close={close}><SaleForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
@@ -152,6 +156,14 @@ export function Sales({ edit, seeCosts }: { edit: boolean; seeCosts: boolean }) 
         <div><dt>Total</dt><dd>{brl(dialog.sale.total)}</dd></div>
       </dl>
     </ModalForm>}
+    {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar venda #' + dialog.sale.number} label="Cancelar venda" cancel="Voltar" danger close={close}
+      action={async values => {
+        await api('sales/' + dialog.sale.id + '/cancel', { reason: String(values.get('reason') ?? '') });
+        await done('Venda cancelada. As peças voltaram ao estoque.');
+      }}>
+      <p className="muted">As peças de {lines(dialog.sale)} voltam ao estoque pelo custo da venda, sem mudar o custo médio. A venda fica no histórico como cancelada.</p>
+      <label>Motivo<textarea name="reason" rows={2} required minLength={3} maxLength={300} placeholder="Cliente desistiu da compra" /></label>
+    </ModalForm>}
     {dialog?.kind === 'delete' && <ModalForm title={'Excluir venda #' + dialog.sale.number} label="Excluir rascunho" cancel="Voltar" danger close={close}
       action={async () => {
         await api('sales/' + dialog.sale.id, undefined, 'DELETE');
@@ -168,11 +180,12 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
       <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}</dd></div>
       <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
       {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
+      {sale.canceledAt && <div><dt>Cancelada</dt><dd>{dateTime(sale.canceledAt)}{sale.canceledByName && ' por ' + sale.canceledByName} · {sale.cancelReason}</dd></div>}
       <div><dt>Pagamento</dt><dd>{sale.paymentName ?? 'Não informado'} · taxa de {sale.feePercent.replace('.', ',')}%</dd></div>
       {sale.notes && <div><dt>Observação</dt><dd>{sale.notes}</dd></div>}
     </dl>
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
-      ...(seeCosts ? [{ label: sale.status === 'DONE' ? 'Custo' : 'Custo hoje', end: true }] : [])]}
+      ...(seeCosts ? [{ label: sale.status === 'DRAFT' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
       rows={sale.items.map(item => [
         <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
         quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(number(item.quantity) * number(item.salePrice)),
@@ -183,7 +196,7 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
         ...(seeCosts ? [brl(kit.unitCost)] : []),
       ]))} />
     <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
-      {seeCosts && sale.result && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
+      {seeCosts && sale.result && sale.status !== 'CANCELED' && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
   </div>;
 }
 

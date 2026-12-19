@@ -29,6 +29,7 @@ export const saleBody = z.object({
   updatedAt: z.iso.datetime().optional(),
 }).refine(data => data.items.length + data.kits.length > 0, 'Inclua ao menos um produto ou kit');
 type SaleData = z.infer<typeof saleBody>;
+const cancelBody = z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento').max(300) });
 
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
 const listFields = z.object({
@@ -42,7 +43,7 @@ const salePageSize = 50;
 
 const saleProduct = { select: { id: true, sku: true, name: true, active: true, currentCost: true, ...productInclude } } as const;
 const saleInclude = {
-  paymentMethod: true, user: { select: { name: true } },
+  paymentMethod: true, user: { select: { name: true } }, canceledBy: { select: { name: true } },
   items: { orderBy: { productId: 'asc' }, include: { product: saleProduct } },
   kits: {
     orderBy: { kitId: 'asc' },
@@ -54,12 +55,12 @@ type LoadedSale = Prisma.SaleGetPayload<{ include: typeof saleInclude }>;
 /** A draft follows the payment method; concluding freezes the fee in the sale. */
 const saleFee = (sale: LoadedSale) => sale.feePercent ?? sale.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
 /** A draft is valued at today's average; a concluded sale keeps the cost frozen when it left stock. */
-const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) => (sale.status === 'DONE' ? item.unitCost : item.product.currentCost) ?? new Prisma.Decimal(0);
+const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) => (sale.status === 'DRAFT' ? item.product.currentCost : item.unitCost) ?? new Prisma.Decimal(0);
 
 type LoadedKit = LoadedSale['kits'][number];
 /** What a kit line costs: the components' averages frozen at the conclusion, or today's averages while it is a draft. */
 const kitLineCost = (sale: LoadedSale, kit: LoadedKit) => sumValues(kit.components.map(part =>
-  part.quantity.times((sale.status === 'DONE' ? part.unitCost : part.product.currentCost) ?? 0))).toDecimalPlaces(12);
+  part.quantity.times((sale.status === 'DRAFT' ? part.product.currentCost : part.unitCost) ?? 0))).toDecimalPlaces(12);
 
 function presentSale(sale: LoadedSale, seeCosts: boolean) {
   const values = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!;
@@ -72,6 +73,7 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
     discountPercent: sale.discountPercent, paymentMethodId: sale.paymentMethodId, paymentName: sale.paymentMethod?.name ?? null,
     feePercent: saleFee(sale), customFee: sale.feePercent !== null,
     createdAt: sale.createdAt, updatedAt: sale.updatedAt, concludedAt: sale.concludedAt, userName: sale.user.name,
+    canceledAt: sale.canceledAt, cancelReason: sale.cancelReason, canceledByName: sale.canceledBy?.name ?? null,
     items: sale.items.map(item => ({
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
       quantity: item.quantity, salePrice: item.salePrice, ...(seeCosts ? { unitCost: itemCost(sale, item) } : {}),
@@ -282,6 +284,32 @@ export class SaleService {
     });
   }
 
+  /**
+   * Brings every piece back at the cost frozen when it left, without touching the average, as the other non-purchase entries.
+   * The original outputs stay in the history, and the sale keeps its values as they were.
+   */
+  cancel(id: string, reason: string, userId: string, seeCosts: boolean) {
+    auditContext({ Motivo: reason });
+    return serial(this.db, async tx => {
+      const sale = await this.load(tx, id, 'cancel');
+      // An inactive item receives no movement, so it has to come back to the lists before its pieces do.
+      const inactive = [...sale.items.map(item => item.product), ...sale.kits.flatMap(kit => kit.components.map(part => part.product))].find(product => !product.active);
+      if (inactive) throw new ConflictException('O produto ' + inactive.sku + ' está inativo. Reative-o para cancelar a venda.');
+      const label = 'Cancelamento da venda #' + sale.number + ': ' + reason;
+      const back = async (productId: string, quantity: Prisma.Decimal, unitCost: Prisma.Decimal | null, kitId?: string) => {
+        const product = await tx.product.findUniqueOrThrow({ where: { id: productId } });
+        await this.stock.record(tx, product, quantity, 'SALE_RETURN', userId, label, unitCost, kitId, undefined, id);
+      };
+      for (const item of sale.items) await back(item.productId, item.quantity, item.unitCost);
+      for (const kit of sale.kits) for (const part of kit.components) await back(part.productId, part.quantity, part.unitCost, kit.kitId);
+      const canceled = await tx.sale.update({
+        where: { id }, data: { status: 'CANCELED', canceledAt: new Date(), cancelReason: reason, canceledById: userId }, include: saleInclude,
+      });
+      auditChange({ Situação: saleStatusNames.DONE }, { Situação: saleStatusNames.CANCELED });
+      return presentSale(canceled, seeCosts);
+    });
+  }
+
   /** A draft never touched the stock, so it simply goes away and releases what it held. */
   remove(id: string) {
     return serial(this.db, async tx => {
@@ -323,6 +351,15 @@ export class SaleController {
   @HttpCode(200)
   conclude(@Req() request: Authenticated, @Param('id') id: string) {
     return this.sales.conclude(parse(idField, id), request.identity.id, seesCosts(request));
+  }
+
+  /** Canceling puts stock back, so it needs its own permission, which operating sales never grants. */
+  @Require('sales:view', 'sales:cancel')
+  @Audit('Cancelar venda')
+  @Post(':id/cancel')
+  @HttpCode(200)
+  cancel(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
+    return this.sales.cancel(parse(idField, id), parse(cancelBody, body).reason, request.identity.id, seesCosts(request));
   }
 
   @Require('sales:operate')
