@@ -128,3 +128,14 @@ test('a plate correction keeps the loss that a reprint depends on, and waits for
   assert.throws(() => plateCorrection({ ...order([endedPlate(), plate(2, '6')]), status: 'DONE' }, 1, { items: [], inputs: [] }, new Map(), d(1)), /correção técnica/);
   assert.throws(() => fixing({}, [endedPlate(), plate(2, '6')]) && plateCorrection(order([endedPlate(), plate(2, '6')]), 2, { items: [], inputs: [] }, new Map(), d(1)), /Só uma placa terminada/);
 });
+
+test('the stock tells, per product, how many good pieces each running order already holds and from which plates', async () => {
+  const { partialOrders } = require('../dist/api/stock/reservations.js');
+  const row = (productId, quantity, lost, position, number) => ({ productId, quantity: d(quantity), lost: d(lost), slot: { position, order: { id: 'o' + number, number } } });
+  const db = { productionSlotItem: { findMany: async () => [
+    row('jesus', '4', '1', 2, 9), row('jesus', '4', '0', 1, 9), row('jesus', '6', '0', 1, 7), row('jesus', '2', '2', 3, 9), row('vase', '1', '1', 1, 7),
+  ] } };
+  const partial = await partialOrders(db);
+  assert.deepEqual(partial('jesus').map(order => [order.number, order.quantity.toFixed(), order.plates]), [[7, '6', [1]], [9, '7', [1, 2]]]);
+  assert.deepEqual(partial('vase'), []);
+});

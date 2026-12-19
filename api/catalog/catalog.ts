@@ -11,7 +11,7 @@ import { Database, idField, nameField, parse, positive, serial, skuField, stored
 import { colorLabel, colorLabelSelect, colorLine } from './colors';
 import { belowMinimum, kitCosting, recipeEstimate, saleMargin, stockValue, sumValues } from '../stock/cost';
 import { currentEnergyRate, pricingSelect, productPricing, recipeColors } from './pricing';
-import { reservations } from '../stock/reservations';
+import { partialOrders, reservations } from '../stock/reservations';
 
 export { marginField } from './pricing';
 
@@ -411,13 +411,14 @@ export class CatalogService {
   }
 
   async stockView() {
-    const [products, kits, reserved, energyRate] = await Promise.all([
+    const [products, kits, reserved, energyRate, partial] = await Promise.all([
       this.db.product.findMany({ where: { active: true }, select: { ...stockProduct, ...pricingSelect }, orderBy: { sku: 'asc' } }),
       this.db.kit.findMany({
         where: { active: true }, include: { components: { include: { product: { select: stockProduct } } } }, orderBy: { sku: 'asc' },
       }),
       reservations(this.db),
       currentEnergyRate(this.db),
+      partialOrders(this.db),
     ]);
     const colors = await recipeColors(this.db, products);
     // Values are computed here with exact decimals, so the panel only formats them.
@@ -426,7 +427,7 @@ export class CatalogService {
       const { wastePercent: _waste, printMinutes: _minutes, printer: _printer, recipe: _recipe, colorRecipe: _colorRecipe, costs: _costs, ...product } = row;
       const { suggestedPrice, belowTargetMargin } = productPricing(row, energyRate, colors);
       return {
-        ...product, reserved: reserved(product.id), value: stockValue(product.quantity, product.currentCost),
+        ...product, reserved: reserved(product.id), partialOrders: partial(product.id), value: stockValue(product.quantity, product.currentCost),
         available: Prisma.Decimal.max(0, product.quantity.minus(reserved(product.id))),
         belowMinimum: belowMinimum(product.quantity, reserved(product.id), product.minStock),
         margin: saleMargin(product.salePrice, product.currentCost), suggestedPrice, belowTargetMargin,

@@ -21,3 +21,24 @@ export async function reservations(db: Prisma.TransactionClient, { productIds, e
   for (const row of pieces) add(row.productId, (row._sum.quantity ?? zero).minus(row._sum.lost ?? zero));
   return (id: string) => held.get(id) ?? zero;
 }
+
+/** The good pieces each running order already holds in stock, by product, with the plates that made them. */
+export async function partialOrders(db: Prisma.TransactionClient) {
+  const rows = await db.productionSlotItem.findMany({
+    where: { lost: { not: null }, slot: { finishedAt: { not: null }, order: { status: 'PRINTING' } } },
+    select: { productId: true, quantity: true, lost: true, slot: { select: { position: true, order: { select: { id: true, number: true } } } } },
+  });
+  const byProduct = new Map<string, { orderId: string; number: number; quantity: Prisma.Decimal; plates: number[] }[]>();
+  for (const row of rows) {
+    const good = row.quantity.minus(row.lost!);
+    if (good.lte(0)) continue;
+    const orders = byProduct.get(row.productId) ?? [];
+    const order = orders.find(entry => entry.orderId === row.slot.order.id);
+    if (order) {
+      order.quantity = order.quantity.plus(good);
+      order.plates = [...order.plates, row.slot.position].sort((a, b) => a - b);
+    } else orders.push({ orderId: row.slot.order.id, number: row.slot.order.number, quantity: good, plates: [row.slot.position] });
+    byProduct.set(row.productId, orders.sort((a, b) => a.number - b.number));
+  }
+  return (id: string) => byProduct.get(id) ?? [];
+}

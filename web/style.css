@@ -696,3 +696,12 @@ input.check:checked {
 input.check:focus { box-shadow: none; }
 input.check:not(:checked):focus:not(:hover) { border-color: var(--line-strong); }
 input.check:focus-visible { box-shadow: 0 0 0 3px var(--brand-soft); border-color: var(--brand); }
+
+.badge-button { padding: 0; border: 0; background: none; cursor: pointer; font: inherit; }
+.badge-button:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; border-radius: 999px; }
+.partial-popover {
+  position: fixed; inset: auto; margin: 0; padding: 10px 12px; max-width: 320px; display: none; flex-direction: column; gap: 6px; font-size: .9rem; text-align: left;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg);
+}
+.partial-popover:popover-open { display: flex; }
+.partial-popover ul { margin: 0; padding-left: 18px; }
