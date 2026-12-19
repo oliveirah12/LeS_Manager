@@ -17,7 +17,7 @@ const order = (slots, released = '0') => ({
   id: 'o', number: 7, status: 'PRINTING', discountPercent: d(0), feePercent: null, paymentMethod: null,
   expenses: [{ id: 'm', source: 'MANUAL', inputId: null, title: 'Caixa', value: d(5), edited: true }],
   items: [{
-    productId: 'jesus', planned: d(10), salePrice: d(20), product: { sku: 'JESUS', name: 'Mini Jesus', unit },
+    productId: 'jesus', planned: d(10), fromStock: d(0), salePrice: d(20), product: { sku: 'JESUS', name: 'Mini Jesus', unit },
     consumption: [{ productId: 'jesus', inputId: 'pla', planned: d(120), released: d(released), input: { sku: 'PLA', currentCost: d('0.1'), lastPurchaseExpense: null, unit } }],
   }],
   slots,
@@ -134,8 +134,10 @@ test('the stock tells, per product, how many good pieces each running order alre
   const row = (productId, quantity, lost, position, number) => ({ productId, quantity: d(quantity), lost: d(lost), slot: { position, order: { id: 'o' + number, number } } });
   const db = { productionSlotItem: { findMany: async () => [
     row('jesus', '4', '1', 2, 9), row('jesus', '4', '0', 1, 9), row('jesus', '6', '0', 1, 7), row('jesus', '2', '2', 3, 9), row('vase', '1', '1', 1, 7),
-  ] } };
+  ] }, productionItem: { findMany: async () => [{ productId: 'jesus', fromStock: d(20), order: { id: 'o9', number: 9 } }, { productId: 'cup', fromStock: d(5), order: { id: 'o3', number: 3 } }] } };
   const partial = await partialOrders(db);
-  assert.deepEqual(partial('jesus').map(order => [order.number, order.quantity.toFixed(), order.plates]), [[7, '6', [1]], [9, '7', [1, 2]]]);
+  // Order #9 also takes 20 pieces from stock, and the cups of order #3 come only from stock.
+  assert.deepEqual(partial('jesus').map(order => [order.number, order.quantity.toFixed(), order.plates, order.fromStock.toFixed()]), [[7, '6', [1], '0'], [9, '27', [1, 2], '20']]);
+  assert.deepEqual(partial('cup').map(order => [order.number, order.quantity.toFixed(), order.plates]), [[3, '5', []]]);
   assert.deepEqual(partial('vase'), []);
 });

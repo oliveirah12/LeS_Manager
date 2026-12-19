@@ -25,6 +25,12 @@ const fromUnits = (units: bigint) => {
 };
 /** Sum of two non-negative decimals typed in the form, without the rounding of floating point. */
 export const addQuantities = (a: string, b: string) => fromUnits(toUnits(a) + toUnits(b));
+/** What is left of `a` after `b`, exactly. Null when `b` is larger or either is not a quantity. */
+export const subtractQuantities = (a: string, b: string) => {
+  if (!isQuantity(a) || !isQuantity(b)) return null;
+  const units = toUnits(a) - toUnits(b);
+  return units < 0n ? null : fromUnits(units);
+};
 /** Whether two typed decimals hold the same value, such as 1,50 and 1.5. */
 export const sameQuantity = (a: string, b: string) => toUnits(a) === toUnits(b);
 /** Adds decimal strings with BigInt on the 12 places the database keeps, so a total never picks up a floating-point residue. */

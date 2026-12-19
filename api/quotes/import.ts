@@ -6,7 +6,7 @@ import { colorLabelSelect } from '../catalog/colors';
 export type ImportedQuote = {
   id: string; number: number; customerName: string;
   discountPercent: Prisma.Decimal; paymentMethodId: string | null; feePercent: Prisma.Decimal | null;
-  items: { productId: string; quantity: Prisma.Decimal; salePrice: Prisma.Decimal; marginPercent: Prisma.Decimal | null }[];
+  items: { productId: string; quantity: Prisma.Decimal; fromStock: Prisma.Decimal; salePrice: Prisma.Decimal; marginPercent: Prisma.Decimal | null }[];
   slots: { printerId: string; minutes: number; plannedStart: Date | null; items: { productId: string; quantity: Prisma.Decimal }[] }[];
   expenses: { title: string; value: Prisma.Decimal }[];
   inputs: { inputId: string; quantity: Prisma.Decimal; allocation: ExtraAllocation }[];
@@ -23,7 +23,7 @@ const expenseTitleLimit = 120;
  * color; a brand that differs is reported, so the person can see it before creating the order.
  */
 export function mergeQuotes(quotes: ImportedQuote[]) {
-  const items = new Map<string, { productId: string; quantity: Prisma.Decimal; total: Prisma.Decimal; marginPercent: Prisma.Decimal | null }>();
+  const items = new Map<string, { productId: string; quantity: Prisma.Decimal; fromStock: Prisma.Decimal; total: Prisma.Decimal; marginPercent: Prisma.Decimal | null }>();
   const extras = new Map<string, { inputId: string; quantity: Prisma.Decimal; allocation: ExtraAllocation }>();
   const brands = new Map<string, { colorInputId: string; inputId: string; sku: string; color: string; number: number }>();
   const conflicts: string[] = [];
@@ -32,8 +32,8 @@ export function mergeQuotes(quotes: ImportedQuote[]) {
     for (const item of quote.items) {
       const value = item.salePrice.times(kept).times(item.quantity);
       const line = items.get(item.productId);
-      if (line) items.set(item.productId, { ...line, quantity: line.quantity.plus(item.quantity), total: line.total.plus(value) });
-      else items.set(item.productId, { productId: item.productId, quantity: item.quantity, total: value, marginPercent: item.marginPercent });
+      if (line) items.set(item.productId, { ...line, quantity: line.quantity.plus(item.quantity), fromStock: line.fromStock.plus(item.fromStock), total: line.total.plus(value) });
+      else items.set(item.productId, { productId: item.productId, quantity: item.quantity, fromStock: item.fromStock, total: value, marginPercent: item.marginPercent });
     }
     for (const input of quote.inputs) {
       const line = extras.get(input.inputId);
@@ -49,8 +49,9 @@ export function mergeQuotes(quotes: ImportedQuote[]) {
   }
   return {
     quotes: quotes.map(quote => ({ id: quote.id, number: quote.number, customerName: quote.customerName })),
+    // The order's quantity is what it produces, and the pieces from stock come on top of it.
     items: [...items.values()].map(line => ({
-      productId: line.productId, quantity: line.quantity,
+      productId: line.productId, quantity: line.quantity.minus(line.fromStock), fromStock: line.fromStock,
       salePrice: line.total.div(line.quantity).toDecimalPlaces(12), marginPercent: line.marginPercent,
     })),
     slots: quotes.flatMap(quote => quote.slots.map(({ printerId, minutes, plannedStart, items }) => ({

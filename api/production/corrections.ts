@@ -12,7 +12,7 @@ import { StockService } from '../stock/stock';
 import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } from './correction-rules';
 import { suggestedExpense } from './expenses';
 import { shiftedCost } from './plates';
-import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder } from './orders';
+import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, soldPieces } from './orders';
 import { orderSale, saleFields } from './sale';
 
 export const correctionFields = z.object({
@@ -250,7 +250,9 @@ export class ProductionCorrectionService {
     }
     // A typed fee wins. Clearing it or changing the method follows the method, and otherwise the frozen fee stays.
     const feePercent = data.feePercent ?? (data.feePercent === null || changedMethod ? method?.feePercent : order.feePercent) ?? new Prisma.Decimal(0);
-    const sale = orderSale(costing.items.map(item => ({ quantity: item.good, salePrice: salePrices.get(item.productId) ?? null })), discountPercent, feePercent);
+    const sale = orderSale(costing.items.map(item => ({
+      quantity: soldPieces(item.good, order.items.find(row => row.productId === item.productId)!), salePrice: salePrices.get(item.productId) ?? null,
+    })), discountPercent, feePercent);
 
     const after: Snapshot = snapshotOf({
       ...order, printer: { ...order.printer, ...printer }, printerId: printer.id, printMinutes, absorbLoss, powerWatts, energyRate, hourlyCost, machineCost,

@@ -21,9 +21,10 @@ import { plateContents, quoteSlotRows, quoteSlotsField, quoteSlotsOf, quoteSlotS
 import { manualExpenses, minutesField, ProductionOrderService, RecipeProduct, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
-import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
+import { Database, dayRange, idField, listFilter, nameField, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { pricingBreakdown, printerHourCost, productionBudget, sumValues } from '../stock/cost';
 import { mergeQuotes, sharedRecipes } from './import';
+import { reservations } from '../stock/reservations';
 import { addDays, quoteActions, QuoteAction, quoteBlock, quoteStatusNames } from './rules';
 
 const detailField = z.object({
@@ -51,6 +52,8 @@ export const quoteFields = z.object({
   ...saleFields,
   items: z.array(z.object({
     productId: idField, quantity: positive, salePrice: positive, marginPercent: marginField.nullable().optional(),
+    /** Of `quantity`, the pieces that come from stock. The rest is produced. */
+    fromStock: nonnegative.default(new Prisma.Decimal(0)),
     /** A recipe for this quote only, per piece and before waste. Left out on an edit it stays as it was, and null returns to the registered one. */
     recipe: z.object({
       inputs: z.array(z.object({ inputId: idField, quantity: positive })).max(100).default([]),
@@ -243,7 +246,7 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), imageFileId: item.product.imageFileId,
       // Only the names, which the customer may read. Brands never travel with the item.
       colors: [...new Set(item.product.colorRecipe.map(row => row.colorInput.color.name))].sort((a, b) => a.localeCompare(b, 'pt-BR')),
-      quantity: item.quantity, salePrice: item.salePrice, total: item.quantity.times(item.salePrice).toDecimalPlaces(12),
+      quantity: item.quantity, fromStock: item.fromStock, salePrice: item.salePrice, total: item.quantity.times(item.salePrice).toDecimalPlaces(12),
       // What one piece takes is as sensitive as the balance, so the edited recipe needs stock:view too.
       ...(seeCosts ? {
         marginPercent: item.marginPercent,
@@ -270,7 +273,8 @@ const quoteValues = (quote: LoadedQuote) => ({
   'Tempo (min)': quote.estimatedMinutes, 'Prazo (dias)': quote.deliveryDays,
   'Início previsto': quote.plannedStart?.toISOString() ?? null, Validade: day(quote.validUntil),
   Impressora: quote.printer.name, Placas: slotValues(quote.slots), 'Observação': quote.notes,
-  Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
+  Produtos: quote.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + (item.fromStock.gt(0) ? ' (' + item.fromStock.toFixed() + ' do estoque)' : '')
+    + ' · preço ' + item.salePrice.toFixed()).sort(),
   'Fichas personalizadas': quote.items.filter(customRecipe).map(item => item.product.sku + ': ' + recipeText(item)),
   'Marcas por cor': quote.items.flatMap(item => item.product.colorRecipe.map(row => row.colorInput))
     .flatMap(color => quote.colorBrands.filter(row => row.colorInputId === color.id).map(row => colorLabel(color) + ': ' + row.input.sku))
@@ -327,7 +331,7 @@ export class QuoteService {
       this.db.product.findMany({
         where: { active: true, type: { isManufactured: true }, OR: [{ recipe: { some: {} } }, { colorRecipe: { some: {} } }] },
         select: {
-          id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, ...colorChoiceSelect, ...productInclude,
+          id: true, sku: true, name: true, salePrice: true, marginPercent: true, printMinutes: true, quantity: true, ...colorChoiceSelect, ...productInclude,
           recipe: { select: { inputId: true, quantity: true } },
         },
         orderBy: { sku: 'asc' },
@@ -339,7 +343,10 @@ export class QuoteService {
       this.db.colorInput.findMany({ select: colorLabelSelect }),
     ]);
     const everyColor = { wastePercent: new Prisma.Decimal(0), recipe: [], colorRecipe: allColors.map(colorInput => ({ quantity: new Prisma.Decimal(0), colorInput })) };
-    const [pricing, colors] = await Promise.all([quotePricing(this.db, quotes), colorChoices(this.db, [...products, everyColor], seeCosts)]);
+    const [pricing, colors, reserved] = await Promise.all([
+      quotePricing(this.db, quotes), colorChoices(this.db, [...products, everyColor], seeCosts),
+      seeCosts ? reservations(this.db, { productIds: products.map(product => product.id) }) : null,
+    ]);
     return {
       colors,
       quotes: quotes.map(quote => presentQuote(quote, seeCosts, pricing)),
@@ -351,6 +358,8 @@ export class QuoteService {
         // The registered recipe starts the editor of a quote's recipe, so it follows the same permission.
         ...(seeCosts ? {
           marginPercent: product.marginPercent, wastePercent: product.wastePercent,
+          // What a line may take from stock: the balance no open order holds.
+          free: Prisma.Decimal.max(0, product.quantity.minus(reserved!(product.id))),
           recipe: {
             inputs: product.recipe.map(row => ({ inputId: row.inputId, quantity: row.quantity })),
             colors: product.colorRecipe.map(row => ({ colorInputId: row.colorInput.id, quantity: row.quantity })),
@@ -386,15 +395,22 @@ export class QuoteService {
       if (!current?.items.some(row => row.productId === product.id)) requireRecipe(product);
       const before = current?.items.find(row => row.productId === product.id);
       const recipe = recipes.get(product.id);
+      const fromStock = storedDecimal(item.fromStock);
+      if (fromStock.gt(item.quantity)) throw new BadRequestException('As peças do estoque de ' + product.sku + ' passam da quantidade.');
       return {
-        productId: product.id, quantity: storedDecimal(item.quantity), salePrice: storedDecimal(item.salePrice),
+        productId: product.id, quantity: storedDecimal(item.quantity), fromStock, salePrice: storedDecimal(item.salePrice),
         recipeInputs: { create: recipe?.recipe.map(row => ({ inputId: row.inputId, quantity: storedDecimal(row.quantity) })) ?? [] },
         recipeColors: { create: recipe?.colorRecipe.map(row => ({ colorInputId: row.colorInputId, quantity: storedDecimal(row.quantity) })) ?? [] },
         // Without stock:view the margin cannot be seen, so it keeps what the quote or the product had.
         marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
       };
     });
-    const plates = plateContents(slots, items.map(item => ({ productId: item.productId, quantity: item.quantity, sku: products.find(product => product.id === item.productId)!.sku })));
+    // The approval always opens a production order, so the quote must produce something. A sale only from stock is not a quote.
+    if (items.every(item => item.fromStock.eq(item.quantity))) throw new BadRequestException('O orçamento precisa de ao menos uma peça a produzir.');
+    // The plates print only what is produced.
+    const plates = plateContents(slots, items.map(item => ({
+      productId: item.productId, quantity: item.quantity.minus(item.fromStock), sku: products.find(product => product.id === item.productId)!.sku,
+    })));
     if (data.colorBrands?.length) requireBrands(products, data.colorBrands, (await rankedBrands(tx, products)).colors);
     const colorBrands = data.colorBrands ?? brandsInUse(products, current?.colorBrands ?? []);
     await requireExtras(tx, data.extraInputs, ids, current?.inputs.map(row => row.inputId));
@@ -508,7 +524,9 @@ export class QuoteService {
         slots: before.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index], items: slot.items })),
         notes: ('Orçamento #' + before.number + ' · ' + before.customerName).slice(0, 500),
         discountPercent: before.discountPercent, paymentMethodId: before.paymentMethodId, feePercent: before.feePercent,
-        items: before.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent })),
+        items: before.items.map(item => ({
+          productId: item.productId, quantity: item.quantity.minus(item.fromStock), fromStock: item.fromStock, salePrice: item.salePrice, marginPercent: item.marginPercent,
+        })),
         manualExpenses: before.expenses.map(row => ({ title: row.title, value: row.value })),
         // A recipe changed since then may have dropped a color, and its brand no longer matters.
         colorBrands: brandsInUse(before.items.map(item => item.product), before.colorBrands).map(({ colorInputId, inputId }) => ({ colorInputId, inputId })),

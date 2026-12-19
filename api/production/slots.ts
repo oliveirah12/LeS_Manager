@@ -72,7 +72,9 @@ export function slotSummary(slots: SlotPlan[]) {
  * What each plate prints. A single plate takes every piece, so a simple document needs nothing more. With several plates,
  * each one lists its pieces, and the plates together add up to each product's quantity: no piece is left out or printed twice.
  */
-export function plateContents<T extends { items?: PlateItem[] }>(slots: T[], products: { productId: string; quantity: Prisma.Decimal; sku: string }[]) {
+export function plateContents<T extends { items?: PlateItem[] }>(slots: T[], listed: { productId: string; quantity: Prisma.Decimal; sku: string }[]) {
+  // Pieces taken from stock are not printed, so a line with nothing to produce stays off the plates.
+  const products = listed.filter(product => product.quantity.gt(0));
   if (slots.length === 1 && !slots[0].items?.length) {
     return [{ ...slots[0], items: products.map(({ productId, quantity }) => ({ productId, quantity: storedDecimal(quantity) })) }];
   }

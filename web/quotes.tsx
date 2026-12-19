@@ -284,7 +284,7 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
           by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
             ...item.recipe.inputs.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.recipe.colors.map(row => row.label + ' ' + quantity(row.quantity)),
           ].join(' · ')} por peça</span>}</span>),
-          by(item.quantity, quantity(item.quantity) + ' ' + item.symbol), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
+          by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
           ...(budget ? [
             by(estimate?.pricedCost, '≈ ' + brl(estimate?.pricedCost)),
             by(estimate?.suggestedPrice, estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'),

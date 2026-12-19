@@ -367,7 +367,7 @@ function InitialImport({ saved }: { saved: (text: string) => Promise<void> }) {
 }
 
 /**
- * Pieces of plates already ended wait in stock for their order. The badge says how many, and the popover splits them by order.
+ * Pieces an open order holds in stock: good pieces of its ended plates and the ones it takes from stock. The badge says how many, and the popover splits them by order.
  * It paints in the top layer, so the table's scroll never clips it.
  */
 function PartialPieces({ orders, symbol }: { orders: PartialOrder[]; symbol: string }) {
@@ -382,12 +382,15 @@ function PartialPieces({ orders, symbol }: { orders: PartialOrder[]; symbol: str
     panel.style.left = Math.max(8, Math.min(box.right - panel.offsetWidth, innerWidth - panel.offsetWidth - 8)) + 'px';
   };
   return <span style={{ display: 'block', marginTop: 4 }}>
-    <button ref={button} type="button" className="badge-button" popoverTarget={id} aria-label={'Peças de ordens em andamento: ' + quantity(String(total)) + ' ' + symbol}>
-      <Badge tone="brand">{quantity(String(Math.round(total * 1e6) / 1e6))} de ordens em andamento</Badge></button>
+    <button ref={button} type="button" className="badge-button" popoverTarget={id} aria-label={'Peças reservadas para ordens: ' + quantity(String(total)) + ' ' + symbol}>
+      <Badge tone="brand">{quantity(String(Math.round(total * 1e6) / 1e6))} reservadas para ordens</Badge></button>
     <div id={id} popover="auto" className="partial-popover" onToggle={place}>
-      <strong>Reservadas para ordens em andamento</strong>
+      <strong>Reservadas para ordens</strong>
       <ul>{orders.map(order => <li key={order.orderId}>Ordem #{order.number} · <strong>{quantity(order.quantity)} {symbol}</strong>
-        <span className="hint"> ({order.plates.length > 1 ? 'placas ' + order.plates.join(', ') : 'placa ' + order.plates[0]})</span></li>)}</ul>
+        <span className="hint"> ({[
+          ...(order.plates.length ? [order.plates.length > 1 ? 'placas ' + order.plates.join(', ') : 'placa ' + order.plates[0]] : []),
+          ...(Number(order.fromStock) > 0 ? [quantity(order.fromStock) + ' do estoque'] : []),
+        ].join(' + ')})</span></li>)}</ul>
       <span className="hint">Ficam livres quando a ordem termina ou é cancelada.</span>
     </div>
   </span>;

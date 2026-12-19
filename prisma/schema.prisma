@@ -438,7 +438,10 @@ model QuoteItem {
   quote         Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   productId     String
   product       Product  @relation(fields: [productId], references: [id])
+  /// Every piece the customer buys, those taken from stock included.
   quantity      Decimal  @db.Decimal(30, 12)
+  /// Pieces that come from stock. The rest is produced, and the approval reserves these.
+  fromStock     Decimal  @default(0) @db.Decimal(30, 12)
   salePrice     Decimal  @db.Decimal(30, 12)
   marginPercent Decimal? @db.Decimal(5, 2)
   /// A recipe edited for this quote only. Without lines the product follows its registered recipe until the approval.
@@ -633,7 +636,10 @@ model ProductionItem {
   order       ProductionOrder         @relation(fields: [orderId], references: [id])
   productId   String
   product     Product                 @relation(fields: [productId], references: [id])
+  /// What the order produces. The pieces taken from stock come on top of it.
   planned     Decimal                 @db.Decimal(30, 12)
+  /// Pieces that come from stock. They stay reserved for the order until it ends, and leave with the produced ones.
+  fromStock   Decimal                 @default(0) @db.Decimal(30, 12)
   good        Decimal?                @db.Decimal(30, 12)
   lost        Decimal?                @db.Decimal(30, 12)
   unitCost    Decimal?                @db.Decimal(30, 12)

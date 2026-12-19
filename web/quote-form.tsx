@@ -2,13 +2,13 @@ import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { ColorBrands, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
-import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
+import { expensesSummary, saleEstimate, saleSummary, subtractQuantities, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
 import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
 import { RecipeEditor } from './quote-recipe';
 import { RecipeDraft, recipeDraft, recipePayload, withDraft } from './recipe-draft';
-import { api, dateTime, Field, FoldableBlock, Form, FormBlock, Select, today, useClosePanel } from './ui';
+import { api, dateTime, Field, FoldableBlock, Form, FormBlock, quantity, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
 
@@ -29,6 +29,7 @@ const wholeOrNull = (text: string, label: string) => {
 export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; quote?: Quote; seeCosts: boolean; done: (text: string) => Promise<void> }) {
   const [rows, setRows] = useState<LineRow[]>(() => quote ? quote.items.map((item, key) => ({
     key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent ?? '',
+    fromStock: Number(item.fromStock) > 0 ? item.fromStock : '',
   })) : [blankLine(0)]);
   // Edited recipes by product. Only the ones touched here are sent, so a saved recipe stays exactly as it was.
   const [recipes, setRecipes] = useState<Record<string, RecipeDraft | null>>(() =>
@@ -56,8 +57,10 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     ? [...view.paymentMethods, { id: quote.paymentMethodId, name: quote.paymentName ?? 'Forma inativa', feePercent: quote.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(quote?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
     .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent }))];
+  // The plates and the colors count only what is produced: the quantity minus the pieces from stock.
+  const produced = (row: typeof rows[number]) => row.fromStock?.trim() ? subtractQuantities(row.quantity, row.fromStock) ?? row.quantity : row.quantity;
   const colored = view.products.map(product => withDraft(product, recipes[product.id]));
-  const selections = colorSelections(rows, colored, view.colors, brands);
+  const selections = colorSelections(rows.map(row => ({ ...row, quantity: produced(row) })), colored, view.colors, brands);
   // Frozen lines may name an input that has since left the active list.
   const recipeInputs = [...view.inputs, ...(quote?.items ?? []).flatMap(item => item.recipe?.inputs ?? [])
     .filter((row, index, list) => !view.inputs.some(input => input.id === row.inputId) && list.findIndex(other => other.inputId === row.inputId) === index)
@@ -66,10 +69,11 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
   const plateProducts = rows.flatMap(row => {
     const product = products.find(item => item.id === row.productId);
-    return product && row.quantity.trim() ? [{ id: product.id, label: product.name, quantity: row.quantity }] : [];
+    const quantity = produced(row);
+    return product && quantity.trim() && Number(quantity.replace(',', '.')) > 0 ? [{ id: product.id, label: product.name, quantity }] : [];
   });
   const timeSuggestion = plates.length === 1
-    ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
+    ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: produced(row), printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   const changeDetail = (key: number, values: Partial<DetailRow>) => setDetails(items => items.map(item => item.key === key ? { ...item, ...values } : item));
   if (!quote && (!view.printers.length || !view.products.length)) return <div className="info">
@@ -86,7 +90,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
-        productId: row.productId, quantity: row.quantity, salePrice: row.salePrice.trim(),
+        productId: row.productId, quantity: row.quantity, fromStock: row.fromStock?.trim().replace(',', '.') || '0', salePrice: row.salePrice.trim(),
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
         ...(seeCosts && touched.has(row.productId) ? {
           recipe: recipes[row.productId] ? recipePayload(recipes[row.productId]!, products.find(item => item.id === row.productId)?.sku ?? '') : null,
@@ -111,7 +115,18 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
         colors={(row, label) => {
           const product = colored.find(item => item.id === row.productId);
           const own = selections.filter(({ color }) => product?.colors?.some(item => item.id === color.id));
+          const free = view.products.find(item => item.id === row.productId)?.free;
+          const stock = Number((row.fromStock ?? '').replace(',', '.')) || 0;
+          const total = Number(row.quantity.replace(',', '.')) || 0;
           return <>
+            <div className="form-grid">
+              <label>{'Do estoque' + (product ? ' (' + products.find(item => item.id === row.productId)?.symbol + ')' : '')}
+                <input aria-label={'Peças do estoque de ' + label} inputMode="decimal" placeholder="0" value={row.fromStock ?? ''}
+                  onChange={event => setRows(items => items.map(item => item.key === row.key ? { ...item, fromStock: event.target.value } : item))} />
+                <span className="hint">{stock > total ? 'Passa da quantidade do produto.' : 'A produzir: ' + quantity(produced(row) || '0')
+                  + (free !== undefined ? ' · livre no estoque: ' + quantity(free) : '')}</span>
+                {free !== undefined && stock > Number(free) && <span className="hint" role="alert"><strong>Passa do saldo livre.</strong> A aprovação recusa se o saldo não cobrir as peças do estoque.</span>}</label>
+            </div>
             <ProductColors product={label} lines={selectionLines(own)}>
               <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
                 hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />

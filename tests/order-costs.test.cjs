@@ -25,7 +25,7 @@ const order = (status = 'PRINTING') => ({
     printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
   }],
   items: [{
-    orderId: 'order', productId: 'piece', planned: d(2), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
+    orderId: 'order', productId: 'piece', planned: d(2), fromStock: d(0), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
     product: { sku: 'PECA', name: 'Peça', unit },
     consumption: [{ orderId: 'order', productId: 'piece', inputId: 'pla', planned: d(10), released: d(0), used: null, unitCost: d('0.1'), input: { sku: 'PLA', name: 'PLA', currentCost: d('0.1'), lastPurchaseExpense: d('0.02'), unit } }],
   }],
@@ -165,7 +165,7 @@ const colored = (sku, exact = []) => ({ sku, wastePercent: d(10), recipe: exact.
 const brandDb = {
   product: { findMany: async () => [roll('a', 100), roll('b', 90)] },
   // Brand a has more balance, but a running print holds 30 of it.
-  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] },
+  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] },
 };
 
 test('a chosen brand takes the whole color, and without a choice the free balance decides', async () => {

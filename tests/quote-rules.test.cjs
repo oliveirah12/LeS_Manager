@@ -34,20 +34,20 @@ test('a quote costs the chosen brand, and only stock access reveals its balance'
   });
   const rolls = [roll('barata', 1000, '0.08'), roll('cara', 1000, '0.14')];
   const product = {
-    id: 'p', sku: 'P', name: 'Peça', active: true, imageFileId: null, salePrice: d(9), marginPercent: null, wastePercent: d(0), printMinutes: null,
+    id: 'p', sku: 'P', name: 'Peça', active: true, imageFileId: null, quantity: d(40), salePrice: d(9), marginPercent: null, wastePercent: d(0), printMinutes: null,
     type: { isManufactured: true }, unit, costs: [], recipe: [], colorRecipe: [{ quantity: d(25), colorInput: color }],
   };
   const quote = (colorBrands, recipeColors = []) => ({
     id: 'q', number: 1, status: 'DRAFT', details: [], estimatedMinutes: 60, validUntil: new Date('2099-01-01'), printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) },
     user: { name: 'U' }, productionOrder: null, discountPercent: d(0), paymentMethod: null, paymentMethodId: null, feePercent: null, expenses: [], colorBrands, inputs: [],
     slots: [{ position: 1, printerId: 'i', plannedStart: null, minutes: 60, items: [], printer: { id: 'i', name: 'I', powerWatts: d(0), hourlyCost: d(0) } }],
-    items: [{ productId: 'p', quantity: d(10), salePrice: d(9), marginPercent: null, product, recipeInputs: [], recipeColors }],
+    items: [{ productId: 'p', quantity: d(10), fromStock: d(0), salePrice: d(9), marginPercent: null, product, recipeInputs: [], recipeColors }],
   });
   const overview = (stored, seeCosts) => new QuoteService({
     quote: { findMany: async () => [stored], count: async () => 1 }, printer: { findMany: async () => [] }, paymentMethod: { findMany: async () => [] },
     product: { findMany: async ({ where }) => where.type?.isInput ? [] : where.OR.some(row => row.colorId) ? rolls : [product] },
     companySettings: { findUniqueOrThrow: async () => ({ quoteValidityDays: 15 }) }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
-    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] }, colorInput: { findMany: async () => [color] },
+    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, colorInput: { findMany: async () => [color] },
   }).overview({ page: 1 }, seeCosts);
   const chosen = quote([{ colorInputId: 'red', inputId: 'cara', input: rolls[1] }]);
   const [priced] = (await overview(chosen, true)).quotes;
@@ -92,12 +92,12 @@ test('several quotes become one draft order with each discount in the price', ()
   });
   const draft = mergeQuotes([
     quote(1, '10', {
-      items: [{ productId: 'vase', quantity: d('3'), salePrice: d('20'), marginPercent: d('40') }],
+      items: [{ productId: 'vase', quantity: d('3'), fromStock: d(0), salePrice: d('20'), marginPercent: d('40') }],
       inputs: [{ inputId: 'bag', quantity: d('3'), allocation: 'EQUAL' }],
       colorBrands: [{ colorInputId: 'black', inputId: 'brand-a', sku: 'PLA-A', color: 'PLA · Preto' }],
     }),
     quote(2, '0', {
-      items: [{ productId: 'vase', quantity: d('1'), salePrice: d('10'), marginPercent: d('25') }, { productId: 'cup', quantity: d('2'), salePrice: d('5'), marginPercent: null }],
+      items: [{ productId: 'vase', quantity: d('1'), fromStock: d(0), salePrice: d('10'), marginPercent: d('25') }, { productId: 'cup', quantity: d('2'), fromStock: d(0), salePrice: d('5'), marginPercent: null }],
       inputs: [{ inputId: 'bag', quantity: d('1'), allocation: 'VALUE' }],
       colorBrands: [{ colorInputId: 'black', inputId: 'brand-b', sku: 'PLA-B', color: 'PLA · Preto' }],
       paymentMethodId: 'card',
@@ -115,6 +115,29 @@ test('several quotes become one draft order with each discount in the price', ()
   assert.equal(draft.paymentMethodId, null);
   assert.equal(draft.notes, 'Orçamentos #1 · Cliente 1; #2 · Cliente 2');
   // A single quote keeps its own titles and payment.
-  const single = mergeQuotes([quote(3, '0', { items: [{ productId: 'cup', quantity: d('1'), salePrice: d('3'), marginPercent: null }] })]);
+  const single = mergeQuotes([quote(3, '0', { items: [{ productId: 'cup', quantity: d('1'), fromStock: d(0), salePrice: d('3'), marginPercent: null }] })]);
   assert.deepEqual([single.expenses[0].title, single.paymentMethodId, single.notes], ['Frete', 'pix', 'Orçamento #3 · Cliente 3']);
+});
+
+test('pieces from stock stay off the plates and the costing, and merged quotes add them up', () => {
+  const { Prisma } = require('@prisma/client');
+  const { mergeQuotes } = require('../dist/api/quotes/import.js');
+  const { productionCosting } = require('../dist/api/stock/cost.js');
+  const { plateContents } = require('../dist/api/production/slots.js');
+  const d = value => new Prisma.Decimal(value);
+  // 30 mini Jesus, 20 from stock: the plate prints 10, and a line only from stock is not printed at all.
+  const [plate] = plateContents([{}], [{ productId: 'jesus', quantity: d(10), sku: 'J' }, { productId: 'cup', quantity: d(0), sku: 'C' }]);
+  assert.deepEqual(plate.items.map(item => [item.productId, item.quantity.toFixed()]), [['jesus', '10']]);
+  const costing = productionCosting({
+    items: [{ productId: 'jesus', planned: d(10), lost: d(0) }, { productId: 'cup', planned: d(0), lost: d(0) }],
+    rows: [{ productId: 'jesus', inputId: 'pla', planned: d(120), familyId: 'mass', unitCost: d('0.1') }], used: new Map(), machineCost: d(6), absorbLoss: false,
+    expenses: [{ inputId: null, value: d(4) }],
+  });
+  assert.deepEqual(costing.items.map(item => [item.productId, item.totalCost.toFixed(), item.unitCost?.toFixed() ?? null]), [['jesus', '22', '2.2'], ['cup', '0', null]]);
+  const quote = (number, quantity, fromStock) => ({
+    id: 'q' + number, number, customerName: 'C', discountPercent: d(0), paymentMethodId: null, feePercent: null, slots: [], expenses: [], inputs: [], colorBrands: [],
+    items: [{ productId: 'jesus', quantity: d(quantity), fromStock: d(fromStock), salePrice: d(10), marginPercent: null }],
+  });
+  const [line] = mergeQuotes([quote(1, '30', '20'), quote(2, '5', '0')]).items;
+  assert.deepEqual([line.quantity.toFixed(), line.fromStock.toFixed(), line.salePrice.toFixed()], ['15', '20', '10']);
 });

@@ -4,7 +4,8 @@ import { MarginHelp } from './margin-help';
 import { brl, Select } from './ui';
 
 /** Sections shared by the production order and the quote: products with price and margin, manual expenses and sale terms. */
-export type LineRow = { key: number; productId: string; quantity: string; salePrice: string; marginPercent: string };
+/** `fromStock` is the part of a quote's quantity taken from stock. Orders leave it out. */
+export type LineRow = { key: number; productId: string; quantity: string; salePrice: string; marginPercent: string; fromStock?: string };
 export const blankLine = (key: number): LineRow => ({ key, productId: '', quantity: '', salePrice: '', marginPercent: '' });
 export type LineProduct = { id: string; sku: string; name: string; symbol: string; salePrice?: string | null; marginPercent?: string | null };
 /** The saved estimate of a line. A quote prices on the cost with its linked costs; an order on the unit cost alone. */

@@ -15,7 +15,7 @@ function service(isManufactured) {
   const tx = {
     product: { findUnique: async () => product, update: async () => product },
     unit: { findUnique: async () => ({ id: 'un', familyId: 'pieces', factor: d('1') }) },
-    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] },
+    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] },
     movement: { create: async ({ data }) => { moved.push(data.kind); return data; } },
   };
   return { stock: new StockService({ $transaction: work => work(tx) }, {}), moved };

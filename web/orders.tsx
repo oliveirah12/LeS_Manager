@@ -14,6 +14,8 @@ import {
 type Status = 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED';
 export type OrderItem = {
   productId: string; sku: string; name: string; symbol: string; planned: string;
+  /** Pieces taken from stock, on top of what the order produces. They leave with the produced ones. */
+  fromStock: string;
   good: string | null; lost: string | null; unitCost?: string | null; totalCost?: string | null; lossCost?: string | null;
   salePrice: string | null; marginPercent?: string | null;
 };
@@ -92,7 +94,7 @@ function OrderProducts({ order }: { order: Order }) {
       {order.items.map(item => <li key={item.productId}>
         <Title name={item.name} code={item.sku} />
         <span className="order-product-values">
-          <span>{quantity(item.planned)} {item.symbol}</span>
+          <span>{quantity(item.planned)} {item.symbol}{Number(item.fromStock) > 0 ? ' + ' + quantity(item.fromStock) + ' do estoque' : ''}</span>
           <span>Preço: {item.salePrice === null ? '—' : brl(item.salePrice)}</span>
           {item.good !== null && <span>Boas: {quantity(item.good)}</span>}
           {item.lost !== null && <span>Perdidas: {quantity(item.lost)}</span>}
@@ -344,6 +346,8 @@ function FinishPlate({ order, slot, seeCosts, done }: { order: Order; slot: Orde
         })}</div>
         <label className="check"><input name="absorbLoss" type="checkbox" />Embutir a perda no custo das peças boas</label>
         {last && <label className="check"><input name="shipOut" type="checkbox" />Produzir e já dar saída (encomenda)</label>}
+        {last && order.items.some(item => Number(item.fromStock) > 0) && <p className="hint">Com a saída, as peças do estoque ({order.items.filter(item => Number(item.fromStock) > 0)
+          .map(item => quantity(item.fromStock) + ' ' + item.symbol + ' de ' + item.sku).join(', ')}) saem junto com as produzidas. Sem ela, a reserva delas acaba com a ordem.</p>}
       </Form>
     </div>
     {review && <div className="stack">
@@ -419,7 +423,8 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
       rows={order.items.map(item => {
         const estimate = order.budget?.items.find(row => row.productId === item.productId);
         return [
-          by(item.name, <Title name={item.name} code={item.sku} />), by(item.planned, quantity(item.planned) + ' ' + item.symbol),
+          by(item.name, <Title name={item.name} code={item.sku} />),
+          by(item.planned, quantity(item.planned) + ' ' + item.symbol + (Number(item.fromStock) > 0 ? ' + ' + quantity(item.fromStock) + ' do estoque' : '')),
           ...(finished ? [by(item.good ?? '0', quantity(item.good ?? '0')), by(item.lost ?? '0', quantity(item.lost ?? '0')), ...(seeCosts ? [by(item.unitCost, brl(item.unitCost))] : [])] : []),
           by(item.salePrice, item.salePrice === null ? '—' : brl(item.salePrice)),
           ...(order.budget ? [by(estimate?.totalCost, '≈ ' + brl(estimate?.totalCost)), by(estimate?.unitCost, '≈ ' + brl(estimate?.unitCost)),

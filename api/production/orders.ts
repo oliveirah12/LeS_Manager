@@ -39,8 +39,9 @@ const orderFields = {
   slots: orderSlotsField,
   notes: z.string().trim().max(500).optional(),
   ...saleFields,
+  /** `quantity` is what the order produces, and `fromStock` the pieces it takes from stock on top of it. */
   items: z.array(z.object({
-    productId: idField, quantity: positive, salePrice: positive.nullable().optional(), marginPercent: marginField.nullable().optional(),
+    productId: idField, quantity: nonnegative, fromStock: nonnegative.optional(), salePrice: positive.nullable().optional(), marginPercent: marginField.nullable().optional(),
   })).min(1).max(50),
   /** Reaches the recipe colors of products entering the order. The ones already in it change through `colorSplits`. */
   colorBrands: colorBrandsField.default([]),
@@ -151,7 +152,7 @@ const orderFee = (order: LoadedOrder) => order.feePercent ?? order.paymentMethod
 
 /** Sale of an order: live until it finishes, then the frozen values. Profit and margin reveal the cost, so they need stock:view. */
 function presentSale(order: LoadedOrder, seeCosts: boolean, cost: Prisma.Decimal | null) {
-  const live = () => orderSale(order.items.map(item => ({ quantity: item.planned, salePrice: item.salePrice })), order.discountPercent, orderFee(order));
+  const live = () => orderSale(order.items.map(item => ({ quantity: item.planned.plus(item.fromStock), salePrice: item.salePrice })), order.discountPercent, orderFee(order));
   const frozen = () => order.saleGross === null ? null : {
     gross: order.saleGross, discount: order.saleDiscount!, total: order.saleTotal!, fee: order.saleFee!, net: order.saleNet!,
     partial: order.items.some(item => item.salePrice === null),
@@ -191,7 +192,7 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
       id: row.id, source: row.source, inputId: row.inputId, title: row.title, value: row.value, edited: row.edited, suggested: row.suggested,
     })),
     items: order.items.map(item => ({
-      orderId: item.orderId, productId: item.productId, planned: item.planned, good: item.good, lost: item.lost,
+      orderId: item.orderId, productId: item.productId, planned: item.planned, fromStock: item.fromStock, good: item.good, lost: item.lost,
       sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), salePrice: item.salePrice,
       ...(seeCosts ? { unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost, marginPercent: item.marginPercent } : {}),
     })),
@@ -276,6 +277,11 @@ function requireDistinctLines(rows: PlanRow[], names: Map<string, string>) {
   }
 }
 
+/** The pieces a line takes from stock, as the audit shows them. */
+const stockText = (item: { fromStock: Prisma.Decimal }) => item.fromStock.gt(0) ? ' + ' + item.fromStock.toFixed() + ' do estoque' : '';
+/** The pieces sold for a line: the good ones produced and the ones taken from stock. */
+export const soldPieces = (good: Prisma.Decimal, item: { fromStock: Prisma.Decimal }) => good.plus(item.fromStock);
+
 const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => input.sku + ' × ' + input.planned.toFixed()
   + (input.replaces.length ? ' (substitui ' + input.replaces.join(', ') + ')' : '')
   + (input.colors.length ? ' (por cor ' + input.colors.map(color => color.label).join(', ') + ')' : '')).sort();
@@ -284,7 +290,7 @@ const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => inpu
 const planValues = (order: LoadedOrder) => ({
   Impressora: order.printer.name, 'Início previsto': order.plannedStart.toISOString(), 'Tempo (min)': order.estimatedMinutes, 'Observação': order.notes,
   Placas: slotValues(order.slots),
-  Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
+  Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + stockText(item) + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
   Insumos: inputValues(order),
   Despesas: currentExpenses(order).filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
   'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null, 'Taxa (%)': order.feePercent?.toFixed() ?? null,
@@ -463,17 +469,18 @@ export class ProductionOrderService {
     const brands = await brandPicker(tx, products, data.colorBrands);
     const plates = plateContents(slots, plateProducts(data.items, products));
     const extras = await requireExtras(tx, data.extraInputs, ids);
+    await this.requireStockPieces(tx, data.items, products);
     const lines = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       return {
-        productId: product.id, planned: storedDecimal(item.quantity),
+        productId: product.id, planned: storedDecimal(item.quantity), fromStock: storedDecimal(item.fromStock ?? new Prisma.Decimal(0)),
         // The registered price and margin are the starting point. Changing them here affects only this order.
         salePrice: item.salePrice === undefined ? product.salePrice : item.salePrice && storedDecimal(item.salePrice),
         marginPercent: !seeCosts || item.marginPercent === undefined ? product.marginPercent : item.marginPercent,
-        recipe: recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })),
+        recipe: item.quantity.gt(0) ? recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })) : [],
       };
     });
-    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs));
+    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs)).filter(row => row.planned.gt(0));
     const items = lines.map(({ recipe, ...line }) => ({
       ...line,
       consumption: { create: consumption.filter(row => row.productId === line.productId)
@@ -501,7 +508,7 @@ export class ProductionOrderService {
     });
     auditChange(null, {
       Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Placas: slotValues(order.slots),
-      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(), Insumos: inputValues(order),
+      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + stockText(item)).sort(), Insumos: inputValues(order),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': payment?.name ?? null,
       Despesas: expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
     });
@@ -526,7 +533,8 @@ export class ProductionOrderService {
       const baseRows: PlanRow[] = data.items.flatMap(item => {
         const product = requireManufactured(products.find(row => row.id === item.productId));
         const current = order.items.find(row => row.productId === item.productId);
-        if (!current) return recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null }));
+        if (!item.quantity.gt(0)) return [];
+        if (!current?.planned.gt(0)) return recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null }));
         const ratio = item.quantity.div(current.planned);
         return current.consumption.map(row => ({
           productId: row.productId, inputId: row.inputId, originalInputId: row.originalInputId, colorInputId: row.colorInputId,
@@ -536,6 +544,9 @@ export class ProductionOrderService {
       const splitRows = await this.applyColorSplits(tx, baseRows, data.colorSplits);
       const exactRows = splitRows.filter(row => !row.colorInputId);
       await requireExtras(tx, data.extraInputs, ids);
+      const fromStock = new Map(data.items.map(item => [item.productId,
+        item.fromStock === undefined ? order.items.find(row => row.productId === item.productId)?.fromStock ?? new Prisma.Decimal(0) : storedDecimal(item.fromStock)]));
+      await this.requireStockPieces(tx, data.items.map(item => ({ ...item, fromStock: fromStock.get(item.productId)! })), products, id);
       const known = await tx.product.findMany({
         where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values(), ...data.extraInputs.map(row => row.inputId)])] } },
         include: { type: true, unit: true },
@@ -579,7 +590,7 @@ export class ProductionOrderService {
         const before = order.items.find(row => row.productId === item.productId);
         const product = products.find(row => row.id === item.productId)!;
         return {
-          productId: item.productId, planned: quantities.get(item.productId)!,
+          productId: item.productId, planned: quantities.get(item.productId)!, fromStock: fromStock.get(item.productId)!,
           salePrice: salePrice(item),
           marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
           consumption: { create: rows.filter(row => row.productId === item.productId).map(row => ({
@@ -626,6 +637,24 @@ export class ProductionOrderService {
       result = splitColor(result, color.id, split.lines.map(line => ({ inputId: line.inputId, planned: storedDecimal(line.planned) })));
     }
     return result;
+  }
+
+  /**
+   * The pieces taken from stock must fit the free balance, and the order must still produce something: an order made only of
+   * stock pieces would have no plate to print. On an edit, what this order already holds counts as free for it.
+   */
+  private async requireStockPieces(
+    tx: Prisma.TransactionClient, items: { productId: string; quantity: Prisma.Decimal; fromStock?: Prisma.Decimal }[], products: { id: string; sku: string; quantity: Prisma.Decimal }[], orderId?: string,
+  ) {
+    if (!items.some(item => item.quantity.gt(0))) throw new BadRequestException('A ordem precisa de ao menos uma peça a produzir.');
+    for (const item of items) {
+      const amount = storedDecimal(item.fromStock ?? new Prisma.Decimal(0));
+      const product = products.find(row => row.id === item.productId)!;
+      if (!amount.gt(0) && !item.quantity.gt(0)) throw new BadRequestException('Informe a quantidade de ' + product.sku + '.');
+      if (!amount.gt(0)) continue;
+      const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id, orderId));
+      if (free.lt(amount)) throw new ConflictException('O saldo livre de ' + product.sku + ' é ' + Prisma.Decimal.max(0, free).toFixed() + ', menos que as ' + amount.toFixed() + ' peças do estoque.');
+    }
   }
 
   /** An inactive method leaves the lists, but an order that already uses it may keep it. */
@@ -739,15 +768,18 @@ export class ProductionOrderService {
         where: { orderId_productId: { orderId: id, productId: item.productId } },
         data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
       });
-      if (!data.shipOut || !item.good.gt(0)) continue;
+      // The pieces taken from stock leave with the produced ones.
+      const leaving = soldPieces(item.good, order.items.find(row => row.productId === item.productId)!);
+      if (!data.shipOut || !leaving.gt(0)) continue;
       const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-      await this.stock.record(tx, stocked, item.good.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
+      await this.stock.record(tx, stocked, leaving.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
     }
     const feePercent = orderFee(order);
-    // Only good pieces can be sold, so a loss lowers the sale of the order.
-    const sale = orderSale(total.items.map(item => ({
-      quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
-    })), order.discountPercent, feePercent);
+    // Only good pieces and the ones from stock can be sold, so a loss lowers the sale of the order.
+    const sale = orderSale(total.items.map(item => {
+      const line = order.items.find(row => row.productId === item.productId)!;
+      return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
+    }), order.discountPercent, feePercent);
     auditChange({ 'Situação': statusNames.PRINTING }, {
       ...ended, 'Situação': statusNames.DONE, 'Custo total': total.totalCost.toFixed(), Despesas: total.expenseCost.toFixed(), 'Custo da perda': total.lossCost.toFixed(),
       'Saída direta': data.shipOut ? 'Sim' : 'Não',
@@ -837,9 +869,10 @@ export class ProductionOrderService {
       return { sku: product.sku, name: product.name, symbol: symbolOf(product) };
     };
     const feePercent = orderFee(order);
-    const sale = total && orderSale(total.items.map(item => ({
-      quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
-    })), order.discountPercent, feePercent);
+    const sale = total && orderSale(total.items.map(item => {
+      const line = order.items.find(row => row.productId === item.productId)!;
+      return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
+    }), order.discountPercent, feePercent);
     const priced = sale && { ...sale, feePercent, paymentName: order.paymentMethod?.name ?? null };
     const pieces = (items: { productId: string; planned: Prisma.Decimal; good: Prisma.Decimal; lost: Prisma.Decimal }[]) =>
       items.map(item => ({ productId: item.productId, planned: item.planned, good: item.good, lost: item.lost, ...named(item.productId) }));

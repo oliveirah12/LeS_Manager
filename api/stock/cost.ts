@@ -128,9 +128,25 @@ export function machineWeights(productIds: string[], rows: Pick<CostingRow, 'pro
  * An input's expense follows that input, and the machine and manual expenses follow machineWeights.
  * Lost pieces only raise the cost of the good ones when absorbLoss is set.
  */
-export function productionCosting({ items, rows, used, machineCost, absorbLoss, expenses = [] }: {
+type CostingInput = {
   items: CostingItem[]; rows: CostingRow[]; used: Map<string, Prisma.Decimal>; machineCost: Prisma.Decimal; absorbLoss: boolean; expenses?: CostingExpense[];
-}) {
+};
+
+/** A line that only takes pieces from stock produces nothing, so it costs nothing here and takes no share of the machine or expenses. */
+export function productionCosting(input: CostingInput) {
+  if (input.items.every(item => item.planned.gt(0))) return costProduced(input);
+  const costed = costProduced({ ...input, items: input.items.filter(item => item.planned.gt(0)) });
+  const zero = new Prisma.Decimal(0);
+  return {
+    ...costed,
+    items: input.items.map(item => costed.items.find(row => row.productId === item.productId) ?? {
+      productId: item.productId, planned: item.planned, lost: item.lost, good: zero, totalCost: zero, fullUnitCost: zero, expenseCost: zero, lossCost: zero,
+      unitCost: null as Prisma.Decimal | null,
+    }),
+  };
+}
+
+function costProduced({ items, rows, used, machineCost, absorbLoss, expenses = [] }: CostingInput) {
   const zero = new Prisma.Decimal(0);
   const byInput = new Map<string, Prisma.Decimal>();
   for (const row of rows) byInput.set(row.inputId, (byInput.get(row.inputId) ?? zero).plus(row.planned));

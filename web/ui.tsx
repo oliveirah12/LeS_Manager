@@ -644,7 +644,7 @@ export type Kit = {
 };
 /** Product in the stock view, with its value at average cost computed by the API with exact decimals. */
 /** Good pieces a running order already holds in stock, made by the plates it ended. */
-export type PartialOrder = { orderId: string; number: number; quantity: string; plates: number[] };
+export type PartialOrder = { orderId: string; number: number; quantity: string; plates: number[]; fromStock: string };
 export type StockProduct = Product & { value: string; available: string; partialOrders: PartialOrder[]; minStock: string | null; belowMinimum: boolean; salePrice: string | null; margin: { profit: string; percent: string } | null;
   marginPercent: string | null; suggestedPrice: string | null; belowTargetMargin: boolean };
 /** Costs computed by the API from the components' current average. */

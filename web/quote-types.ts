@@ -7,6 +7,8 @@ export type QuoteDetail = { label: string; value: string };
 /** Margins, budget and result only come with stock:view. */
 export type QuoteItem = {
   productId: string; sku: string; name: string; symbol: string; imageFileId: string | null; colors: string[]; quantity: string; salePrice: string; total: string; marginPercent?: string | null;
+  /** Of the quantity, the pieces taken from stock. */
+  fromStock: string;
   /** The recipe edited for this quote, with stock:view. Null follows the registered recipe. */
   recipe?: { inputs: { inputId: string; sku: string; name: string; symbol: string; quantity: string }[]; colors: { colorInputId: string; label: string; quantity: string }[] } | null;
 };
@@ -41,5 +43,5 @@ export type QuotesView = {
   /** Active inputs that can be extras. */
   inputs: { id: string; sku: string; name: string; symbol: string }[];
   /** The registered recipe and waste come with stock:view, to start an edited recipe. */
-  products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null; wastePercent?: string; recipe?: RecipeLines })[];
+  products: (ColoredProduct & { sku: string; symbol: string; printMinutes: string | null; salePrice: string | null; marginPercent?: string | null; wastePercent?: string; recipe?: RecipeLines; free?: string })[];
 };

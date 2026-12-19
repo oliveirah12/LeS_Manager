@@ -669,3 +669,12 @@ test('an edited recipe replaces the exact inputs and colors the brand choice see
   assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: '', quantity: '1' }], colors: [] }, 'JESUS'), /Escolha o insumo ou a cor/);
   assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: 'ring', quantity: '0' }], colors: [] }, 'JESUS'), /maiores que zero/);
 });
+
+test('the pieces to produce are the quantity minus the pieces from stock, without floating point', () => {
+  const { subtractQuantities } = load('../web/format.ts', __filename);
+  assert.equal(subtractQuantities('30', '20'), '10');
+  assert.equal(subtractQuantities('0,3', '0.1'), '0.2');
+  assert.equal(subtractQuantities('5', '5'), '0');
+  assert.equal(subtractQuantities('5', '6'), null);
+  assert.equal(subtractQuantities('5', 'abc'), null);
+});
