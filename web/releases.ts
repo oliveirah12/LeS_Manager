@@ -6,6 +6,22 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.14.0',
+    date: '2026-12-19',
+    title: 'Placas, peças do estoque e ficha personalizada no orçamento',
+    changes: [
+      'Os grupos de placas viraram placas. Cada placa tem impressora, início e tempo próprios e diz quantas peças de cada produto imprime. Duas placas seguidas na mesma impressora são duas placas.',
+      'Cada placa termina com o seu próprio horário, perdas e consumo real. Os insumos dela saem do estoque, e as peças boas entram no estoque pelo custo da placa, reservadas para a ordem. A última placa conclui a ordem somando todas, e uma ordem de uma placa só conclui como antes.',
+      'Se uma placa perdeu peças, use Repor peças: elas vão para uma placa que ainda não começou ou para uma placa nova. Os insumos dessas peças ficam reservados na hora.',
+      'Enquanto a ordem imprime, Corrigir placa ajusta as perdas, o consumo e o tempo de uma placa terminada, com motivo. A diferença vira uma correção de produção no estoque.',
+      'Uma ordem que já terminou placas pode ser cancelada. As peças prontas continuam no estoque e ficam livres, e das placas abertas sai só o que você informar como gasto.',
+      'No Estoque, o selo reservadas para ordens mostra quantas peças esperam ordens abertas. Clique nele para ver quantas são de cada ordem e de quais placas.',
+      'No orçamento, cada produto pode ter uma ficha personalizada, com outras quantidades, cores ou insumos. Ela vale só para aquele orçamento, fica como foi salva e vai para a ordem na aprovação. Para ver e editar a ficha é preciso ter acesso ao Estoque.',
+      'O orçamento aceita peças do estoque: informe em Do estoque quantas das peças já existem. As placas imprimem só o resto, e o formulário mostra o saldo livre. Na aprovação essas peças ficam reservadas para a ordem e, com a saída direta, saem junto com as produzidas. O orçamento precisa ter ao menos uma peça a produzir.',
+      'As peças do estoque entram no custo pelo custo médio do produto, e as produzidas pelo custo da produção. O preço sugerido parte da média das duas partes, e o botão ? ao lado dele mostra a conta. Na ordem, o custo médio dessas peças fica guardado na conclusão e entra no lucro da venda.',
+    ],
+  },
+  {
     version: '0.13.1',
     date: '2026-12-07',
     title: 'Caixa de marcar dos orçamentos',
