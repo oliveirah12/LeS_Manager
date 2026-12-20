@@ -638,6 +638,16 @@ test('API REST com PostgreSQL', {
     expectStatus(await cashier(`/receivables/${redo}/reverse`, { method: 'POST' }), 200);
     assert.equal(expectStatus(await receive(redo, '40'), 200).paymentName, method.name);
 
+    // The cancellation may undo every receipt at once, parts included, for who also operates the finance.
+    expectStatus(await cashier(`/receivables/${redo}/reverse`, { method: 'POST' }), 200);
+    expectStatus(await receive(redo, '15'), 200);
+    const canceler = await session('RECEBER-CANCELA', ['sales:view', 'sales:cancel']);
+    expectStatus(await canceler(`/sales/${whole.id}/cancel`, { method: 'POST', body: { reason: 'Desistiu', reverseReceipts: true } }), 403);
+    expectStatus(await canceler(`/sales/${whole.id}/cancel`, { method: 'POST', body: { reason: 'Desistiu' } }), 409);
+    const undone = expectStatus(await post(`/sales/${whole.id}/cancel`, { reason: 'Desistiu de tudo', reverseReceipts: true }), 200);
+    assert.deepEqual([undone.status, undone.received, ...undone.installments.map(row => [row.label, row.amount, row.receivedAt])], ['CANCELED', '0', ['1', '40', null], ['2', '60', null]]);
+    await waitForAuditEvent({ action: 'Cancelar venda' }, row => row.details?.context?.['Recebimentos estornados']?.length === 2);
+
     // A total that rounds to zero owes nothing, so it opens no title that could never be received.
     const tiny = expectStatus(await seller('/sales', { method: 'POST', body: { customerName: 'Centavos', items: [{ productId: product.id, quantity: '1', salePrice: '0.004' }] } }), 201);
     assert.deepEqual(expectStatus(await seller(`/sales/${tiny.id}/conclude`, { method: 'POST', body: {} }), 200).installments, []);

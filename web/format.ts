@@ -307,3 +307,28 @@ export function marginExample(cost: number, marginPercent: number, salePercent =
     marginForMarkup: marginPercent / (100 + marginPercent) * 100 - salePercent,
   };
 }
+
+const centUnits = 10n ** BigInt(scale - 2);
+const roundDiv = (value: bigint, by: bigint) => (value + by / 2n) / by;
+/** What the customer pays, in whole cents, rounded as the API does so the installments can match it. */
+export function totalCents(rows: { quantity: string; salePrice: string }[], discountPercent: string) {
+  const one = 10n ** BigInt(scale);
+  const gross = roundDiv(rows.filter(row => isQuantity(row.quantity) && isQuantity(row.salePrice))
+    .reduce((sum, row) => sum + toUnits(row.quantity) * toUnits(row.salePrice), 0n), one);
+  const discount = isQuantity(discountPercent) ? roundDiv(gross * toUnits(discountPercent), one * 100n) : 0n;
+  return Number(roundDiv(gross - discount, centUnits));
+}
+/** A typed amount in cents, or null when it is not money. */
+export const toCents = (value: string) => /^\d+([.,]\d{1,2})?$/.test(value.trim()) ? Number(toUnits(value) / centUnits) : null;
+export const fromCents = (value: number) => (value / 100).toFixed(2);
+
+/** The same day some months later, or the last day of a shorter month. */
+export function monthsLater(day: string, months: number) {
+  const [year, month, date] = day.split('-').map(Number);
+  const last = new Date(Date.UTC(year, month + months, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month - 1 + months, Math.min(date, last))).toISOString().slice(0, 10);
+}
+/** Equal monthly installments. The first ones take the cents that do not divide evenly. */
+export const splitInstallments = (total: number, count: number, firstDay: string) => Array.from({ length: count }, (_, index) => ({
+  dueDate: monthsLater(firstDay, index), amount: fromCents(Math.floor(total / count) + (index < total % count ? 1 : 0)),
+}));

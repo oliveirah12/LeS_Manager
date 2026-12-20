@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Eye, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
 import { DateRangeField } from './date-range';
-import { productsSummary, saleEstimate, saleSummary } from './format';
+import { productsSummary, saleEstimate, saleSummary, totalCents } from './format';
+import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, dateTime, Field, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
-  SearchInput, sortParam, SortState, Table, useClosePanel, useData,
+  api, Badge, brl, dateTime, displayDate, Field, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
+  SearchInput, sortParam, SortState, Table, today, useClosePanel, useData,
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
@@ -20,6 +21,7 @@ export type Sale = {
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   createdAt: string; updatedAt: string; concludedAt: string | null; userName: string;
   canceledAt: string | null; cancelReason: string | null; canceledByName: string | null; items: SaleItem[]; kits: SaleKit[];
+  installments: Installment[]; received: string;
   gross: string; discount: string; total: string; fee: string; net: string;
   cost?: string; result?: { profit: string; marginPercent: string | null }; actions: SaleAction[];
 };
@@ -64,7 +66,7 @@ function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; 
   </div>;
 }
 
-export function Sales({ edit, cancel, seeCosts }: { edit: boolean; cancel: boolean; seeCosts: boolean }) {
+export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; cancel: boolean; receive: boolean; seeCosts: boolean }) {
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
   const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
@@ -144,26 +146,8 @@ export function Sales({ edit, cancel, seeCosts }: { edit: boolean; cancel: boole
       <SaleForm view={data} sale={dialog.sale} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
-    {dialog?.kind === 'conclude' && <ModalForm title={'Concluir venda #' + dialog.sale.number} label="Concluir e dar baixa" cancel="Voltar" close={close}
-      action={async () => {
-        await api('sales/' + dialog.sale.id + '/conclude', {});
-        await done('Venda concluída. As peças saíram do estoque.');
-      }}>
-      <p className="muted">Todas as peças saem do estoque agora, pelo custo médio de hoje, e a venda deixa de ser editável.</p>
-      <dl className="dl">
-        <div><dt>Cliente</dt><dd>{dialog.sale.customerName}</dd></div>
-        <div><dt>Produtos</dt><dd>{lines(dialog.sale)}</dd></div>
-        <div><dt>Total</dt><dd>{brl(dialog.sale.total)}</dd></div>
-      </dl>
-    </ModalForm>}
-    {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar venda #' + dialog.sale.number} label="Cancelar venda" cancel="Voltar" danger close={close}
-      action={async values => {
-        await api('sales/' + dialog.sale.id + '/cancel', { reason: String(values.get('reason') ?? '') });
-        await done('Venda cancelada. As peças voltaram ao estoque.');
-      }}>
-      <p className="muted">As peças de {lines(dialog.sale)} voltam ao estoque pelo custo da venda, sem mudar o custo médio. A venda fica no histórico como cancelada.</p>
-      <label>Motivo<textarea name="reason" rows={2} required minLength={3} maxLength={300} placeholder="Cliente desistiu da compra" /></label>
-    </ModalForm>}
+    {dialog?.kind === 'conclude' && <ConcludeSale sale={dialog.sale} receive={receive} close={close} done={done} />}
+    {dialog?.kind === 'cancel' && <CancelSale sale={dialog.sale} receive={receive} close={close} done={done} />}
     {dialog?.kind === 'delete' && <ModalForm title={'Excluir venda #' + dialog.sale.number} label="Excluir rascunho" cancel="Voltar" danger close={close}
       action={async () => {
         await api('sales/' + dialog.sale.id, undefined, 'DELETE');
@@ -172,6 +156,61 @@ export function Sales({ edit, cancel, seeCosts }: { edit: boolean; cancel: boole
       <p className="muted">O rascunho de {dialog.sale.customerName} será apagado e as peças que ele segurava ficam livres. A exclusão fica registrada na auditoria.</p>
     </ModalForm>}
   </>;
+}
+
+type SaleDialog = { sale: Sale; receive: boolean; close: () => void; done: (message: string) => Promise<void> };
+
+/** Takes the pieces out of stock and, for who operates the finance, receives the ticked installments along the way. */
+function ConcludeSale({ sale, receive, close, done }: SaleDialog) {
+  const titles = titlesToOpen(sale.installments, totalCents([...sale.items, ...sale.kits], sale.discountPercent), today());
+  const [chosen, setChosen] = useState<number[]>([]);
+  const all = chosen.length === titles.length;
+  const sum = titles.filter(row => chosen.includes(row.number)).reduce((value, row) => value + Number(row.amount), 0);
+  const describe = (row: typeof titles[number]) => 'Parcela ' + row.number + ' · ' + displayDate(row.dueDate) + ' · ' + brl(row.amount);
+  return <ModalForm title={'Concluir venda #' + sale.number} label={chosen.length ? 'Concluir e receber ' + brl(sum) : 'Concluir e dar baixa'} cancel="Voltar" close={close}
+    action={async values => {
+      await api('sales/' + sale.id + '/conclude', { receive: chosen, ...(chosen.length ? { receivedAt: String(values.get('receivedAt')) } : {}) });
+      await done(chosen.length ? 'Venda concluída. As peças saíram do estoque e o recebimento foi registrado.' : 'Venda concluída. As peças saíram do estoque.');
+    }}>
+    <p className="muted">Todas as peças saem do estoque agora, pelo custo médio de hoje, e a venda deixa de ser editável.</p>
+    <dl className="dl">
+      <div><dt>Cliente</dt><dd>{sale.customerName}</dd></div>
+      <div><dt>Produtos</dt><dd>{lines(sale)}</dd></div>
+      <div><dt>Total</dt><dd>{brl(sale.total)}</dd></div>
+      <div><dt>Pagamento</dt><dd>{sale.paymentName ?? 'Não informado'}</dd></div>
+    </dl>
+    {titles.length > 0 && <FormBlock title="Parcelas a receber" hint={receive ? 'Marque o que o cliente já pagou. O restante fica em aberto em Financeiro · A receber.'
+      : 'As parcelas ficam em aberto em Financeiro · A receber.'}>
+      {receive ? <>
+        {titles.length > 1 && <label className="check"><input type="checkbox" checked={all}
+          onChange={() => setChosen(all ? [] : titles.map(row => row.number))} /><strong>Todas</strong></label>}
+        {titles.map(row => <label className="check" key={row.number}><input type="checkbox" checked={chosen.includes(row.number)}
+          onChange={event => setChosen(event.target.checked ? [...chosen, row.number] : chosen.filter(item => item !== row.number))} />{describe(row)}</label>)}
+        {chosen.length > 0 && <label>Recebido em<input type="date" name="receivedAt" defaultValue={today()} max={today()} required /></label>}
+      </> : titles.map(row => <span key={row.number}>{describe(row)}</span>)}
+    </FormBlock>}
+  </ModalForm>;
+}
+
+/** A sale with receipts shows them first, and the same confirmation undoes them together with the sale. */
+function CancelSale({ sale, receive, close, done }: SaleDialog) {
+  const received = sale.installments.filter(row => row.receivedAt);
+  return <ModalForm title={'Cancelar venda #' + sale.number} label={received.length ? 'Estornar e cancelar venda' : 'Cancelar venda'} cancel="Voltar" danger close={close}
+    disabled={received.length > 0 && !receive}
+    action={async values => {
+      await api('sales/' + sale.id + '/cancel', { reason: String(values.get('reason') ?? ''), reverseReceipts: received.length > 0 });
+      await done(received.length ? 'Venda cancelada. Os recebimentos foram estornados e as peças voltaram ao estoque.' : 'Venda cancelada. As peças voltaram ao estoque.');
+    }}>
+    <p className="muted">As peças de {lines(sale)} voltam ao estoque pelo custo da venda, sem mudar o custo médio. A venda fica no histórico como cancelada.</p>
+    {received.length > 0 && <>
+      <div className="alert" role="alert"><span>Esta venda já recebeu <strong>{brl(sale.received)}</strong>: {received.map(row =>
+        'parcela ' + row.label + ', ' + brl(row.receivedAmount) + ' em ' + displayDate(row.receivedAt!)).join('; ')}.
+        {receive ? ' O registro é estornado junto com a venda. Devolver o dinheiro ao cliente continua por sua conta, fora do painel.'
+          : ' Só quem opera o Financeiro pode estornar os recebimentos e cancelar.'}</span></div>
+      {receive && <label className="check"><input type="checkbox" required />Estornar os recebimentos desta venda</label>}
+    </>}
+    <label>Motivo<textarea name="reason" rows={2} required minLength={3} maxLength={300} placeholder="Cliente desistiu da compra" /></label>
+  </ModalForm>;
 }
 
 function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
@@ -197,6 +236,7 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
       ]))} />
     <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
       {seeCosts && sale.result && sale.status !== 'CANCELED' && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
+    {sale.installments.length > 0 && <InstallmentTable rows={sale.installments} />}
   </div>;
 }
 
@@ -209,6 +249,7 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
   const [paymentId, setPaymentId] = useState(sale?.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => sale?.customFee ? sale.feePercent : '');
   const [notes, setNotes] = useState(sale?.notes ?? '');
+  const [plan, setPlan] = useState<PlanRow[]>(() => (sale?.installments ?? []).map((row, key) => ({ key, dueDate: row.dueDate, amount: row.amount })));
   const closePanel = useClosePanel();
   // What this draft holds counts as free for it, and a product it holds stays listed even if nothing else is left.
   const held = (productId: string) => number(sale?.items.find(item => item.productId === productId)?.quantity ?? '0');
@@ -224,17 +265,21 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
   }))];
   const kitOptions = kits.map(kit => ({ id: kit.id, sku: kit.sku, name: kit.name, symbol: 'kit', salePrice: null }));
   const estimate = saleEstimate([...rows, ...kitRows], discount, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const total = totalCents([...rows, ...kitRows], discount);
   const cost = rows.reduce((sum, row) => sum + number(row.quantity) * number(products.find(item => item.id === row.productId)?.currentCost ?? '0'), 0)
     + kitRows.reduce((sum, row) => sum + number(row.quantity) * number(kits.find(item => item.id === row.productId)?.currentCost ?? '0'), 0);
   if (!sale && !view.products.length && !view.kits.length) return <div className="info">Nenhum produto ativo tem saldo no estoque para vender.</div>;
   return <Form label={sale ? 'Salvar alterações' : 'Salvar rascunho'} cancel="Cancelar" action={async values => {
     const field = (name: string) => String(values.get(name) ?? '');
     if (!rows.length && !kitRows.length) throw new Error('Inclua ao menos um produto ou kit.');
+    const problem = planProblem(plan, total);
+    if (problem) throw new Error(problem);
     await api('sales' + (sale ? '/' + sale.id : ''), {
       customerName: field('customerName'), customerContact: field('customerContact'), notes,
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({ productId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
       kits: kitRows.map(row => ({ kitId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
+      installments: plan.map(row => ({ dueDate: row.dueDate, amount: row.amount.trim().replace(',', '.') })),
       ...(sale ? { updatedAt: sale.updatedAt } : {}),
     }, sale ? 'PATCH' : 'POST');
     await done(sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
@@ -282,5 +327,6 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
       {seeCosts && estimate && cost > 0 && <p className="hint">Custo de hoje {brl(cost)} · lucro estimado {brl(Number(estimate.net) - cost)}</p>}
       <label>Observação interna<input name="notes" maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
     </FoldableBlock>
+    <InstallmentPlan rows={plan} setRows={setPlan} total={total} />
   </Form>;
 }

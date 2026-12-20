@@ -16,7 +16,7 @@ import { reservations } from '../stock/reservations';
 import { StockService } from '../stock/stock';
 import { repeatedProduct, saleActions, SaleAction, saleBlock, saleStatusNames } from './rules';
 import { brazilToday, centsField, dayField, dayOf, installmentLabel, planBlock, storedDay, titleState } from '../receivables/rules';
-import { openTitles } from '../receivables/titles';
+import { openTitles, reverseTitles } from '../receivables/titles';
 
 export const saleBody = z.object({
   customerName: nameField,
@@ -38,7 +38,11 @@ const concludeBody = z.object({
   receive: z.array(z.number().int().min(1).max(60)).max(60).default([]),
   receivedAt: dayField.refine(day => day <= brazilToday(), 'A data do recebimento não pode estar no futuro').optional(),
 });
-const cancelBody = z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento').max(300) });
+const cancelBody = z.object({
+  reason: z.string().trim().min(3, 'Informe o motivo do cancelamento').max(300),
+  /** Undoes the receipts together with the sale, after the panel showed them. */
+  reverseReceipts: z.boolean().default(false),
+});
 
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
 const listFields = z.object({
@@ -328,17 +332,18 @@ export class SaleService {
    * Brings every piece back at the cost frozen when it left, without touching the average, as the other non-purchase entries.
    * The original outputs stay in the history, and the sale keeps its values as they were.
    */
-  cancel(id: string, reason: string, userId: string, seeCosts: boolean) {
+  cancel(id: string, { reason, reverseReceipts }: z.infer<typeof cancelBody>, userId: string, seeCosts: boolean) {
     auditContext({ Motivo: reason });
     return serial(this.db, async tx => {
       const sale = await this.load(tx, id, 'cancel');
       const received = sale.installments.filter(row => row.receivedAt);
-      if (received.length) {
+      if (received.length && !reverseReceipts) {
         throw new ConflictException('A venda tem recebimentos nas parcelas ' + received.map(installmentLabel).join(', ') + '. Estorne-os antes de cancelar.');
       }
       // An inactive item receives no movement, so it has to come back to the lists before its pieces do.
       const inactive = [...sale.items.map(item => item.product), ...sale.kits.flatMap(kit => kit.components.map(part => part.product))].find(product => !product.active);
       if (inactive) throw new ConflictException('O produto ' + inactive.sku + ' está inativo. Reative-o para cancelar a venda.');
+      if (received.length) auditContext({ 'Recebimentos estornados': await reverseTitles(tx, id, sale.installments) });
       const label = 'Cancelamento da venda #' + sale.number + ': ' + reason;
       const back = async (productId: string, quantity: Prisma.Decimal, unitCost: Prisma.Decimal | null, kitId?: string) => {
         const product = await tx.product.findUniqueOrThrow({ where: { id: productId } });
@@ -408,7 +413,11 @@ export class SaleController {
   @Post(':id/cancel')
   @HttpCode(200)
   cancel(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.sales.cancel(parse(idField, id), parse(cancelBody, body).reason, request.identity.id, seesCosts(request));
+    const data = parse(cancelBody, body);
+    if (data.reverseReceipts && !canAccess(request.identity.permissions, 'finance:operate')) {
+      throw new ForbiddenException('Seu perfil não estorna recebimentos. Peça o acesso de operação em Financeiro.');
+    }
+    return this.sales.cancel(parse(idField, id), data, request.identity.id, seesCosts(request));
   }
 
   @Require('sales:operate')

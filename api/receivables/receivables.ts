@@ -25,7 +25,7 @@ export const receiptBody = z.object({
 const dueBody = z.object({ dueDate: dayField });
 
 const titleInclude = {
-  sale: { select: { id: true, number: true, status: true, customerName: true, paymentMethodId: true } },
+  sale: { select: { id: true, number: true, status: true, customerName: true, paymentMethodId: true, paymentMethod: { select: { name: true } } } },
   paymentMethod: { select: { name: true } }, receivedBy: { select: { name: true } },
 } as const;
 type LoadedTitle = Prisma.SaleInstallmentGetPayload<{ include: typeof titleInclude }>;
@@ -43,7 +43,7 @@ function presentTitle(row: LoadedTitle, today: string) {
     id: row.id, label: installmentLabel(row), number: row.number, sub: row.sub, dueDate: dayOf(row.dueDate), amount: row.amount,
     receivedAt: row.receivedAt && dayOf(row.receivedAt), receivedAmount: row.receivedAmount, paymentName: row.paymentMethod?.name ?? null,
     receivedByName: row.receivedBy?.name ?? null, state: titleState(row, today), stateName: titleStateNames[titleState(row, today)],
-    sale: { id: row.sale.id, number: row.sale.number, customerName: row.sale.customerName, paymentMethodId: row.sale.paymentMethodId },
+    sale: { id: row.sale.id, number: row.sale.number, customerName: row.sale.customerName, paymentMethodId: row.sale.paymentMethodId, paymentName: row.sale.paymentMethod?.name ?? null },
   };
 }
 

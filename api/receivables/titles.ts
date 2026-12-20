@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { owed, storedDay } from './rules';
+import { dayOf, installmentLabel, owed, storedDay } from './rules';
 
 type Opening = {
   sale: { id: string; paymentMethodId: string | null; installments: { id: string; number: number; amount: Prisma.Decimal }[] };
@@ -26,4 +26,14 @@ export async function openTitles(tx: Prisma.TransactionClient, { sale, total, to
     });
   }
   return chosen;
+}
+
+type Received = { number: number; sub: number; receivedAt: Date | null; receivedAmount: Prisma.Decimal | null };
+
+/** Undoes every receipt of a sale at once: the parts opened by partial receipts go away and each installment is whole again. */
+export async function reverseTitles(tx: Prisma.TransactionClient, saleId: string, titles: Received[]) {
+  await tx.saleInstallment.deleteMany({ where: { saleId, sub: { gt: 0 } } });
+  await tx.saleInstallment.updateMany({ where: { saleId }, data: { receivedAt: null, receivedAmount: null, paymentMethodId: null, receivedById: null } });
+  return titles.filter(row => row.receivedAt && row.receivedAmount)
+    .map(row => installmentLabel(row) + ': ' + row.receivedAmount!.toFixed(2) + ' em ' + dayOf(row.receivedAt!));
 }

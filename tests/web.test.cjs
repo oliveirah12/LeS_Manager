@@ -678,3 +678,43 @@ test('the pieces to produce are the quantity minus the pieces from stock, withou
   assert.equal(subtractQuantities('5', '6'), null);
   assert.equal(subtractQuantities('5', 'abc'), null);
 });
+
+test('the installments split the total to the cent and follow the calendar', () => {
+  const { monthsLater, splitInstallments, toCents, totalCents } = load('../web/format.ts', __filename);
+  assert.deepEqual(splitInstallments(10000, 3, '2027-01-31'), [
+    { dueDate: '2027-01-31', amount: '33.34' }, { dueDate: '2027-02-28', amount: '33.33' }, { dueDate: '2027-03-31', amount: '33.33' },
+  ]);
+  assert.equal(monthsLater('2026-12-19', 1), '2027-01-19');
+  assert.deepEqual(['10', '10,5', '0.07', '1,234', 'abc', ''].map(toCents), [1000, 1050, 7, null, null, null]);
+  // Floating point would round 1.005 down.
+  assert.equal(totalCents([{ quantity: '1', salePrice: '1,005' }], ''), 101);
+  assert.equal(totalCents([{ quantity: '3', salePrice: '19.9' }, { quantity: '', salePrice: '5' }], '10'), 5373);
+});
+
+test('the total in cents matches what the API charges', () => {
+  const { totalCents } = load('../web/format.ts', __filename);
+  const { orderSale } = require('../dist/api/production/sale.js');
+  const { owed } = require('../dist/api/receivables/rules.js');
+  const d = value => new Prisma.Decimal(value);
+  for (const [quantity, salePrice, discount] of [['3', '33.333', '7.5'], ['0.333', '9.99', '0'], ['7', '0.715', '33.33'], ['1', '2.675', '0']]) {
+    const sale = orderSale([{ quantity: d(quantity), salePrice: d(salePrice) }], d(discount), d('0'));
+    assert.equal(totalCents([{ quantity, salePrice }], discount), owed(sale.total).times(100).toNumber(), quantity + ' x ' + salePrice);
+  }
+});
+
+test('a plan that does not close the total is explained', () => {
+  const { planProblem } = load('../web/installments.tsx', __filename);
+  const row = amount => ({ key: 0, dueDate: '2027-01-10', amount });
+  assert.equal(planProblem([], 100), null);
+  assert.equal(planProblem([row('0,40'), row('0.60')], 100), null);
+  assert.match(planProblem([row('0.40')], 100), /somam/);
+  assert.match(planProblem([row('')], 100), /valor de cada parcela/);
+});
+
+test('the conclusion shows the plan, or one installment due today', () => {
+  const { titlesToOpen } = load('../web/installments.tsx', __filename);
+  const plan = [{ number: 1, dueDate: '2027-01-10', amount: '40' }, { number: 2, dueDate: '2027-02-10', amount: '60' }];
+  assert.deepEqual(titlesToOpen(plan, 10000, '2026-12-19'), plan);
+  assert.deepEqual(titlesToOpen([], 3333, '2026-12-19'), [{ number: 1, dueDate: '2026-12-19', amount: '33.33' }]);
+  assert.deepEqual(titlesToOpen([], 0, '2026-12-19'), []);
+});

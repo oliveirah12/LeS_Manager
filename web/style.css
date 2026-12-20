@@ -185,6 +185,10 @@ details.form-block[open] > summary svg { transform: rotate(180deg); }
   transition: background-color var(--fast), color var(--fast), box-shadow var(--fast);
 }
 .segmented button[aria-pressed='true'], .segmented button[aria-selected='true'] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+@media (max-width: 480px) {
+  .segmented { max-width: 100%; overflow-x: auto; }
+  .segmented button { padding: 0 8px; }
+}
 .choice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 8px; }
 .choice-grid button {
   height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 500;

@@ -22,6 +22,7 @@ import { PurchaseDocuments } from './purchase-documents';
 import { Purchases } from './purchases';
 import { InstallApp } from './pwa';
 import { Quotes } from './quotes';
+import { Receivables } from './receivables';
 import { Sales } from './sales';
 import { referenceKinds, RegistrationPage, Registrations } from './registrations';
 import { Stock } from './stock';
@@ -43,7 +44,7 @@ const groups = [
     { id: 'products', label: 'Produtos' }, { id: 'inputs', label: 'Insumos' }, { id: 'kits', label: 'Kits' },
   ] },
   { id: 'finance', label: 'Financeiro', icon: Wallet, section: 'ops', permission: 'finance:view', pages: [
-    { id: 'balance', label: 'Saldo' }, { id: 'statement', label: 'Extrato' }, { id: 'reconciliation', label: 'Conciliação' }, { id: 'integration', label: 'Integração' },
+    { id: 'balance', label: 'Saldo' }, { id: 'receivables', label: 'A receber' }, { id: 'statement', label: 'Extrato' }, { id: 'reconciliation', label: 'Conciliação' }, { id: 'integration', label: 'Integração' },
   ] },
   { id: 'registrations', label: 'Cadastros', icon: Layers, section: 'admin', permission: 'registrations:view', pages: [
     { id: 'register-catalog', label: 'Produtos' }, { id: 'register-classification', label: 'Classificação' }, { id: 'register-commercial', label: 'Comercial' },
@@ -95,6 +96,7 @@ const pageDescriptions: Record<Page, string> = {
   purchases: 'Lance compras com vários itens, custos adicionais e rateio.',
   'purchase-documents': 'Encontre e baixe as notas, recibos e comprovantes das compras.',
   balance: 'Saldo da conta bancária na última sincronização.', statement: 'Transações bancárias por período.',
+  receivables: 'Parcelas das vendas concluídas: receba, estorne e acompanhe os vencimentos.',
   reconciliation: 'Confira os lançamentos do banco com as referências internas.',
   integration: 'Credenciais e certificado usados para ler o saldo e o extrato.',
   quotes: 'Propostas para clientes, com PDF e aprovação que gera a ordem de produção.',
@@ -109,7 +111,7 @@ const pageDescriptions: Record<Page, string> = {
 const paths = {
   home: '', products: 'catalogo/produtos', inputs: 'catalogo/insumos', kits: 'catalogo/kits',
   stock: 'estoque', purchases: 'compras', 'purchase-documents': 'compras/documentos',
-  balance: 'financeiro/saldo', statement: 'financeiro/extrato', reconciliation: 'financeiro/conciliacao', integration: 'financeiro/integracao',
+  balance: 'financeiro/saldo', receivables: 'financeiro/a-receber', statement: 'financeiro/extrato', reconciliation: 'financeiro/conciliacao', integration: 'financeiro/integracao',
   quotes: 'orcamentos', sales: 'vendas', 'production-orders': 'producao/ordens', printers: 'producao/impressoras',
   audit: 'auditoria', admin: 'acessos/usuarios', 'admin-account': 'acessos/minha-conta', account: 'conta',
   ...Object.fromEntries(Object.entries(sections).flatMap(([id, section]) => [
@@ -336,11 +338,12 @@ function App() {
     {page === 'purchases' && <Purchases edit={can('purchases:operate')} />}
     {page === 'purchase-documents' && <PurchaseDocuments edit={can('purchases:operate')} />}
     {page === 'stock' && <Stock edit={can('stock:operate')} importInitial={can('stock:operate') && can('catalog:operate')} />}
+    {page === 'receivables' && <Receivables edit={can('finance:operate')} />}
     {(page === 'balance' || page === 'statement' || page === 'reconciliation' || page === 'integration') &&
       <Finance key={page} page={page} edit={can('finance:operate')} admin={admin} openStatement={() => navigate('statement')}
         openIntegration={() => navigate('integration')} />}
     {page === 'quotes' && <Quotes edit={can('quotes:operate')} approve={can('production:operate')} seeCosts={can('stock:view')} />}
-    {page === 'sales' && <Sales edit={can('sales:operate')} cancel={can('sales:cancel')} seeCosts={can('stock:view')} />}
+    {page === 'sales' && <Sales edit={can('sales:operate')} cancel={can('sales:cancel')} receive={can('finance:operate')} seeCosts={can('stock:view')} />}
     {page === 'production-orders' && <ProductionOrders edit={can('production:operate')} correct={can('production:correct')} seeCosts={can('stock:view')} importQuotes={can('quotes:operate')} />}
     {page === 'printers' && <Printers edit={can('production:operate')} />}
     {page === 'admin' && <Administration onUserChanged={async id => { if (id === identity.id) await signIn(); }} />}
