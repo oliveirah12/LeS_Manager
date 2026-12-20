@@ -1,6 +1,17 @@
 import { Prisma } from '@prisma/client';
 
 /**
+ * The sales that hold pieces by themselves: drafts, and concluded ones still waiting to deliver. While the order of a sale
+ * is open, the order holds its pieces, and counting the sale too would hold them twice.
+ */
+const holdingSale = {
+  AND: [
+    { OR: [{ status: 'DRAFT' }, { status: 'DONE', deliveredAt: null }] },
+    { OR: [{ productionOrderId: null }, { productionOrder: { status: { in: ['DONE', 'CANCELED'] } } }] },
+  ],
+} satisfies Prisma.SaleWhereInput;
+
+/**
  * What the running prints hold of each product: the inputs their open plates still need, and the good pieces of their
  * ended plates, which wait in stock for the order to end, and the pieces of draft sales. Operational outputs never take what is held.
  * A finishing order or a concluding sale leaves its own reservation out.
@@ -23,9 +34,9 @@ export async function reservations(db: Prisma.TransactionClient, { productIds, e
     by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), lost: { not: null }, slot: { finishedAt: { not: null }, order } },
     _sum: { quantity: true, lost: true },
   });
-  const draft = { status: 'DRAFT' as const, ...(exceptSaleId ? { id: { not: exceptSaleId } } : {}) };
+  const draft = { ...holdingSale, ...(exceptSaleId ? { id: { not: exceptSaleId } } : {}) };
   const sold = await db.saleItem.groupBy({
-    by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), sale: draft }, _sum: { quantity: true },
+    by: ['productId'], where: { ...(productIds ? { productId: { in: productIds } } : {}), sale: draft }, _sum: { quantity: true, short: true },
   });
   // A kit of a draft holds its components as they were when the draft was saved.
   const kitted = await db.saleKitComponent.groupBy({
@@ -36,16 +47,17 @@ export async function reservations(db: Prisma.TransactionClient, { productIds, e
   for (const row of inputs) add(row.inputId, (row._sum.planned ?? zero).minus(row._sum.released ?? zero));
   for (const row of pieces) add(row.productId, (row._sum.quantity ?? zero).minus(row._sum.lost ?? zero));
   for (const row of stocked) add(row.productId, row._sum.fromStock ?? zero);
-  for (const row of [...sold, ...kitted]) add(row.productId, row._sum.quantity ?? zero);
+  for (const row of sold) add(row.productId, (row._sum.quantity ?? zero).minus(row._sum.short ?? zero));
+  for (const row of kitted) add(row.productId, row._sum.quantity ?? zero);
   return (id: string) => held.get(id) ?? zero;
 }
 
-/** The pieces each draft sale holds, by product, so the stock shows which sale is holding them. */
+/** The pieces each open sale holds, by product, so the stock shows which sale is holding them. */
 export async function draftSales(db: Prisma.TransactionClient) {
   const sale = { select: { id: true, number: true } } as const;
   const [items, parts] = await Promise.all([
-    db.saleItem.findMany({ where: { sale: { status: 'DRAFT' } }, select: { productId: true, quantity: true, sale } }),
-    db.saleKitComponent.findMany({ where: { saleKit: { sale: { status: 'DRAFT' } } }, select: { productId: true, quantity: true, saleKit: { select: { sale } } } }),
+    db.saleItem.findMany({ where: { sale: holdingSale }, select: { productId: true, quantity: true, short: true, sale } }),
+    db.saleKitComponent.findMany({ where: { saleKit: { sale: holdingSale } }, select: { productId: true, quantity: true, saleKit: { select: { sale } } } }),
   ]);
   const byProduct = new Map<string, { saleId: string; number: number; quantity: Prisma.Decimal }[]>();
   const add = (productId: string, held: { id: string; number: number }, quantity: Prisma.Decimal) => {
@@ -54,7 +66,7 @@ export async function draftSales(db: Prisma.TransactionClient) {
     if (found) found.quantity = found.quantity.plus(quantity);
     else byProduct.set(productId, [...sales, { saleId: held.id, number: held.number, quantity }].sort((a, b) => a.number - b.number));
   };
-  for (const row of items) add(row.productId, row.sale, row.quantity);
+  for (const row of items) if (row.quantity.gt(row.short)) add(row.productId, row.sale, row.quantity.minus(row.short));
   for (const row of parts) add(row.productId, row.saleKit.sale, row.quantity);
   return (id: string) => byProduct.get(id) ?? [];
 }

@@ -74,11 +74,11 @@ class PurchasesModule {}
 @Module({ imports: [FilesModule], controllers: [CompanyController, CostItemController], providers: [CompanyService, CostItemService], exports: [CompanyService] })
 class RegistrationsModule {}
 
-@Module({ imports: [ProductionModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })
-class QuotesModule {}
-
-@Module({ imports: [StockModule], controllers: [SaleController, ReceivableController], providers: [SaleService, ReceivableService] })
+@Module({ imports: [StockModule], controllers: [SaleController, ReceivableController], providers: [SaleService, ReceivableService], exports: [SaleService] })
 class SalesModule {}
+
+@Module({ imports: [ProductionModule, SalesModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })
+class QuotesModule {}
 
 @Module({ controllers: [AuditController], providers: [AuditRetention] })
 class AuditModule {}

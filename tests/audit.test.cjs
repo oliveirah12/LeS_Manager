@@ -67,7 +67,7 @@ test('production routes require the production permission', () => {
   }
 });
 
-test('quote routes read with quotes:view, write with quotes:operate, and approving or drafting an order also needs production:operate', () => {
+test('quote routes read with quotes:view, write with quotes:operate, and drafting an order also needs production:operate', () => {
   const controller = require('../dist/api/quotes/quotes.js').QuoteController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
   assert.equal(routes.length, 12);
@@ -77,8 +77,8 @@ test('quote routes read with quotes:view, write with quotes:operate, and approvi
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
-    // The order draft only reads, but creating that order approves the quotes.
-    const expected = name === 'approve' || name === 'importDraft' ? ['quotes:operate', 'production:operate'] : reads ? ['quotes:view'] : ['quotes:operate'];
+    // The order draft only reads, but creating that order approves the quotes. An approval checks the module of what it opens.
+    const expected = name === 'importDraft' ? ['quotes:operate', 'production:operate'] : reads ? ['quotes:view'] : ['quotes:operate'];
     assert.deepEqual(Reflect.getMetadata('permissions', handler), expected, name);
     assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
   }
@@ -88,8 +88,8 @@ test('quote routes read with quotes:view, write with quotes:operate, and approvi
 test('sale routes read with sales:view and write with sales:operate, each with its own label', () => {
   const controller = require('../dist/api/sales/sales.js').SaleController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 6);
-  const labels = { create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda', cancel: 'Cancelar venda' };
+  assert.equal(routes.length, 7);
+  const labels = { deliver: 'Dar baixa da venda', create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda', cancel: 'Cancelar venda' };
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;

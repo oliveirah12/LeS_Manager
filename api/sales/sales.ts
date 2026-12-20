@@ -16,6 +16,7 @@ import { reservations } from '../stock/reservations';
 import { StockService } from '../stock/stock';
 import { repeatedProduct, saleActions, SaleAction, saleBlock, saleStatusNames } from './rules';
 import { brazilToday, centsField, dayField, dayOf, installmentLabel, planBlock, storedDay, titleState } from '../receivables/rules';
+import { deliver } from './delivery';
 import { openTitles, reverseTitles } from '../receivables/titles';
 
 export const saleBody = z.object({
@@ -58,6 +59,10 @@ const saleProduct = { select: { id: true, sku: true, name: true, active: true, c
 const saleInclude = {
   paymentMethod: true, user: { select: { name: true } }, canceledBy: { select: { name: true } },
   installments: { orderBy: [{ number: 'asc' }, { sub: 'asc' }] as Prisma.SaleInstallmentOrderByWithRelationInput[], include: { paymentMethod: { select: { name: true } }, receivedBy: { select: { name: true } } } },
+  quote: { select: { id: true, number: true } },
+  productionOrder: { select: {
+    id: true, number: true, status: true, items: { select: { productId: true, good: true, fromStock: true, totalCost: true, stockUnitCost: true } },
+  } },
   items: { orderBy: { productId: 'asc' }, include: { product: saleProduct } },
   kits: {
     orderBy: { kitId: 'asc' },
@@ -68,15 +73,30 @@ type LoadedSale = Prisma.SaleGetPayload<{ include: typeof saleInclude }>;
 
 /** A draft follows the payment method; concluding freezes the fee in the sale. */
 const saleFee = (sale: LoadedSale) => sale.feePercent ?? sale.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
-/** A draft is valued at today's average; a concluded sale keeps the cost frozen when it left stock. */
-const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) => (sale.status === 'DRAFT' ? item.product.currentCost : item.unitCost) ?? new Prisma.Decimal(0);
+const orderOpen = (sale: LoadedSale) => sale.productionOrder?.status === 'PLANNED' || sale.productionOrder?.status === 'PRINTING';
+const progress = (sale: LoadedSale) => ({ orderOpen: orderOpen(sale), waiting: sale.status === 'DONE' && !sale.deliveredAt });
+/** What one piece cost the order that made it, its losses and the pieces it took from stock included. Null for other products. */
+function madeCost(sale: LoadedSale, productId: string) {
+  const row = sale.productionOrder?.status === 'DONE' ? sale.productionOrder.items.find(item => item.productId === productId) : undefined;
+  const pieces = row && (row.good ?? new Prisma.Decimal(0)).plus(row.fromStock);
+  if (!pieces?.gt(0)) return null;
+  return (row!.totalCost ?? new Prisma.Decimal(0)).plus(row!.fromStock.times(row!.stockUnitCost ?? 0)).div(pieces);
+}
+/**
+ * A sale made to order costs what its order cost, so a correction of the order reaches it. The others are valued at today's
+ * average until the pieces leave, and then at the average frozen at that moment.
+ */
+const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) =>
+  madeCost(sale, item.productId) ?? (sale.deliveredAt ? item.unitCost : item.product.currentCost) ?? new Prisma.Decimal(0);
 
 type LoadedKit = LoadedSale['kits'][number];
 /** What a kit line costs: the components' averages frozen at the conclusion, or today's averages while it is a draft. */
 const kitLineCost = (sale: LoadedSale, kit: LoadedKit) => sumValues(kit.components.map(part =>
-  part.quantity.times((sale.status === 'DRAFT' ? part.product.currentCost : part.unitCost) ?? 0))).toDecimalPlaces(12);
+  part.quantity.times((sale.deliveredAt ? part.unitCost : part.product.currentCost) ?? 0))).toDecimalPlaces(12);
 
-function presentSale(sale: LoadedSale, seeCosts: boolean) {
+function presentSale(sale: LoadedSale, viewsCosts: boolean) {
+  // The cost of pieces still being made is only known when their order ends, and a sale canceled before delivering never had one.
+  const seeCosts = viewsCosts && !orderOpen(sale) && (sale.status !== 'CANCELED' || sale.deliveredAt !== null);
   const values = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!;
   const cost = sumValues([
     ...sale.items.map(item => item.quantity.times(itemCost(sale, item))), ...sale.kits.map(kit => kitLineCost(sale, kit)),
@@ -88,9 +108,11 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
     feePercent: saleFee(sale), customFee: sale.feePercent !== null,
     createdAt: sale.createdAt, updatedAt: sale.updatedAt, concludedAt: sale.concludedAt, userName: sale.user.name,
     canceledAt: sale.canceledAt, cancelReason: sale.cancelReason, canceledByName: sale.canceledBy?.name ?? null,
+    quote: sale.quote, order: sale.productionOrder && { id: sale.productionOrder.id, number: sale.productionOrder.number, status: sale.productionOrder.status },
+    deliveredAt: sale.deliveredAt, waitingDelivery: progress(sale).waiting,
     items: sale.items.map(item => ({
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
-      quantity: item.quantity, salePrice: item.salePrice, ...(seeCosts ? { unitCost: itemCost(sale, item) } : {}),
+      quantity: item.quantity, short: item.short, salePrice: item.salePrice, ...(seeCosts ? { unitCost: itemCost(sale, item).toDecimalPlaces(12) } : {}),
     })),
     kits: sale.kits.map(kit => ({
       kitId: kit.kitId, sku: kit.kit.sku, name: kit.kit.name, quantity: kit.quantity, salePrice: kit.salePrice, ...(seeCosts ? { unitCost: kitLineCost(sale, kit).div(kit.quantity).toDecimalPlaces(12) } : {}),
@@ -104,13 +126,13 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
     })),
     received: sumValues(sale.installments.map(row => row.receivedAmount ?? new Prisma.Decimal(0))),
     ...(seeCosts ? { cost, result: saleResult(values, cost) } : {}),
-    actions: saleActions(sale.status),
+    actions: saleActions(sale.status, progress(sale)),
   };
 }
 
 /** Readable values for the audit, so a change shows what the user saw. */
 const saleAudit = (sale: LoadedSale) => ({
-  Cliente: sale.customerName, Contato: sale.customerContact, Observações: sale.notes,
+  Cliente: sale.customerName, Contato: sale.customerContact, Observações: sale.notes, 'Ordem de produção': sale.productionOrder?.number ?? null,
   Produtos: sale.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   Kits: sale.kits.map(kit => kit.kit.sku + ' × ' + kit.quantity.toFixed() + ' · preço ' + kit.salePrice.toFixed()
     + ' (' + kit.components.map(part => part.product.sku + ' × ' + part.quantity.toFixed()).join(', ') + ')').sort(),
@@ -182,7 +204,7 @@ export class SaleService {
     const sale = await tx.sale.findUnique({ where: { id }, include: saleInclude });
     if (!sale) throw new NotFoundException('Venda não encontrada.');
     auditContext({ Venda: '#' + sale.number });
-    const block = saleBlock(sale.status, action);
+    const block = saleBlock(sale.status, action, progress(sale));
     if (block) throw new ConflictException(block);
     return sale;
   }
@@ -259,17 +281,34 @@ export class SaleService {
     return loaded;
   }
 
+  /**
+   * Opens a draft inside the caller's transaction, so an approved quote and its sale are saved together or not at all.
+   * The pieces of a sale made to order are held by the order, so only the others need a free balance.
+   */
+  async createIn(tx: Prisma.TransactionClient, data: SaleData, userId: string, productionOrderId: string | null = null) {
+    const kits = productionOrderId ? [] : await this.requireLines(tx, data);
+    await this.requirePayment(tx, data.paymentMethodId);
+    const sale = await this.plan(tx, await tx.sale.create({
+      data: { ...this.values(data), userId, productionOrderId, items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
+    }), data.installments);
+    auditContext({ Venda: '#' + sale.number });
+    return sale;
+  }
+
   create(data: SaleData, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
-      const kits = await this.requireLines(tx, data);
-      await this.requirePayment(tx, data.paymentMethodId);
-      const sale = await this.plan(tx, await tx.sale.create({
-        data: { ...this.values(data), userId, items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
-      }), data.installments);
-      auditContext({ Venda: '#' + sale.number });
+      const sale = await this.createIn(tx, data, userId);
       auditChange(null, saleAudit(sale));
       return presentSale(sale, seeCosts);
     });
+  }
+
+  /** While the order is open the sale follows its products and quantities, and only prices and conditions change here. */
+  private requireOrderLines(sale: LoadedSale, data: SaleData) {
+    const same = !data.kits.length && data.items.length === sale.items.length
+      && data.items.every(item => sale.items.find(row => row.productId === item.productId)?.quantity.eq(item.quantity));
+    if (!same) throw new ConflictException('Os produtos e as quantidades desta venda seguem a ordem de produção #' + sale.productionOrder!.number + '. Altere-os na ordem.');
+    return [];
   }
 
   update(id: string, data: SaleData, seeCosts: boolean) {
@@ -278,12 +317,18 @@ export class SaleService {
       if (data.updatedAt && new Date(data.updatedAt).getTime() !== before.updatedAt.getTime()) {
         throw new ConflictException('Esta venda foi alterada depois que você a abriu. Abra-a de novo para editar.');
       }
-      const kits = await this.requireLines(tx, data, before);
+      const kits = orderOpen(before) ? this.requireOrderLines(before, data) : await this.requireLines(tx, data, before);
       await this.requirePayment(tx, data.paymentMethodId, before.paymentMethodId);
       await tx.saleItem.deleteMany({ where: { saleId: id } });
       await tx.saleKit.deleteMany({ where: { saleId: id } });
       const sale = await this.plan(tx, await tx.sale.update({
-        where: { id }, data: { ...this.values(data, before), items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
+        where: { id },
+        data: {
+          ...this.values(data, before), items: { create: data.items }, kits: { create: kits },
+          // Reviewed against the stock, a sale whose order was canceled is an ordinary draft from here on.
+          ...(before.productionOrder?.status === 'CANCELED' ? { productionOrderId: null } : {}),
+        },
+        include: saleInclude,
       }), data.installments);
       auditChange(saleAudit(before), saleAudit(sale));
       return presentSale(sale, seeCosts);
@@ -293,6 +338,7 @@ export class SaleService {
   /**
    * Takes every piece out of stock at once, freezing today's average as the cost of the sale. The average itself does not change.
    * The plan becomes the titles to receive, or a single one due today, and the chosen installments are received in full.
+   * While the order of the sale is open only the titles open, and the pieces leave when the order ends.
    */
   conclude(id: string, data: z.infer<typeof concludeBody>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
@@ -303,33 +349,25 @@ export class SaleService {
       if (block) throw new ConflictException(block + ' Edite a venda.');
       const received = await openTitles(tx, { sale, total, today, receive: data.receive, receivedAt: data.receivedAt ?? today, userId });
       if (received.length) auditContext({ 'Parcelas recebidas': received.map(String) });
-      const reason = 'Venda #' + sale.number;
-      for (const item of sale.items) {
-        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        await this.stock.record(tx, product, item.quantity.neg(), 'SALE_OUT', userId, reason, product.currentCost, undefined, undefined, id);
-        await tx.saleItem.update({ where: { saleId_productId: { saleId: id, productId: item.productId } }, data: { unitCost: product.currentCost } });
-      }
-      // Each component leaves with the kit's link, and one kit costs the frozen averages of what it took.
-      for (const kit of sale.kits) {
-        const costs: Prisma.Decimal[] = [];
-        for (const part of kit.components) {
-          const product = await tx.product.findUniqueOrThrow({ where: { id: part.productId } });
-          await this.stock.record(tx, product, part.quantity.neg(), 'SALE_OUT', userId, reason, product.currentCost, kit.kitId, undefined, id);
-          await tx.saleKitComponent.update({
-            where: { saleId_kitId_productId: { saleId: id, kitId: kit.kitId, productId: part.productId } }, data: { unitCost: product.currentCost },
-          });
-          costs.push(part.quantity.times(product.currentCost ?? 0));
-        }
-        await tx.saleKit.update({ where: { saleId_kitId: { saleId: id, kitId: kit.kitId } }, data: { unitCost: sumValues(costs).div(kit.quantity).toDecimalPlaces(12) } });
-      }
+      if (orderOpen(sale)) auditContext({ 'Baixa do estoque': 'Quando a ordem #' + sale.productionOrder!.number + ' terminar' });
+      else await deliver(tx, this.stock, sale, userId);
       const concluded = await tx.sale.update({ where: { id }, data: { status: 'DONE', concludedAt: new Date(), feePercent: saleFee(sale) }, include: saleInclude });
       auditChange({ Situação: saleStatusNames.DRAFT }, { Situação: saleStatusNames.DONE });
       return presentSale(concluded, seeCosts);
     });
   }
 
+  /** Takes out the pieces of a sale concluded before its order, once the stock has the ones that were missing. */
+  deliver(id: string, userId: string, seeCosts: boolean) {
+    return serial(this.db, async tx => {
+      await deliver(tx, this.stock, await this.load(tx, id, 'deliver'), userId);
+      return presentSale(await tx.sale.findUniqueOrThrow({ where: { id }, include: saleInclude }), seeCosts);
+    });
+  }
+
   /**
    * Brings every piece back at the cost frozen when it left, without touching the average, as the other non-purchase entries.
+   * A sale that never delivered has nothing to bring back.
    * The original outputs stay in the history, and the sale keeps its values as they were.
    */
   cancel(id: string, { reason, reverseReceipts }: z.infer<typeof cancelBody>, userId: string, seeCosts: boolean) {
@@ -341,7 +379,8 @@ export class SaleService {
         throw new ConflictException('A venda tem recebimentos nas parcelas ' + received.map(installmentLabel).join(', ') + '. Estorne-os antes de cancelar.');
       }
       // An inactive item receives no movement, so it has to come back to the lists before its pieces do.
-      const inactive = [...sale.items.map(item => item.product), ...sale.kits.flatMap(kit => kit.components.map(part => part.product))].find(product => !product.active);
+      const left = sale.deliveredAt ? sale : { items: [], kits: [] };
+      const inactive = [...left.items.map(item => item.product), ...left.kits.flatMap(kit => kit.components.map(part => part.product))].find(product => !product.active);
       if (inactive) throw new ConflictException('O produto ' + inactive.sku + ' está inativo. Reative-o para cancelar a venda.');
       if (received.length) auditContext({ 'Recebimentos estornados': await reverseTitles(tx, id, sale.installments) });
       const label = 'Cancelamento da venda #' + sale.number + ': ' + reason;
@@ -349,8 +388,8 @@ export class SaleService {
         const product = await tx.product.findUniqueOrThrow({ where: { id: productId } });
         await this.stock.record(tx, product, quantity, 'SALE_RETURN', userId, label, unitCost, kitId, undefined, id);
       };
-      for (const item of sale.items) await back(item.productId, item.quantity, item.unitCost);
-      for (const kit of sale.kits) for (const part of kit.components) await back(part.productId, part.quantity, part.unitCost, kit.kitId);
+      for (const item of left.items) await back(item.productId, item.quantity, item.unitCost);
+      for (const kit of left.kits) for (const part of kit.components) await back(part.productId, part.quantity, part.unitCost, kit.kitId);
       const canceled = await tx.sale.update({
         where: { id }, data: { status: 'CANCELED', canceledAt: new Date(), cancelReason: reason, canceledById: userId }, include: saleInclude,
       });
@@ -406,6 +445,12 @@ export class SaleController {
     }
     return this.sales.conclude(parse(idField, id), data, request.identity.id, seesCosts(request));
   }
+
+  @Require('sales:operate')
+  @Audit('Dar baixa da venda')
+  @Post(':id/deliver')
+  @HttpCode(200)
+  deliver(@Req() request: Authenticated, @Param('id') id: string) { return this.sales.deliver(parse(idField, id), request.identity.id, seesCosts(request)); }
 
   /** Canceling puts stock back, so it needs its own permission, which operating sales never grants. */
   @Require('sales:view', 'sales:cancel')

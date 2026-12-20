@@ -13,6 +13,7 @@ import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
 import { approveIntoOrder, importedRecipes } from '../quotes/import';
+import { followOrder, settleSale } from '../sales/delivery';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
@@ -86,6 +87,7 @@ export const orderInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } },
   slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } }, inputs: true } },
   expenses: { orderBy: { title: 'asc' } },
+  sale: { select: { id: true, number: true, status: true, deliveredAt: true } },
   items: {
     orderBy: { productId: 'asc' },
     include: {
@@ -157,6 +159,11 @@ const orderFee = (order: LoadedOrder) => order.feePercent ?? order.paymentMethod
 export const stockPiecesCost = (order: LoadedOrder) => sumValues(order.items.filter(item => item.fromStock.gt(0))
   .map(item => item.fromStock.times((order.status === 'DONE' ? item.stockUnitCost : item.product.currentCost) ?? 0))).toDecimalPlaces(12);
 
+/** A linked sale, even a canceled one, takes the revenue out of the order, so its pieces only leave through a sale. */
+function requireSaleShipment(order: LoadedOrder, data: Finish) {
+  if (data.shipOut && order.sale) throw new BadRequestException('As peças desta ordem saem do estoque pelo módulo de Vendas. Conclua a ordem sem a saída direta.');
+}
+
 /** Sale of an order: live until it finishes, then the frozen values. Profit and margin reveal the cost, so they need stock:view. */
 function presentSale(order: LoadedOrder, seeCosts: boolean, production: Prisma.Decimal | null) {
   const cost = production && production.plus(stockPiecesCost(order));
@@ -165,7 +172,8 @@ function presentSale(order: LoadedOrder, seeCosts: boolean, production: Prisma.D
     gross: order.saleGross, discount: order.saleDiscount!, total: order.saleTotal!, fee: order.saleFee!, net: order.saleNet!,
     partial: order.items.some(item => item.salePrice === null),
   };
-  const values = order.status === 'DONE' ? frozen() : order.status === 'CANCELED' ? null : live();
+  // The linked sale holds the revenue, so the order does not show a second one.
+  const values = order.sale ? null : order.status === 'DONE' ? frozen() : order.status === 'CANCELED' ? null : live();
   return {
     discountPercent: order.discountPercent, paymentMethodId: order.paymentMethodId, paymentName: order.paymentName ?? order.paymentMethod?.name ?? null,
     feePercent: orderFee(order), customFee: order.feePercent !== null,
@@ -196,6 +204,7 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
       ...(seeCosts ? { machineCost: slot.machineCost } : {}),
     })),
     sale: presentSale(order, seeCosts, estimatedCost ?? order.totalCost),
+    linkedSale: order.sale && { id: order.sale.id, number: order.sale.number, status: order.sale.status },
     expenses: currentExpenses(order).filter(row => row.source === 'MANUAL' || row.edited || row.value.gt(0)).map(row => ({
       id: row.id, source: row.source, inputId: row.inputId, title: row.title, value: row.value, edited: row.edited, suggested: row.suggested,
     })),
@@ -623,6 +632,7 @@ export class ProductionOrderService {
         },
         include: orderInclude,
       });
+      await followOrder(tx, updated);
       auditChange(planValues(order), planValues(updated));
       return presentOrder(updated, seeCosts);
     });
@@ -763,6 +773,7 @@ export class ProductionOrderService {
   /** The last plate ended: the order freezes the sum of its plates, its sale and its expenses. */
   private async conclude(tx: Prisma.TransactionClient, order: LoadedOrder, plate: PlateClosing, data: Finish, userId: string, seeCosts: boolean, ended: Record<string, unknown>) {
     const id = order.id;
+    requireSaleShipment(order, data);
     const total = orderClosing(order, plate);
     for (const line of total.lines) {
       await tx.productionConsumption.update({
@@ -791,7 +802,7 @@ export class ProductionOrderService {
     }
     const feePercent = orderFee(order);
     // Only good pieces and the ones from stock can be sold, so a loss lowers the sale of the order.
-    const sale = orderSale(total.items.map(item => {
+    const sale = order.sale ? null : orderSale(total.items.map(item => {
       const line = order.items.find(row => row.productId === item.productId)!;
       return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
     }), order.discountPercent, feePercent);
@@ -813,6 +824,7 @@ export class ProductionOrderService {
       },
       include: orderInclude,
     });
+    await settleSale(tx, this.stock, id, userId);
     return presentOrder(updated, seeCosts);
   }
 
@@ -884,7 +896,8 @@ export class ProductionOrderService {
       return { sku: product.sku, name: product.name, symbol: symbolOf(product) };
     };
     const feePercent = orderFee(order);
-    const sale = total && orderSale(total.items.map(item => {
+    if (total) requireSaleShipment(order, data);
+    const sale = total && !order.sale && orderSale(total.items.map(item => {
       const line = order.items.find(row => row.productId === item.productId)!;
       return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
     }), order.discountPercent, feePercent);
@@ -926,6 +939,7 @@ export class ProductionOrderService {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Esta ordem já foi encerrada.');
+      if (order.sale?.status === 'DONE') throw new ConflictException('A venda #' + order.sale.number + ' já foi concluída e espera estas peças. Cancele antes a venda.');
       const inputs = orderInputs(order);
       if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
       if (order.status === 'PLANNED' && data.inputs.some(row => row.used.gt(0))) throw new BadRequestException('Uma ordem planejada ainda não consumiu insumos.');
@@ -970,6 +984,7 @@ export class ProductionOrderService {
       const updated = await tx.productionOrder.update({
         where: { id }, data: { status: 'CANCELED', finishedAt: new Date(), totalCost, lossCost }, include: orderInclude,
       });
+      await settleSale(tx, this.stock, id, userId);
       return presentOrder(updated, seeCosts);
     });
   }

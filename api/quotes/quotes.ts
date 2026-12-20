@@ -19,6 +19,7 @@ import { allocateExtras, allocationNames, extraInputsField, requireExtras } from
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { plateContents, quoteSlotRows, quoteSlotsField, quoteSlotsOf, quoteSlotSummary, slotsMachineCost, slotValues } from '../production/slots';
 import { manualExpenses, minutesField, ProductionOrderService, RecipeProduct, recipeProductInclude, requireManufactured, requireRecipe, scheduleQuery } from '../production/orders';
+import { SaleService } from '../sales/sales';
 import { orderSale, saleFields, saleResult } from '../production/sale';
 import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, listFilter, nameField, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
@@ -68,7 +69,11 @@ export const quoteFields = z.object({
 });
 type QuoteData = z.infer<typeof quoteFields>;
 /** One start per plate, in order. `plannedStart` alone serves a quote with a single plate. */
-const approveFields = z.object({ plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional() });
+const approveFields = z.object({
+  /** SALE sells what stock already has, ORDER_SALE makes the pieces for a linked sale, and ORDER only makes them. */
+  mode: z.enum(['SALE', 'ORDER_SALE', 'ORDER']).default('ORDER'),
+  plannedStart: startField.optional(), starts: z.array(startField).min(1).max(20).optional(),
+});
 
 /** The quotes to bring into a new order, in the order they were picked. A repeated id counts once, as in any list filter. */
 const importQuery = z.object({ ids: listFilter(idField) }).transform(({ ids }) => ids ?? []).pipe(z.array(idField).min(1).max(20));
@@ -93,7 +98,7 @@ const quotedProduct = {
   },
 } as const;
 const quoteInclude = {
-  printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } },
+  printer: true, paymentMethod: true, user: { select: { name: true } }, productionOrder: { select: { id: true, number: true } }, sale: { select: { id: true, number: true } },
   expenses: { orderBy: { title: 'asc' } },
   items: {
     orderBy: { productId: 'asc' },
@@ -253,7 +258,7 @@ function presentQuote(quote: LoadedQuote, seeCosts: boolean, pricing: QuotePrici
       position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
       items: slot.items.map(item => ({ productId: item.productId, quantity: item.quantity })),
     })),
-    createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder,
+    createdAt: quote.createdAt, sentAt: quote.sentAt, decidedAt: quote.decidedAt, productionOrder: quote.productionOrder, saleLink: quote.sale,
     discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, paymentName: quote.paymentMethod?.name ?? null,
     feePercent: quoteFee(quote), customFee: quote.feePercent !== null,
     items: quote.items.map(item => ({
@@ -320,7 +325,7 @@ const quoteOrder = (sort: QuoteList['sort']): Prisma.QuoteOrderByWithRelationInp
 export class QuoteService {
   constructor(
     @Inject(Database) private db: Database, @Inject(ProductionOrderService) private orders: ProductionOrderService,
-    @Inject(CompanyService) private company: CompanyService, @Inject(FileService) private files: FileService,
+    @Inject(SaleService) private sales: SaleService, @Inject(CompanyService) private company: CompanyService, @Inject(FileService) private files: FileService,
   ) {}
 
   private async load(tx: Prisma.TransactionClient, id: string, action?: QuoteAction) {
@@ -527,30 +532,46 @@ export class QuoteService {
 
   /**
    * The planned order takes the quote's printer, time, items, brands, extra inputs, prices, margins, discount, payment and expenses.
-   * Both are saved in one transaction, so a busy printer or an inactive product leaves the quote as it was.
+   * A quote with the pieces ready skips it, so nothing is produced and the recipe, the plates and the expenses stay in the quote.
    */
-  approve(id: string, { plannedStart, starts }: z.infer<typeof approveFields>, userId: string, seeCosts: boolean) {
+  private orderFrom(tx: Prisma.TransactionClient, quote: LoadedQuote, chosen: Date[], userId: string) {
+    if (chosen.length !== quote.slots.length) throw new BadRequestException('Informe o início de cada placa.');
+    return this.orders.createIn(tx, {
+      slots: quote.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index], items: slot.items })),
+      notes: ('Orçamento #' + quote.number + ' · ' + quote.customerName).slice(0, 500),
+      discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, feePercent: quote.feePercent,
+      items: quote.items.map(item => ({
+        productId: item.productId, quantity: item.quantity.minus(item.fromStock), fromStock: item.fromStock, salePrice: item.salePrice, marginPercent: item.marginPercent,
+      })),
+      manualExpenses: quote.expenses.map(row => ({ title: row.title, value: row.value })),
+      // A recipe changed since then may have dropped a color, and its brand no longer matters.
+      colorBrands: brandsInUse(quote.items.map(item => item.product), quote.colorBrands).map(({ colorInputId, inputId }) => ({ colorInputId, inputId })),
+      extraInputs: quote.inputs.map(row => ({ inputId: row.inputId, quantity: row.quantity, allocation: row.allocation })),
+    }, userId, true, editedRecipes(quote));
+  }
+
+  /** The draft sale takes the customer, the pieces, the prices and the conditions. The installments are set in the sale. */
+  private saleFrom(tx: Prisma.TransactionClient, quote: LoadedQuote, userId: string, orderId: string | null) {
+    return this.sales.createIn(tx, {
+      customerName: quote.customerName, customerContact: quote.customerContact, notes: ('Orçamento #' + quote.number + ' · ' + quote.title).slice(0, 500),
+      discountPercent: quote.discountPercent, paymentMethodId: quote.paymentMethodId, feePercent: quote.feePercent,
+      items: quote.items.map(item => ({ productId: item.productId, quantity: item.quantity, salePrice: item.salePrice })), kits: [],
+    }, userId, orderId);
+  }
+
+  /** The quote, the order and the sale are saved in one transaction, so a busy printer or a missing piece leaves the quote as it was. */
+  approve(id: string, { mode, plannedStart, starts }: z.infer<typeof approveFields>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const before = await this.load(tx, id, 'approve');
-      const chosen = starts ?? (plannedStart ? [plannedStart] : []);
-      if (chosen.length !== before.slots.length) throw new BadRequestException('Informe o início de cada placa.');
-      const order = await this.orders.createIn(tx, {
-        slots: before.slots.map((slot, index) => ({ printerId: slot.printerId, minutes: slot.minutes, plannedStart: chosen[index], items: slot.items })),
-        notes: ('Orçamento #' + before.number + ' · ' + before.customerName).slice(0, 500),
-        discountPercent: before.discountPercent, paymentMethodId: before.paymentMethodId, feePercent: before.feePercent,
-        items: before.items.map(item => ({
-          productId: item.productId, quantity: item.quantity.minus(item.fromStock), fromStock: item.fromStock, salePrice: item.salePrice, marginPercent: item.marginPercent,
-        })),
-        manualExpenses: before.expenses.map(row => ({ title: row.title, value: row.value })),
-        // A recipe changed since then may have dropped a color, and its brand no longer matters.
-        colorBrands: brandsInUse(before.items.map(item => item.product), before.colorBrands).map(({ colorInputId, inputId }) => ({ colorInputId, inputId })),
-        extraInputs: before.inputs.map(row => ({ inputId: row.inputId, quantity: row.quantity, allocation: row.allocation })),
-      }, userId, true, editedRecipes(before));
+      const order = mode === 'SALE' ? null : await this.orderFrom(tx, before, starts ?? (plannedStart ? [plannedStart] : []), userId);
+      const sale = mode === 'ORDER' ? null : await this.saleFrom(tx, before, userId, order?.id ?? null);
       const quote = withRecipes(await tx.quote.update({
-        where: { id }, data: { status: 'APPROVED', decidedAt: new Date(), productionOrderId: order.id }, include: quoteInclude,
+        where: { id }, data: { status: 'APPROVED', decidedAt: new Date(), productionOrderId: order?.id ?? null, saleId: sale?.id ?? null }, include: quoteInclude,
       }));
       // The order describes itself in the same event; the quote's own keys come last so they win.
-      auditChange({ 'Situação': quoteStatusNames[before.status] }, { 'Situação': quoteStatusNames.APPROVED, 'Ordem de produção': order.number });
+      auditChange({ 'Situação': quoteStatusNames[before.status] }, {
+        'Situação': quoteStatusNames.APPROVED, ...(order ? { 'Ordem de produção': order.number } : {}), ...(sale ? { Venda: '#' + sale.number } : {}),
+      });
       return presentQuote(quote, seeCosts, await quotePricing(tx, [quote]));
     });
   }
@@ -659,13 +680,17 @@ export class QuoteController {
   @HttpCode(200)
   reject(@Req() request: Authenticated, @Param('id') id: string) { return this.quotes.reject(parse(idField, id), seesCosts(request)); }
 
-  /** Approving books the printer, so it also needs production:operate. */
-  @Require('quotes:operate', 'production:operate')
+  /** Approving opens an order, a sale or both, and each one needs the permission to operate its module. */
+  @Require('quotes:operate')
   @Audit('Aprovar orçamento')
   @Post(':id/approve')
   @HttpCode(200)
   approve(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.quotes.approve(parse(idField, id), parse(approveFields, body), request.identity.id, seesCosts(request));
+    const data = parse(approveFields, body);
+    const { permissions } = request.identity;
+    if (data.mode !== 'SALE' && !canAccess(permissions, 'production:operate')) throw new ForbiddenException('Seu perfil não cria ordens de produção.');
+    if (data.mode !== 'ORDER' && !canAccess(permissions, 'sales:operate')) throw new ForbiddenException('Seu perfil não cria vendas.');
+    return this.quotes.approve(parse(idField, id), data, request.identity.id, seesCosts(request));
   }
 
   /** Creating the order approves the quotes, so the draft needs the same permissions as an approval. */

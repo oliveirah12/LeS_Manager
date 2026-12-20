@@ -395,6 +395,8 @@ model ProductionOrder {
   items            ProductionItem[]
   movements        Movement[]
   quotes           Quote[]
+  /// The sale made to order with it. The sale then holds the revenue, and the order only the production cost.
+  sale             Sale?
   slots            ProductionSlot[]
   @@index([status])
   @@index([printerId])
@@ -436,6 +438,9 @@ model Quote {
   /// Set on approval. The quote is locked from then on. Several quotes may share one order.
   productionOrderId String?
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
+  /// The sale the approval opened, with or without an order.
+  saleId            String?       @unique
+  sale              Sale?         @relation(fields: [saleId], references: [id])
   items             QuoteItem[]
   expenses          QuoteExpense[]
   colorBrands       QuoteColorBrand[]
@@ -970,6 +975,12 @@ model Sale {
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
   concludedAt     DateTime?
+  /// When the pieces left stock. A sale concluded before its order ends is billed first and delivers when the order ends.
+  deliveredAt     DateTime?
+  /// The order that makes the pieces of this sale. While it is open it holds them, and the sale follows its lines.
+  productionOrderId String?       @unique
+  productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
+  quote             Quote?
   /// A concluded sale may be canceled with a reason. Its pieces come back and the original movements stay.
   canceledAt      DateTime?
   cancelReason    String?
@@ -992,6 +1003,8 @@ model SaleItem {
   quantity  Decimal  @db.Decimal(30, 12)
   salePrice Decimal  @db.Decimal(30, 12)
   unitCost  Decimal? @db.Decimal(30, 12)
+  /// Pieces missing in stock when the order of the sale ended. They are not held, since they do not exist.
+  short     Decimal  @default(0) @db.Decimal(30, 12)
   @@id([saleId, productId])
   @@index([productId])
 }

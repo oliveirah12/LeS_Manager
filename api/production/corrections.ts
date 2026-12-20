@@ -13,6 +13,7 @@ import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } f
 import { suggestedExpense } from './expenses';
 import { shiftedCost } from './plates';
 import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, soldPieces } from './orders';
+import { releaseSale, settleSale } from '../sales/delivery';
 import { orderSale, saleFields } from './sale';
 
 export const correctionFields = z.object({
@@ -129,8 +130,8 @@ export class ProductionCorrectionService {
       const current = state.get(entry.productId)!;
       const quantity = storedDecimal(current.quantity.plus(entry.quantity));
       if (quantity.lt(0)) throw new ConflictException('Saldo insuficiente para ' + product.sku + '.');
-      if (entry.quantity.lt(0) && quantity.lt(await this.stock.reservedBalance(tx, product.id))) {
-        throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento.');
+      if (entry.quantity.lt(0) && quantity.lt(await this.stock.reservedBalance(tx, product.id, undefined, order.sale?.id))) {
+        throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento ou uma venda.');
       }
       const cost = entry.kind === 'PRODUCTION_ADJUST_IN' && entry.unitCost !== null
         ? storedDecimal(averageCost(current.quantity, current.cost, entry.quantity, entry.unitCost)) : current.cost;
@@ -250,7 +251,7 @@ export class ProductionCorrectionService {
     }
     // A typed fee wins. Clearing it or changing the method follows the method, and otherwise the frozen fee stays.
     const feePercent = data.feePercent ?? (data.feePercent === null || changedMethod ? method?.feePercent : order.feePercent) ?? new Prisma.Decimal(0);
-    const sale = orderSale(costing.items.map(item => ({
+    const sale = order.sale ? null : orderSale(costing.items.map(item => ({
       quantity: soldPieces(item.good, order.items.find(row => row.productId === item.productId)!), salePrice: salePrices.get(item.productId) ?? null,
     })), discountPercent, feePercent);
 
@@ -294,7 +295,8 @@ export class ProductionCorrectionService {
       return {
         revision: order.revision,
         stock: [...plan.products.values()].map(product => ({ productId: product.id, revision: product.revision })),
-        before: visible(plan.before, seeCosts), after: visible(plan.after, seeCosts), shippedOut: shipped > 0,
+        before: visible(plan.before, seeCosts), after: visible(plan.after, seeCosts),
+        shippedOut: shipped > 0 || (order.sale?.status === 'DONE' && order.sale.deliveredAt !== null),
         moves: plan.moves.map(row => ({
           productId: row.productId, ...named(row.productId), kind: row.kind, quantity: row.quantity,
           ...(seeCosts ? {
@@ -322,6 +324,7 @@ export class ProductionCorrectionService {
       const number = order.revision + 1;
       auditContext({ Motivo: correction.reason, 'Revisão': number });
       const label = 'Correção da ordem #' + order.number + ', revisão ' + number;
+      await releaseSale(tx, id);
       for (const row of plan.moves) {
         const product = await tx.product.findUniqueOrThrow({ where: { id: row.productId } });
         await this.stock.record(tx, product, row.quantity, row.kind, userId, label, row.unitCost, undefined, order.id);
@@ -380,6 +383,7 @@ export class ProductionCorrectionService {
         },
         include: orderInclude,
       });
+      await settleSale(tx, this.stock, id, userId);
       return presentOrder(updated, seeCosts);
     });
   }

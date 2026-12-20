@@ -2159,6 +2159,105 @@ test('API REST com PostgreSQL', {
     assert.equal(await db.productionOrder.count(), before);
   });
 
+  await t.test('orçamentos: a aprovação abre venda, ordem com venda ou só a ordem, e a venda acompanha a ordem', async () => {
+    const [filamentType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
+    const typed = async (name, typeId) => {
+      const product = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return product;
+    };
+    const filament = await typed('APV-FILAMENTO', filamentType);
+    const vase = await typed('APV-VASO', printedType);
+    expectStatus(await movement(filament.id, unit.id, 'PURCHASE', '1000', '0.1'), 201);
+    expectStatus(await admin('/catalog/products/' + vase.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity: '10' }] } }), 200);
+    const printer = expectStatus(await post('/production/printers', { name: sku('APV-IMPRESSORA'), powerWatts: '200', hourlyCost: '1' }), 201);
+    const maker = await session('APV-PRODUZ', ['quotes:operate', 'production:operate']);
+    const seller = await session('APV-VENDE', ['quotes:operate', 'sales:operate']);
+    const quote = async (quantity, fromStock = '0') => expectStatus(await seller('/quotes', { method: 'POST', body: {
+      customerName: 'Cliente da aprovação', title: 'Vasos', estimatedMinutes: 60, printerId: printer.id, discountPercent: '10',
+      items: [{ productId: vase.id, quantity, fromStock, salePrice: '20' }],
+    } }), 201);
+    const approve = (caller, id, mode, day) => caller('/quotes/' + id + '/approve', { method: 'POST', body: { mode, ...(day ? { plannedStart: '2099-10-' + day + 'T10:00:00.000Z' } : {}) } });
+    const sale = async id => expectStatus(await admin('/sales?search=' + (await db.sale.findUniqueOrThrow({ where: { id } })).number), 200).sales.find(row => row.id === id);
+    const start = id => post('/production/orders/' + id + '/start', { startedAt: '2027-04-01T10:00:00.000Z' });
+    const finish = (id, lost = '0', extra = {}) => post('/production/orders/' + id + '/finish', { finishedAt: '2027-04-01T11:00:00.000Z', items: [{ productId: vase.id, lost }], inputs: [], ...extra });
+    const held = async () => expectStatus(await admin('/stock'), 200).products.find(row => row.id === vase.id).reserved;
+    const adjust = quantity => post('/stock/movements', { productId: vase.id, unitId: unit.id, kind: 'ADJUSTMENT', quantity, reason: 'Peças prontas', acknowledgeNoInputs: true });
+
+    // Each choice needs the module of what it opens, and a sale without pieces leaves the quote open.
+    const ready = await quote('4');
+    expectStatus(await approve(maker, ready.id, 'SALE'), 403);
+    expectStatus(await approve(seller, ready.id, 'ORDER_SALE', '01'), 403);
+    expectStatus(await approve(maker, ready.id, 'ORDER_SALE', '01'), 403);
+    expectStatus(await approve(seller, ready.id, 'SALE'), 409);
+    assert.equal((await db.quote.findUniqueOrThrow({ where: { id: ready.id } })).status, 'DRAFT');
+    expectStatus(await adjust('6'), 201);
+    const sold = expectStatus(await approve(seller, ready.id, 'SALE'), 200);
+    assert.equal(sold.productionOrder, null);
+    const plain = await sale(sold.saleLink.id);
+    assert.deepEqual([plain.status, plain.total, plain.order, plain.quote.number], ['DRAFT', '72', null, ready.number]);
+    assert.equal(await held(), '4');
+
+    // Made to order: the order holds the pieces from stock and the sale does not hold them twice.
+    const ordered = expectStatus(await approve(admin, (await quote('5', '2')).id, 'ORDER_SALE', '02'), 200);
+    const [orderId, saleId] = [ordered.productionOrder.id, ordered.saleLink.id];
+    assert.equal(await held(), '6');
+    let linked = await sale(saleId);
+    assert.deepEqual([linked.order.status, linked.cost, linked.actions], ['PLANNED', undefined, ['edit', 'conclude']]);
+    expectStatus(await admin('/sales/' + saleId, { method: 'DELETE' }), 409);
+    const edit = (quantity, salePrice) => admin('/sales/' + saleId, { method: 'PATCH', body: { customerName: 'Cliente da aprovação', discountPercent: '0', items: [{ productId: vase.id, quantity, salePrice }] } });
+    expectStatus(await edit('6', '20'), 409);
+    assert.equal(expectStatus(await edit('5', '30'), 200).total, '150');
+
+    // Concluded before the order, the sale only bills. The order can no longer be canceled, and it delivers when it ends.
+    const billed = expectStatus(await post('/sales/' + saleId + '/conclude', {}), 200);
+    assert.deepEqual([billed.status, billed.waitingDelivery, billed.installments.length], ['DONE', true, 1]);
+    assert.equal(await db.movement.count({ where: { saleId } }), 0);
+    expectStatus(await post('/production/orders/' + orderId + '/cancel', { inputs: [] }), 409);
+    expectStatus(await post('/sales/' + saleId + '/deliver', {}), 409);
+    expectStatus(await start(orderId), 200);
+    expectStatus(await finish(orderId, '0', { shipOut: true }), 400);
+    const made = expectStatus(await finish(orderId), 200);
+    assert.deepEqual([made.sale.values, made.linkedSale.id], [null, saleId]);
+    linked = await sale(saleId);
+    assert.equal(linked.waitingDelivery, false);
+    assert.deepEqual((await db.movement.findMany({ where: { saleId } })).map(row => [row.kind, row.quantity.toFixed()]), [['SALE_OUT', '-5']]);
+    // The sale costs what the order cost, plus the two pieces it took from stock.
+    const fromStock = Number(made.items[0].stockUnitCost ?? 0) * 2;
+    assert.ok(Math.abs(Number(linked.cost) - Number(made.totalCost) - fromStock) < 1e-6);
+    assert.equal(await held(), '4');
+
+    // A loss leaves the sale waiting for the missing piece, and the order still ends.
+    const short = expectStatus(await approve(admin, (await quote('3')).id, 'ORDER_SALE', '03'), 200);
+    expectStatus(await post('/sales/' + short.saleLink.id + '/conclude', {}), 200);
+    expectStatus(await start(short.productionOrder.id), 200);
+    const free = Number((await productRow(vase.id)).quantity) - 4;
+    if (free > 0) expectStatus(await movement(vase.id, unit.id, 'OUT', String(free)), 201);
+    expectStatus(await finish(short.productionOrder.id, '1'), 200);
+    const waiting = await sale(short.saleLink.id);
+    assert.deepEqual([waiting.waitingDelivery, waiting.items[0].short, waiting.actions], [true, '1', ['cancel', 'deliver']]);
+    assert.equal(await held(), '6');
+    expectStatus(await post('/sales/' + short.saleLink.id + '/deliver', {}), 409);
+    expectStatus(await adjust('1'), 201);
+    const delivered = expectStatus(await post('/sales/' + short.saleLink.id + '/deliver', {}), 200);
+    assert.deepEqual([delivered.waitingDelivery, delivered.items[0].short, delivered.actions], [false, '0', ['cancel']]);
+
+    // Canceling the order turns its sale into an ordinary draft, which is reviewed against the stock or deleted.
+    const dropped = expectStatus(await approve(admin, (await quote('7')).id, 'ORDER_SALE', '04'), 200);
+    expectStatus(await post('/production/orders/' + dropped.productionOrder.id + '/cancel', { inputs: [] }), 200);
+    const orphan = await sale(dropped.saleLink.id);
+    assert.deepEqual([orphan.status, orphan.order.status, orphan.items[0].short, orphan.actions], ['DRAFT', 'CANCELED', '7', ['edit', 'conclude', 'delete']]);
+    expectStatus(await post('/sales/' + orphan.id + '/conclude', {}), 409);
+    expectStatus(await admin('/sales/' + orphan.id, { method: 'DELETE' }), 200);
+
+    // A sale canceled before its order ends has nothing to bring back.
+    const early = expectStatus(await approve(admin, (await quote('2')).id, 'ORDER_SALE', '05'), 200);
+    expectStatus(await post('/sales/' + early.saleLink.id + '/conclude', {}), 200);
+    expectStatus(await post('/sales/' + early.saleLink.id + '/cancel', { reason: 'Cliente desistiu' }), 200);
+    assert.equal(await db.movement.count({ where: { saleId: early.saleLink.id } }), 0);
+    expectStatus(await post('/production/orders/' + early.productionOrder.id + '/cancel', { inputs: [] }), 200);
+  });
+
   await t.test('compras: permissões, produto repetido, rateio, atomicidade e estorno', async () => {
     const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
     const purchase = (items, extra = {}) => ({ purchaseDate: day, items, ...extra });
