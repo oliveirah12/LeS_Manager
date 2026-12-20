@@ -567,6 +567,82 @@ test('API REST com PostgreSQL', {
     expectStatus(await movement(second.id, unit.id, 'OUT', '2'), 201);
   });
 
+  await t.test('contas a receber: parcelas somam o total, baixa parcial abre subparcela, estorno de trás para frente', async () => {
+    const seller = await session('RECEBER-VENDA', ['sales:operate']);
+    const cashier = await session('RECEBER-CAIXA', ['finance:operate', 'sales:view']);
+    const product = await createProduct('PARCELADO', unit.id);
+    expectStatus(await movement(product.id, unit.id, 'PURCHASE', '10', '2'), 201);
+    const body = installments => ({ customerName: 'Cliente parcelado', items: [{ productId: product.id, quantity: '2', salePrice: '50' }], installments });
+    const plan = [{ dueDate: '2099-01-10', amount: '40' }, { dueDate: '2099-02-10', amount: '60' }];
+    expectStatus(await seller('/sales', { method: 'POST', body: body([{ dueDate: '2099-01-10', amount: '30' }, plan[1]]) }), 400);
+    expectStatus(await seller('/sales', { method: 'POST', body: body([{ dueDate: '2099-01-10', amount: '40.001' }, plan[1]]) }), 400);
+    const sale = expectStatus(await seller('/sales', { method: 'POST', body: body(plan) }), 201);
+    assert.deepEqual(sale.installments.map(row => [row.label, row.amount, row.state]), [['1', '40', null], ['2', '60', null]]);
+    // A new price that no longer matches the plan is refused until the installments follow it.
+    expectStatus(await seller('/sales/' + sale.id, { method: 'PATCH', body: { customerName: 'Cliente parcelado', items: [{ productId: product.id, quantity: '2', salePrice: '55' }] } }), 400);
+    // Left out on an edit that keeps the total, the plan stays.
+    const kept = expectStatus(await seller('/sales/' + sale.id, { method: 'PATCH', body: body(undefined) }), 200);
+    assert.deepEqual(kept.installments.map(row => row.amount), ['40', '60']);
+
+    expectStatus(await seller(`/sales/${sale.id}/conclude`, { method: 'POST', body: { receive: [1] } }), 403);
+    expectStatus(await post(`/sales/${sale.id}/conclude`, { receive: [3] }), 400);
+    const done = expectStatus(await post(`/sales/${sale.id}/conclude`, { receive: [1] }), 200);
+    assert.deepEqual(done.installments.map(row => [row.label, row.receivedAmount, row.state]), [['1', '40', 'RECEIVED'], ['2', null, 'OPEN']]);
+
+    expectStatus(await seller('/receivables'), 403);
+    const listed = expectStatus(await cashier('/receivables?search=' + sale.number), 200);
+    assert.deepEqual(listed.titles.map(row => row.label), ['1', '2']);
+    const second = listed.titles.find(row => row.label === '2');
+    const receive = (id, amount, receivedAt = '2026-12-01') => cashier(`/receivables/${id}/receive`, { method: 'POST', body: { receivedAt, amount } });
+    expectStatus(await receive(second.id, '25', '2999-01-01'), 400);
+    expectStatus(await receive(second.id, '70'), 409);
+    expectStatus(await receive(second.id, '25'), 200);
+    const split = expectStatus(await cashier('/receivables?search=' + sale.number), 200).titles.find(row => row.label === '2.1');
+    assert.deepEqual([split.amount, split.dueDate, split.state], ['35', '2099-02-10', 'OPEN']);
+    expectStatus(await receive(second.id, '25'), 409);
+    expectStatus(await receive(split.id, '10'), 200);
+    const third = expectStatus(await cashier('/receivables?state=OPEN&search=' + sale.number), 200).titles;
+    assert.deepEqual(third.map(row => [row.label, row.amount]), [['2.2', '25']]);
+    expectStatus(await cashier('/receivables/' + split.id, { method: 'PATCH', body: { dueDate: '2099-03-10' } }), 409);
+    expectStatus(await cashier(`/receivables/${second.id}/reverse`, { method: 'POST' }), 409);
+    expectStatus(await cashier(`/receivables/${split.id}/reverse`, { method: 'POST' }), 200);
+    const reopened = expectStatus(await cashier(`/receivables/${second.id}/reverse`, { method: 'POST' }), 200);
+    assert.deepEqual([reopened.amount, reopened.receivedAt, reopened.state], ['60', null, 'OPEN']);
+    assert.equal(await db.saleInstallment.count({ where: { saleId: sale.id } }), 2);
+    await waitForAuditEvent({ action: 'Estornar recebimento' }, row => row.details?.context?.Parcela === '2');
+    const moved = expectStatus(await cashier('/receivables/' + second.id, { method: 'PATCH', body: { dueDate: '2099-03-10' } }), 200);
+    assert.equal(moved.dueDate, '2099-03-10');
+
+    // A sale with receipts is only canceled after they are undone.
+    const first = listed.titles.find(row => row.label === '1');
+    expectStatus(await post(`/sales/${sale.id}/cancel`, { reason: 'Cliente devolveu' }), 409);
+    expectStatus(await cashier(`/receivables/${first.id}/reverse`, { method: 'POST' }), 200);
+    const canceled = expectStatus(await post(`/sales/${sale.id}/cancel`, { reason: 'Cliente devolveu' }), 200);
+    assert.deepEqual(canceled.installments.map(row => row.state), [null, null]);
+    expectStatus(await cashier('/receivables/' + second.id, { method: 'PATCH', body: { dueDate: '2099-04-10' } }), 409);
+    expectStatus(await receive(second.id, '60'), 409);
+    assert.equal(expectStatus(await cashier('/receivables?search=' + sale.number), 200).titles.length, 0);
+
+    // Without a plan, the conclusion opens one installment due today with the whole total.
+    const single = expectStatus(await seller('/sales', { method: 'POST', body: { customerName: 'À vista', items: [{ productId: product.id, quantity: '1', salePrice: '33.333' }] } }), 201);
+    const paid = expectStatus(await seller(`/sales/${single.id}/conclude`, { method: 'POST', body: {} }), 200);
+    assert.deepEqual(paid.installments.map(row => [row.label, row.amount, row.receivedAt]), [['1', '33.33', null]]);
+
+    // Every installment may be received at once, and the sale's method still counts after it is inactivated.
+    const method = expectStatus(await post('/payment-methods', { name: sku('RECEBER-PIX'), feePercent: '0' }), 201);
+    const whole = expectStatus(await seller('/sales', { method: 'POST', body: { ...body(plan), paymentMethodId: method.id } }), 201);
+    expectStatus(await admin('/payment-methods/' + method.id, { method: 'PATCH', body: { name: method.name, feePercent: '0', active: false } }), 200);
+    const settled = expectStatus(await post(`/sales/${whole.id}/conclude`, { receive: [2, 1, 1] }), 200);
+    assert.deepEqual([settled.received, ...settled.installments.map(row => row.state)], ['100', 'RECEIVED', 'RECEIVED']);
+    const redo = settled.installments[0].id;
+    expectStatus(await cashier(`/receivables/${redo}/reverse`, { method: 'POST' }), 200);
+    assert.equal(expectStatus(await receive(redo, '40'), 200).paymentName, method.name);
+
+    // A total that rounds to zero owes nothing, so it opens no title that could never be received.
+    const tiny = expectStatus(await seller('/sales', { method: 'POST', body: { customerName: 'Centavos', items: [{ productId: product.id, quantity: '1', salePrice: '0.004' }] } }), 201);
+    assert.deepEqual(expectStatus(await seller(`/sales/${tiny.id}/conclude`, { method: 'POST', body: {} }), 200).installments, []);
+  });
+
   await t.test('vendas: kit reserva e baixa os componentes como estavam no rascunho e congela o custo', async () => {
     const piece = await createProduct('KITV-PECA', unit.id);
     const box = await createProduct('KITV-CAIXA', unit.id);

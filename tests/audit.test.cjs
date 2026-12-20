@@ -26,6 +26,7 @@ const controllers = [
   require('../dist/api/purchases/suppliers.js').SupplierController,
   require('../dist/api/quotes/quotes.js').QuoteController,
   require('../dist/api/sales/sales.js').SaleController,
+  require('../dist/api/receivables/receivables.js').ReceivableController,
   require('../dist/api/registrations/company.js').CompanyController,
   require('../dist/api/registrations/costs.js').CostItemController,
   require('../dist/api/stock/controller.js').StockController,
@@ -101,6 +102,19 @@ test('sale routes read with sales:view and write with sales:operate, each with i
   assert.ok(configurablePermissions.includes('sales:operate') && configurablePermissions.includes('sales:cancel'));
   assert.equal(canAccess(['sales:operate'], 'sales:cancel'), false);
   assert.equal(canAccess(['admin'], 'sales:cancel'), true);
+});
+
+test('receivables read with finance:view and write with finance:operate, each with its own label', () => {
+  const controller = require('../dist/api/receivables/receivables.js').ReceivableController;
+  const labels = { receive: 'Receber parcela', reverse: 'Estornar recebimento', dueDate: 'Alterar vencimento' };
+  const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
+  assert.equal(routes.length, 4);
+  for (const name of routes) {
+    const handler = controller.prototype[name];
+    const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
+    assert.deepEqual(Reflect.getMetadata('permissions', handler), [reads ? 'finance:view' : 'finance:operate'], name);
+    assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
+  }
 });
 
 test('correcting a finished order needs its own permission, which nothing else grants', () => {

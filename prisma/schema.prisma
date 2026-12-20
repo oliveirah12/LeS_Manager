@@ -106,6 +106,7 @@ model User {
   purchases         Purchase[]       @relation("PurchaseAuthor")
   purchaseReversals Purchase[]       @relation("PurchaseReverser")
   canceledSales     Sale[]           @relation("SaleCanceler")
+  receipts          SaleInstallment[] @relation("InstallmentReceiver")
   productionRevisions ProductionRevision[]
   quotes            Quote[]
   sales             Sale[]
@@ -586,6 +587,7 @@ model PaymentMethod {
   orders     ProductionOrder[]
   quotes     Quote[]
   sales      Sale[]
+  receipts   SaleInstallment[]
 }
 
 /// One plate of an order, printed on one printer at a time. The order's own printer, start and time sum the plates up:
@@ -975,6 +977,7 @@ model Sale {
   canceledBy      User?          @relation("SaleCanceler", fields: [canceledById], references: [id])
   items           SaleItem[]
   kits            SaleKit[]
+  installments    SaleInstallment[]
   movements       Movement[]
   @@index([status])
   @@index([createdAt])
@@ -1019,4 +1022,25 @@ model SaleKitComponent {
   unitCost  Decimal? @db.Decimal(30, 12)
   @@id([saleId, kitId, productId])
   @@index([productId])
+}
+
+/// One installment of a sale. In a draft it is the plan; once the sale is concluded it is a title to receive.
+/// A title receives once: paying less closes it with what came in and opens the rest as the next sub-installment,
+/// 2.1 after 2, with the same due date. `sub` 0 is the installment itself.
+model SaleInstallment {
+  id              String         @id @default(uuid())
+  saleId          String
+  sale            Sale           @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  number          Int
+  sub             Int            @default(0)
+  dueDate         DateTime       @db.Date
+  amount          Decimal        @db.Decimal(30, 12)
+  receivedAt      DateTime?      @db.Date
+  receivedAmount  Decimal?       @db.Decimal(30, 12)
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  receivedById    String?
+  receivedBy      User?          @relation("InstallmentReceiver", fields: [receivedById], references: [id])
+  @@unique([saleId, number, sub])
+  @@index([dueDate])
 }

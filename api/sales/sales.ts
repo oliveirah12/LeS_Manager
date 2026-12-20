@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
 } from '@nestjs/common';
 import { Prisma, SaleStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -15,6 +15,8 @@ import { sumValues } from '../stock/cost';
 import { reservations } from '../stock/reservations';
 import { StockService } from '../stock/stock';
 import { repeatedProduct, saleActions, SaleAction, saleBlock, saleStatusNames } from './rules';
+import { brazilToday, centsField, dayField, dayOf, installmentLabel, planBlock, storedDay, titleState } from '../receivables/rules';
+import { openTitles } from '../receivables/titles';
 
 export const saleBody = z.object({
   customerName: nameField,
@@ -25,10 +27,17 @@ export const saleBody = z.object({
   items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive })).max(100).default([]),
   /** Whole kits. Each one takes its components out of stock. */
   kits: z.array(z.object({ kitId: idField, quantity: positive.refine(value => value.isInteger(), 'Informe a quantidade inteira de kits'), salePrice: positive })).max(50).default([]),
+  /** The installments the customer will pay. Left out on an edit, they stay; empty means one installment on the conclusion. */
+  installments: z.array(z.object({ dueDate: dayField, amount: centsField })).max(60).optional(),
   /** On an edit, the version the form opened, so an older form never overwrites a newer change. */
   updatedAt: z.iso.datetime().optional(),
 }).refine(data => data.items.length + data.kits.length > 0, 'Inclua ao menos um produto ou kit');
 type SaleData = z.infer<typeof saleBody>;
+/** The installments received on the conclusion, by number, with the sale's payment method. */
+const concludeBody = z.object({
+  receive: z.array(z.number().int().min(1).max(60)).max(60).default([]),
+  receivedAt: dayField.refine(day => day <= brazilToday(), 'A data do recebimento não pode estar no futuro').optional(),
+});
 const cancelBody = z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento').max(300) });
 
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
@@ -44,6 +53,7 @@ const salePageSize = 50;
 const saleProduct = { select: { id: true, sku: true, name: true, active: true, currentCost: true, ...productInclude } } as const;
 const saleInclude = {
   paymentMethod: true, user: { select: { name: true } }, canceledBy: { select: { name: true } },
+  installments: { orderBy: [{ number: 'asc' }, { sub: 'asc' }] as Prisma.SaleInstallmentOrderByWithRelationInput[], include: { paymentMethod: { select: { name: true } }, receivedBy: { select: { name: true } } } },
   items: { orderBy: { productId: 'asc' }, include: { product: saleProduct } },
   kits: {
     orderBy: { kitId: 'asc' },
@@ -83,6 +93,12 @@ function presentSale(sale: LoadedSale, seeCosts: boolean) {
       components: kit.components.map(part => ({ productId: part.productId, sku: part.product.sku, symbol: symbolOf(part.product), quantity: part.quantity })),
     })),
     ...values,
+    installments: sale.installments.map(row => ({
+      id: row.id, label: installmentLabel(row), number: row.number, sub: row.sub, dueDate: dayOf(row.dueDate), amount: row.amount,
+      receivedAt: row.receivedAt && dayOf(row.receivedAt), receivedAmount: row.receivedAmount, paymentName: row.paymentMethod?.name ?? null,
+      receivedByName: row.receivedBy?.name ?? null, state: sale.status === 'DONE' ? titleState(row, brazilToday()) : null,
+    })),
+    received: sumValues(sale.installments.map(row => row.receivedAmount ?? new Prisma.Decimal(0))),
     ...(seeCosts ? { cost, result: saleResult(values, cost) } : {}),
     actions: saleActions(sale.status),
   };
@@ -94,6 +110,7 @@ const saleAudit = (sale: LoadedSale) => ({
   Produtos: sale.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   Kits: sale.kits.map(kit => kit.kit.sku + ' × ' + kit.quantity.toFixed() + ' · preço ' + kit.salePrice.toFixed()
     + ' (' + kit.components.map(part => part.product.sku + ' × ' + part.quantity.toFixed()).join(', ') + ')').sort(),
+  Parcelas: sale.installments.map(row => installmentLabel(row) + ': ' + dayOf(row.dueDate) + ' · ' + row.amount.toFixed(2)),
   'Desconto (%)': sale.discountPercent.toFixed(), 'Forma de pagamento': sale.paymentMethod?.name ?? null, 'Taxa (%)': sale.feePercent?.toFixed() ?? null,
 });
 
@@ -224,13 +241,27 @@ export class SaleService {
     };
   }
 
+  /** Replaces the plan when one is sent, and checks that the plan in place still adds up to the total. */
+  private async plan(tx: Prisma.TransactionClient, sale: LoadedSale, installments: SaleData['installments']) {
+    if (installments) {
+      await tx.saleInstallment.deleteMany({ where: { saleId: sale.id } });
+      await tx.saleInstallment.createMany({
+        data: installments.map((row, index) => ({ saleId: sale.id, number: index + 1, dueDate: storedDay(row.dueDate), amount: row.amount })),
+      });
+    }
+    const loaded = await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
+    const block = planBlock(orderSale([...loaded.items, ...loaded.kits], loaded.discountPercent, saleFee(loaded))!.total, loaded.installments);
+    if (block) throw new BadRequestException(block + ' Ajuste as parcelas.');
+    return loaded;
+  }
+
   create(data: SaleData, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const kits = await this.requireLines(tx, data);
       await this.requirePayment(tx, data.paymentMethodId);
-      const sale = await tx.sale.create({
+      const sale = await this.plan(tx, await tx.sale.create({
         data: { ...this.values(data), userId, items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
-      });
+      }), data.installments);
       auditContext({ Venda: '#' + sale.number });
       auditChange(null, saleAudit(sale));
       return presentSale(sale, seeCosts);
@@ -247,18 +278,27 @@ export class SaleService {
       await this.requirePayment(tx, data.paymentMethodId, before.paymentMethodId);
       await tx.saleItem.deleteMany({ where: { saleId: id } });
       await tx.saleKit.deleteMany({ where: { saleId: id } });
-      const sale = await tx.sale.update({
+      const sale = await this.plan(tx, await tx.sale.update({
         where: { id }, data: { ...this.values(data, before), items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
-      });
+      }), data.installments);
       auditChange(saleAudit(before), saleAudit(sale));
       return presentSale(sale, seeCosts);
     });
   }
 
-  /** Takes every piece out of stock at once, freezing today's average as the cost of the sale. The average itself does not change. */
-  conclude(id: string, userId: string, seeCosts: boolean) {
+  /**
+   * Takes every piece out of stock at once, freezing today's average as the cost of the sale. The average itself does not change.
+   * The plan becomes the titles to receive, or a single one due today, and the chosen installments are received in full.
+   */
+  conclude(id: string, data: z.infer<typeof concludeBody>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const sale = await this.load(tx, id, 'conclude');
+      const today = brazilToday();
+      const total = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!.total;
+      const block = planBlock(total, sale.installments);
+      if (block) throw new ConflictException(block + ' Edite a venda.');
+      const received = await openTitles(tx, { sale, total, today, receive: data.receive, receivedAt: data.receivedAt ?? today, userId });
+      if (received.length) auditContext({ 'Parcelas recebidas': received.map(String) });
       const reason = 'Venda #' + sale.number;
       for (const item of sale.items) {
         const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
@@ -292,6 +332,10 @@ export class SaleService {
     auditContext({ Motivo: reason });
     return serial(this.db, async tx => {
       const sale = await this.load(tx, id, 'cancel');
+      const received = sale.installments.filter(row => row.receivedAt);
+      if (received.length) {
+        throw new ConflictException('A venda tem recebimentos nas parcelas ' + received.map(installmentLabel).join(', ') + '. Estorne-os antes de cancelar.');
+      }
       // An inactive item receives no movement, so it has to come back to the lists before its pieces do.
       const inactive = [...sale.items.map(item => item.product), ...sale.kits.flatMap(kit => kit.components.map(part => part.product))].find(product => !product.active);
       if (inactive) throw new ConflictException('O produto ' + inactive.sku + ' está inativo. Reative-o para cancelar a venda.');
@@ -349,8 +393,13 @@ export class SaleController {
   @Audit('Concluir venda')
   @Post(':id/conclude')
   @HttpCode(200)
-  conclude(@Req() request: Authenticated, @Param('id') id: string) {
-    return this.sales.conclude(parse(idField, id), request.identity.id, seesCosts(request));
+  conclude(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
+    const data = parse(concludeBody, body ?? {});
+    // Receiving is a finance operation, so only who operates the finance may receive on the conclusion.
+    if (data.receive.length && !canAccess(request.identity.permissions, 'finance:operate')) {
+      throw new ForbiddenException('Seu perfil não registra recebimentos. Conclua sem receber ou peça o acesso de operação em Financeiro.');
+    }
+    return this.sales.conclude(parse(idField, id), data, request.identity.id, seesCosts(request));
   }
 
   /** Canceling puts stock back, so it needs its own permission, which operating sales never grants. */
