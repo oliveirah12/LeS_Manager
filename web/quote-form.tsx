@@ -2,11 +2,14 @@ import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { ColorBrands, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
-import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
+import { expensesSummary, saleEstimate, saleSummary, subtractQuantities, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Quote, QuotesView } from './quote-types';
-import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-groups';
-import { api, dateTime, Field, FoldableBlock, Form, FormBlock, Select, today, useClosePanel } from './ui';
+import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
+import { RecipeEditor } from './quote-recipe';
+import { RecipeDraft, recipeDraft, recipePayload, withDraft } from './recipe-draft';
+import { MixedCostHelp } from './margin-help';
+import { api, brl, dateTime, Field, FoldableBlock, Form, FormBlock, quantity, Select, today, useClosePanel } from './ui';
 
 type DetailRow = { key: number; label: string; value: string };
 
@@ -27,7 +30,12 @@ const wholeOrNull = (text: string, label: string) => {
 export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; quote?: Quote; seeCosts: boolean; done: (text: string) => Promise<void> }) {
   const [rows, setRows] = useState<LineRow[]>(() => quote ? quote.items.map((item, key) => ({
     key, productId: item.productId, quantity: item.quantity, salePrice: item.salePrice, marginPercent: item.marginPercent ?? '',
+    fromStock: Number(item.fromStock) > 0 ? item.fromStock : '',
   })) : [blankLine(0)]);
+  // Edited recipes by product. Only the ones touched here are sent, so a saved recipe stays exactly as it was.
+  const [recipes, setRecipes] = useState<Record<string, RecipeDraft | null>>(() =>
+    Object.fromEntries((quote?.items ?? []).flatMap(item => item.recipe ? [[item.productId, recipeDraft(item.recipe)]] : [])));
+  const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [brands, setBrands] = useState<Record<string, string>>(() =>
     Object.fromEntries((quote?.colors ?? []).flatMap(color => color.brand ? [[color.id, color.brand.id]] : [])));
   const [details, setDetails] = useState<DetailRow[]>(() => (quote?.details ?? []).map((row, key) => ({ key, ...row })));
@@ -36,7 +44,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
   // An extra that has since become inactive stays on the quote that already had it.
   const extraOptions = [...view.inputs, ...(quote?.extraInputs ?? []).filter(row => !view.inputs.some(item => item.id === row.inputId))
     .map(row => ({ id: row.inputId, sku: row.sku, name: row.name, symbol: row.symbol }))];
-  const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(quote?.slots));
+  const [plates, setPlates] = useState<PrintPlate[]>(() => platesFrom(quote?.slots));
   const [blocked, setBlocked] = useState<Record<number, string>>({});
   const [discount, setDiscount] = useState(() => quote && Number(quote.discountPercent) > 0 ? quote.discountPercent : '');
   const [paymentId, setPaymentId] = useState(quote?.paymentMethodId ?? '');
@@ -50,29 +58,44 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     ? [...view.paymentMethods, { id: quote.paymentMethodId, name: quote.paymentName ?? 'Forma inativa', feePercent: quote.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(quote?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
     .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent }))];
-  const selections = colorSelections(rows, view.products, view.colors, brands);
+  // The plates and the colors count only what is produced: the quantity minus the pieces from stock.
+  const produced = (row: typeof rows[number]) => row.fromStock?.trim() ? subtractQuantities(row.quantity, row.fromStock) ?? row.quantity : row.quantity;
+  const colored = view.products.map(product => withDraft(product, recipes[product.id]));
+  const selections = colorSelections(rows.map(row => ({ ...row, quantity: produced(row) })), colored, view.colors, brands);
+  // Frozen lines may name an input that has since left the active list.
+  const recipeInputs = [...view.inputs, ...(quote?.items ?? []).flatMap(item => item.recipe?.inputs ?? [])
+    .filter((row, index, list) => !view.inputs.some(input => input.id === row.inputId) && list.findIndex(other => other.inputId === row.inputId) === index)
+    .map(row => ({ id: row.inputId, sku: row.sku, name: row.name, symbol: row.symbol }))];
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const timeSuggestion = groups.length === 1
-    ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
+  const plateProducts = rows.flatMap(row => {
+    const product = products.find(item => item.id === row.productId);
+    const quantity = produced(row);
+    return product && quantity.trim() && Number(quantity.replace(',', '.')) > 0 ? [{ id: product.id, label: product.name, quantity }] : [];
+  });
+  const timeSuggestion = plates.length === 1
+    ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: produced(row), printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   const changeDetail = (key: number, values: Partial<DetailRow>) => setDetails(items => items.map(item => item.key === key ? { ...item, ...values } : item));
   if (!quote && (!view.printers.length || !view.products.length)) return <div className="info">
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={quote ? 'Salvar alterações' : 'Criar orçamento'} cancel="Cancelar" action={async values => {
-    const slots = groupsPayload(groups, true);
+    const slots = platesPayload(plates, true, plateProducts);
     const text = (name: string) => String(values.get(name) ?? '');
     await api('quotes' + (quote ? '/' + quote.id : ''), {
       customerName: text('customerName'), customerContact: text('customerContact'), title: text('title'), description: text('description'),
       details: details.map(({ label, value }) => ({ label, value })),
-      printPlates: null, deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
+      deliveryDays: wholeOrNull(text('deliveryDays'), 'o prazo de entrega'),
       colorBrands: colorBrands(selections), slots, validUntil: text('validUntil'), notes,
       manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
-        productId: row.productId, quantity: row.quantity, salePrice: row.salePrice.trim(),
+        productId: row.productId, quantity: row.quantity, fromStock: row.fromStock?.trim().replace(',', '.') || '0', salePrice: row.salePrice.trim(),
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
+        ...(seeCosts && touched.has(row.productId) ? {
+          recipe: recipes[row.productId] ? recipePayload(recipes[row.productId]!, products.find(item => item.id === row.productId)?.sku ?? '') : null,
+        } : {}),
       })),
     }, quote ? 'PATCH' : 'POST');
     await done(quote ? 'Orçamento atualizado.' : 'Orçamento criado.');
@@ -91,12 +114,33 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
     <FormBlock title="Produtos e cores">
       <ProductLines rows={rows} setRows={setRows} products={products} estimates={quote?.budget?.items} seeCosts={seeCosts} scope="este orçamento" priceRequired
         colors={(row, label) => {
-          const product = view.products.find(item => item.id === row.productId);
+          const product = colored.find(item => item.id === row.productId);
           const own = selections.filter(({ color }) => product?.colors?.some(item => item.id === color.id));
-          return <ProductColors product={label} lines={selectionLines(own)}>
-            <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
-              hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
-          </ProductColors>;
+          const free = view.products.find(item => item.id === row.productId)?.free;
+          const stock = Number((row.fromStock ?? '').replace(',', '.')) || 0;
+          const total = Number(row.quantity.replace(',', '.')) || 0;
+          return <>
+            <div className="form-grid">
+              <label>{'Do estoque' + (product ? ' (' + products.find(item => item.id === row.productId)?.symbol + ')' : '')}
+                <input aria-label={'Peças do estoque de ' + label} inputMode="decimal" placeholder="0" value={row.fromStock ?? ''}
+                  onChange={event => setRows(items => items.map(item => item.key === row.key ? { ...item, fromStock: event.target.value } : item))} />
+                <span className="hint">{stock > total ? 'Passa da quantidade do produto.' : 'A produzir: ' + quantity(produced(row) || '0')
+                  + (free !== undefined ? ' · livre no estoque: ' + quantity(free) : '')}</span>
+                {(() => {
+                  const estimate = quote?.budget?.items.find(item => item.productId === row.productId);
+                  return estimate && Number(estimate.fromStock) > 0 && <span className="hint with-help">Custo por peça salvo: {brl(estimate.unitCost)}, média do estoque e da produção.
+                    <MixedCostHelp cost={estimate} symbol={products.find(item => item.id === row.productId)?.symbol ?? ''} /></span>;
+                })()}
+                {free !== undefined && stock > Number(free) && <span className="hint" role="alert"><strong>Passa do saldo livre.</strong> A aprovação recusa se o saldo não cobrir as peças do estoque.</span>}</label>
+            </div>
+            <ProductColors product={label} lines={selectionLines(own)}>
+              <ColorBrands selections={own} chosen={brands} product={product?.name ?? ''} choose={(colorId, inputId) => setBrands(items => ({ ...items, [colorId]: inputId }))}
+                hint="A marca define o custo do orçamento e vai para a ordem quando ele é aprovado. O cliente vê só a cor." />
+            </ProductColors>
+            {seeCosts && <RecipeEditor product={label} draft={recipes[row.productId] ?? null} base={product?.recipe} wastePercent={product?.wastePercent}
+              inputs={recipeInputs.filter(input => !rows.some(other => other.productId === input.id))} colors={view.colors}
+              change={draft => { setRecipes(items => ({ ...items, [row.productId]: draft })); setTouched(items => new Set(items).add(row.productId)); }} />}
+          </>;
         }} />
     </FormBlock>
     <FoldableBlock title="Detalhes para o cliente" filled={details.length > 0} hint="Linhas livres da tabela do PDF, como tamanho e personalização."
@@ -114,7 +158,7 @@ export function QuoteForm({ view, quote, seeCosts, done }: { view: QuotesView; q
         <Plus size={16} aria-hidden="true" />Adicionar detalhe</button>
     </FoldableBlock>
     <FormBlock title="Produção e prazo">
-      <PrintGroups forecast path="quotes/schedule" groups={groups} setGroups={setGroups} printers={printers} ignoreQuoteId={quote?.id}
+      <PrintPlates products={plateProducts} forecast path="quotes/schedule" plates={plates} setPlates={setPlates} printers={printers} ignoreQuoteId={quote?.id}
         suggestion={timeSuggestion} blocked={blocked} setBlocked={setBlocked} />
       <p className="hint">O início previsto não reserva a impressora nem aparece para o cliente. No prazo de entrega, considere também acabamento, embalagem e envio.</p>
       <div className="form-grid">

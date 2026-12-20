@@ -36,7 +36,7 @@ export function StartPicker({
   });
   const { data, error, loading, reload } = useData<{ busy: BusyPeriod[]; forecast?: BusyPeriod[] }>(printerId ? path + '?' + query : null);
   // The other groups are compared by content, as the parent builds a new list on every render.
-  const ownKey = siblings.map(period => period.group + period.start + period.end).join();
+  const ownKey = siblings.map(period => period.plate + period.start + period.end).join();
   const busy = useMemo(() => data && [...data.busy, ...siblings].sort((a, b) => a.start.localeCompare(b.start)), [data, ownKey]);
   const quotes = useMemo(() => data?.forecast ?? [], [data]);
   const openDay = days.find(item => localDay(item) === day);
@@ -74,12 +74,12 @@ export function StartPicker({
       : openDay && data && <div className="start-picker-agenda">
         <strong>Ocupado em {openDay.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' })}</strong>
         {periods.length || planned.length ? <ul className="start-picker-busy">
-          {periods.map(period => <li key={'o' + period.number + '-' + (period.group ?? 0) + (period.own ? 'own' : '')} className={clashes.includes(period) ? 'blocking' : undefined}>
-            <span>{periodText(period, day)}</span><span>{period.own ? 'Grupo ' + period.group + ' deste documento'
-              : 'Ordem #' + period.number + (period.group ? ' · grupo ' + period.group : '')}</span>
+          {periods.map(period => <li key={'o' + period.number + '-' + (period.plate ?? 0) + (period.own ? 'own' : '')} className={clashes.includes(period) ? 'blocking' : undefined}>
+            <span>{periodText(period, day)}</span><span>{period.own ? 'Placa ' + period.plate + ' deste documento'
+              : 'Ordem #' + period.number + (period.plate ? ' · placa ' + period.plate : '')}</span>
           </li>)}
-          {planned.map(period => <li key={'q' + period.number + '-' + (period.group ?? 0)} className="forecast">
-            <span>{periodText(period, day)}</span><span>Orçamento #{period.number}{period.group ? ' · grupo ' + period.group : ''} · previsão</span>
+          {planned.map(period => <li key={'q' + period.number + '-' + (period.plate ?? 0)} className="forecast">
+            <span>{periodText(period, day)}</span><span>Orçamento #{period.number}{period.plate ? ' · placa ' + period.plate : ''} · previsão</span>
           </li>)}
         </ul> : <p className="hint">Nenhum horário ocupado neste dia.</p>}
       </div>}

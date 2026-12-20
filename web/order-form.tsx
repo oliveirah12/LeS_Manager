@@ -4,7 +4,7 @@ import { colorBrands, colorSelections } from './color-choice';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
 import { blankLine, ExpenseLines, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
 import type { Order, OrderInput, OrdersView } from './orders';
-import { groupsFrom, groupsPayload, PrintGroup, PrintGroups } from './print-groups';
+import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
 import { applyDraft, FromQuotes, noQuotes, QuoteDraft } from './quote-import';
 import { QuotePicker } from './quote-picker';
 import { Plus, Trash2 } from 'lucide-react';
@@ -56,7 +56,7 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
   view: OrdersView; order?: Order; seeCosts: boolean; importQuotes?: boolean; quoteIds?: string[]; done: (text: string) => Promise<void>;
 }) {
   const [rows, setRows] = useState<LineRow[]>(() => order ? orderRows(order) : [blankLine(0)]);
-  const [groups, setGroups] = useState<PrintGroup[]>(() => groupsFrom(order?.slots));
+  const [plates, setPlates] = useState<PrintPlate[]>(() => platesFrom(order?.slots));
   const [blocked, setBlocked] = useState<Record<number, string>>({});
   const [discount, setDiscount] = useState(() => order && Number(order.sale.discountPercent) > 0 ? order.sale.discountPercent : '');
   const [paymentId, setPaymentId] = useState(order?.sale.paymentMethodId ?? '');
@@ -80,7 +80,7 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
   function bringQuotes(next: QuoteDraft | null) {
     const form = applyDraft({ rows, expenses, extras }, fromQuotes, next);
     setRows(form.rows);
-    setGroups(() => form.groups);
+    setPlates(() => form.plates);
     setBlocked(() => ({}));
     setExpenses(form.expenses);
     setExtras(form.extras);
@@ -159,15 +159,19 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
   });
   const payment = payments.find(method => method.id === paymentId);
   const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const timeSuggestion = groups.length === 1
+  const plateProducts = rows.flatMap(row => {
+    const product = products.find(item => item.id === row.productId);
+    return product && row.quantity.trim() ? [{ id: product.id, label: product.name, quantity: row.quantity }] : [];
+  });
+  const timeSuggestion = plates.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   if (!order && (!view.printers.length || !view.products.length)) return <div className="info">
     {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={order ? 'Salvar alterações' : 'Criar ordem'} cancel="Cancelar" action={async () => {
-    const slots = groupsPayload(groups, false);
-    const clash = groups.map(group => blocked[group.key]).find(Boolean);
+    const slots = platesPayload(plates, false, plateProducts);
+    const clash = plates.map(plate => blocked[plate.key]).find(Boolean);
     if (clash) throw new Error(clash);
     // The split lives in a panel outside the form, so the browser does not check its fields.
     if (colors.some(group => splits[group.id]?.some(brand => !brand.inputId || !brand.planned.trim())))
@@ -195,6 +199,9 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
     await done(order ? 'Ordem atualizada.' : draft ? 'Ordem criada e ' + (draft.quotes.length === 1 ? 'orçamento aprovado.' : draft.quotes.length + ' orçamentos aprovados.') : 'Ordem criada.');
     closePanel?.();
   }}>
+    {order?.linkedSale && order.linkedSale.status !== 'CANCELED' && <div className="info">{order.linkedSale.status === 'DONE'
+      ? 'A venda #' + order.linkedSale.number + ' já foi concluída com estes produtos. Para mudar produtos ou quantidades, cancele antes a venda.'
+      : 'A venda #' + order.linkedSale.number + ' acompanha os produtos e as quantidades desta ordem. Preço, desconto e pagamento do cliente mudam na venda.'}</div>}
     {!order && importQuotes && <FormBlock title="Orçamentos"
       hint="Traga orçamentos em rascunho ou enviados. Os itens vêm com o desconto de cada um no preço, e as placas, despesas e insumos extras vêm junto. Ao criar a ordem, eles ficam aprovados.">
       {bringing && <Loading label="Trazendo os orçamentos…" />}
@@ -207,7 +214,7 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
       {picking && <QuotePicker chosen={draft?.quotes.map(quote => quote.id) ?? []} close={() => setPicking(false)} apply={bringQuotes} />}
     </FormBlock>}
     <FormBlock title="Impressora e agenda">
-      <PrintGroups groups={groups} setGroups={setGroups} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
+      <PrintPlates products={plateProducts} plates={plates} setPlates={setPlates} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
         blocked={blocked} setBlocked={setBlocked} />
     </FormBlock>
     <FormBlock title="Produtos e cores">

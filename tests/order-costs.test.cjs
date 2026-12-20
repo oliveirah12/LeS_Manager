@@ -19,14 +19,15 @@ const order = (status = 'PRINTING') => ({
   powerWatts: d(200), energyRate: d(1), hourlyCost: d(2), machineCost: d(3), totalCost: d(4), lossCost: d(1),
   printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
   slots: [{
-    id: 'slot', position: 1, plates: null, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date,
+    id: 'slot', position: 1, printerId: 'printer', plannedStart: date, minutes: 60, expectedEnd: date, absorbLoss: false, inputs: [],
+    items: [{ slotId: 'slot', productId: 'piece', quantity: d(2), lost: null, unitCost: null, totalCost: null, lossCost: null, expenseCost: null, product: { sku: 'PECA' } }],
     startedAt: status === 'PLANNED' ? null : date, finishedAt: null, printMinutes: null, machineCost: null,
     printer: { id: 'printer', name: 'Impressora', powerWatts: d(200), hourlyCost: d(2), active: true },
   }],
   items: [{
-    orderId: 'order', productId: 'piece', planned: d(2), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
+    orderId: 'order', productId: 'piece', planned: d(2), fromStock: d(0), good: d(2), lost: d(0), unitCost: d(2), totalCost: d(4), lossCost: d(0), salePrice: d(10), marginPercent: d(40),
     product: { sku: 'PECA', name: 'Peça', unit },
-    consumption: [{ orderId: 'order', productId: 'piece', inputId: 'pla', planned: d(10), used: null, unitCost: d('0.1'), input: { sku: 'PLA', name: 'PLA', currentCost: d('0.1'), lastPurchaseExpense: d('0.02'), unit } }],
+    consumption: [{ orderId: 'order', productId: 'piece', inputId: 'pla', planned: d(10), released: d(0), used: null, unitCost: d('0.1'), input: { sku: 'PLA', name: 'PLA', currentCost: d('0.1'), lastPurchaseExpense: d('0.02'), unit } }],
   }],
 });
 const sensitive = /cost|energyRate|powerWatts/i;
@@ -60,10 +61,10 @@ test('the finish preview keeps pieces and time but drops values without stock:vi
     finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false,
     items: [{ productId: 'piece', lost: d(1) }], inputs: [{ inputId: 'pla', used: d(10) }],
   };
-  const hidden = await service(order()).preview('order', data, false);
+  const hidden = await service(order()).preview('order', null, data, false);
   assert.doesNotMatch(JSON.stringify(hidden), sensitive);
   assert.deepEqual([hidden.printMinutes, hidden.items[0].good.toFixed(), hidden.items[0].lost.toFixed()], [60, '1', '1']);
-  assert.ok((await service(order()).preview('order', data, true)).totalCost.gt(0));
+  assert.ok((await service(order()).preview('order', null, data, true)).totalCost.gt(0));
 });
 
 test('the sale stays visible but profit and margin need stock:view', () => {
@@ -72,6 +73,20 @@ test('the sale stays visible but profit and margin need stock:view', () => {
   assert.equal(hidden.values.profit, undefined);
   assert.equal(presentOrder(order(), false).items[0].marginPercent, undefined);
   assert.equal(presentOrder(order(), true).sale.values.profit.toFixed(), '13.1');
+});
+
+test('pieces from stock enter the sale and its result at the average, never the production cost', () => {
+  const stored = order('PLANNED');
+  stored.items[0] = { ...stored.items[0], fromStock: d(1), product: { ...stored.items[0].product, currentCost: d(3) } };
+  const { sale, items } = presentOrder(stored, true, d(4));
+  // 3 pieces at 10 with 10% off and a 5% fee: net 25.65. Cost: 4 produced + 1 piece at 3.
+  assert.deepEqual([sale.values.gross.toFixed(), sale.values.net.toFixed(), sale.values.profit.toFixed()], ['30', '25.65', '18.65']);
+  assert.equal(items[0].stockUnitCost.toFixed(), '3');
+  const done = { ...stored, status: 'DONE', saleGross: d(30), saleDiscount: d(3), saleTotal: d(27), saleFee: d('1.35'), saleNet: d('25.65'), feePercent: d(5), paymentName: 'Pix' };
+  done.items = [{ ...stored.items[0], stockUnitCost: d(2) }];
+  // The stored production cost of 4 plus the frozen 2.00 of the stock piece.
+  assert.equal(presentOrder(done, true).sale.values.profit.toFixed(), '19.65');
+  assert.equal(presentOrder(done, false).items[0].stockUnitCost, undefined);
 });
 
 test('a finished order shows the frozen sale, even if the payment method changes later', () => {
@@ -86,7 +101,7 @@ test('the finish preview sells only the good pieces', async () => {
     finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false,
     items: [{ productId: 'piece', lost: d(1) }], inputs: [{ inputId: 'pla', used: d(10) }],
   };
-  const { sale } = await service(order()).preview('order', data, false);
+  const { sale } = await service(order()).preview('order', null, data, false);
   assert.deepEqual([sale.gross.toFixed(), sale.total.toFixed(), sale.net.toFixed()], ['10', '9', '8.55']);
   assert.equal(sale.profit, undefined);
 });
@@ -103,7 +118,7 @@ test('the finish preview charges the input expense on the real consumption', asy
   const data = {
     finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false, items: [], inputs: [{ inputId: 'pla', used: d(5) }],
   };
-  const preview = await service(order()).preview('order', data, true);
+  const preview = await service(order()).preview('order', null, data, true);
   assert.equal(preview.expenseCost.toFixed(), '0.1');
   assert.equal(preview.totalCost.toFixed(), '2.8');
 });
@@ -164,7 +179,7 @@ const colored = (sku, exact = []) => ({ sku, wastePercent: d(10), recipe: exact.
 const brandDb = {
   product: { findMany: async () => [roll('a', 100), roll('b', 90)] },
   // Brand a has more balance, but a running print holds 30 of it.
-  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30) } }] },
+  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] },
 };
 
 test('a chosen brand takes the whole color, and without a choice the free balance decides', async () => {

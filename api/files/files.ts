@@ -306,6 +306,9 @@ export class PendingUploadController {
   }
 }
 
+/** An image for the page. The type comes from the checked extension, never from what the browser declared. */
+export const inlineImage = (file: Awaited<ReturnType<FileService['open']>>) => new StreamableFile(file.content, { type: imageType(file.name), disposition: 'inline', length: file.size });
+
 @Controller('catalog/products/:id/image')
 export class ProductImageController {
   constructor(@Inject(FileService) private files: FileService) {}
@@ -313,11 +316,7 @@ export class ProductImageController {
   @Require('catalog:view')
   @Get()
   @Header('X-Content-Type-Options', 'nosniff')
-  async show(@Param('id') id: string) {
-    const file = await this.files.openProductImage(parse(idField, id));
-    // The type comes from the checked extension, never from what the browser declared.
-    return new StreamableFile(file.content, { type: imageType(file.name), disposition: 'inline', length: file.size });
-  }
+  async show(@Param('id') id: string) { return inlineImage(await this.files.openProductImage(parse(idField, id))); }
 
   @Require('catalog:operate')
   @Audit('Enviar imagem do produto')

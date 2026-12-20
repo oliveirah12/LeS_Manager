@@ -19,6 +19,7 @@ import { BankConnectionService } from './finance/connection';
 import { FinanceController, FinanceService } from './finance/finance';
 import { HealthController } from './health';
 import { ProductionCorrectionController, ProductionCorrectionService } from './production/corrections';
+import { PlateCorrectionController, PlateCorrectionService } from './production/plate-corrections';
 import { ProductionOrderController, ProductionOrderService } from './production/orders';
 import { PaymentMethodController, PaymentMethodService } from './production/payments';
 import { ProductionController, ProductionService } from './production/production';
@@ -27,6 +28,9 @@ import { PurchaseController, PurchaseService } from './purchases/purchases';
 import { CompanyController, CompanyService } from './registrations/company';
 import { CostItemController, CostItemService } from './registrations/costs';
 import { QuoteController, QuoteService } from './quotes/quotes';
+import { SaleController, SaleService } from './sales/sales';
+import { BankMatchController, BankMatchService } from './receivables/bank-match';
+import { ReceivableController, ReceivableService } from './receivables/receivables';
 import { SupplierController, SupplierService } from './purchases/suppliers';
 import { Database, DatabaseErrors } from './shared';
 import { StockController } from './stock/controller';
@@ -56,8 +60,8 @@ class StockModule {}
 class FinanceModule {}
 
 @Module({
-  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, ProductionOrderController, PaymentMethodController],
-  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PaymentMethodService],
+  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, ProductionOrderController, PaymentMethodController],
+  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PaymentMethodService],
   exports: [ProductionOrderService],
 })
 class ProductionModule {}
@@ -71,14 +75,17 @@ class PurchasesModule {}
 @Module({ imports: [FilesModule], controllers: [CompanyController, CostItemController], providers: [CompanyService, CostItemService], exports: [CompanyService] })
 class RegistrationsModule {}
 
-@Module({ imports: [ProductionModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })
+@Module({ imports: [StockModule, RegistrationsModule], controllers: [SaleController, ReceivableController, BankMatchController], providers: [SaleService, ReceivableService, BankMatchService], exports: [SaleService] })
+class SalesModule {}
+
+@Module({ imports: [ProductionModule, SalesModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })
 class QuotesModule {}
 
 @Module({ controllers: [AuditController], providers: [AuditRetention] })
 class AuditModule {}
 
 @Module({
-  imports: [PersistenceModule, AccessModule, CatalogModule, StockModule, FinanceModule, ProductionModule, PurchasesModule, RegistrationsModule, QuotesModule, AuditModule],
+  imports: [PersistenceModule, AccessModule, CatalogModule, StockModule, FinanceModule, ProductionModule, PurchasesModule, RegistrationsModule, QuotesModule, SalesModule, AuditModule],
   controllers: [HealthController],
 })
 class AppModule {}

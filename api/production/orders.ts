@@ -8,11 +8,12 @@ import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
 import { Database, dayRange, idField, listFilter, nonnegative, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
-import { printerHourCost, productionBudget, productionCosting, salePricing, sumValues } from '../stock/cost';
+import { allocate, printerHourCost, productionBudget, salePricing, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
 import { InputUse, resolveExpenses, suggestedExpense } from './expenses';
 import { allocateExtras, extraInputsField, mergeExtras, requireExtras } from './extras';
-import { approveIntoOrder } from '../quotes/import';
+import { approveIntoOrder, importedRecipes } from '../quotes/import';
+import { followOrder, settleSale } from '../sales/delivery';
 import { matchingProductIds, orderSearch } from './order-search';
 import { ColorKey, ColorMember, colorLabel, colorLabelSelect, colorMembersById } from '../catalog/colors';
 import { BrandPick, brandPicker, colorBrandsField, colorChoices, colorChoiceSelect, productColors } from './brands';
@@ -20,22 +21,28 @@ import { PlanRow, planExpenses, setInputTotals, splitColor, substituteInputs } f
 import { orderSale, saleFields, saleResult } from './sale';
 import { busyWithin, findClash, Period } from './schedule';
 import {
-  forecastFields, forecastWhere, forecastWithin, machineCostOf, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
-  slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
+  forecastFields, forecastWhere, forecastWithin, orderSlotsField, possibleSlotClashes, requireApartSlots, SlotPlan, slotAsOrder, slotRows,
+  plateContents, slotScheduleFields, slotsMachineCost, slotsOf, slotSummary, slotValues,
 } from './slots';
+import { endedItems, orderClosing, plateClosing, PlateClosing, plateShares, replacement } from './plates';
+
+/** The products a plate may print, with the quantity the plates must add up to. */
+const plateProducts = (items: { productId: string; quantity: Prisma.Decimal }[], products: { id: string; sku: string }[]) =>
+  items.map(item => ({ productId: item.productId, quantity: item.quantity, sku: products.find(product => product.id === item.productId)?.sku ?? item.productId }));
 
 const dateField = z.iso.datetime().transform(value => new Date(value));
 export const minutesField = z.number().int().positive().max(1000000);
 const expenseTitle = z.string().trim().min(1, 'Informe o título da despesa').max(120);
 export const manualExpenses = z.array(z.object({ title: expenseTitle, value: nonnegative })).max(50);
 const orderFields = {
-  /** One printer, start and time, or `slots` when the plates print in groups. */
+  /** One printer, start and time, or `slots` when the order prints several plates. */
   printerId: idField.optional(), plannedStart: dateField.optional(), estimatedMinutes: minutesField.optional(),
   slots: orderSlotsField,
   notes: z.string().trim().max(500).optional(),
   ...saleFields,
+  /** `quantity` is what the order produces, and `fromStock` the pieces it takes from stock on top of it. */
   items: z.array(z.object({
-    productId: idField, quantity: positive, salePrice: positive.nullable().optional(), marginPercent: marginField.nullable().optional(),
+    productId: idField, quantity: nonnegative, fromStock: nonnegative.optional(), salePrice: positive.nullable().optional(), marginPercent: marginField.nullable().optional(),
   })).min(1).max(50),
   /** Reaches the recipe colors of products entering the order. The ones already in it change through `colorSplits`. */
   colorBrands: colorBrandsField.default([]),
@@ -60,26 +67,31 @@ export const updateFields = z.object({
     colorInputId: idField, lines: z.array(z.object({ inputId: idField, planned: positive })).min(1).max(20),
   })).max(50).default([]),
 });
-/** Without a group, the first one still waiting starts. */
+/** Without a plate, the first one still waiting starts. */
 const startFields = z.object({ startedAt: dateField.optional(), position: z.number().int().min(1).max(20).optional() });
-const slotFinishFields = z.object({ finishedAt: dateField });
 const positionField = z.coerce.number().int().min(1).max(20);
+/** Lost pieces go back to a plate that has not started, or to a new plate with its own printer and time. */
+const replaceFields = z.object({
+  productId: idField, quantity: positive, position: z.number().int().min(1).max(20).optional(),
+  slot: z.object({ printerId: idField, plannedStart: dateField, minutes: minutesField }).optional(),
+}).refine(data => (data.position === undefined) !== (data.slot === undefined), 'Escolha uma placa que ainda não começou ou crie uma nova.');
 const usedField = z.array(z.object({ inputId: idField, used: nonnegative })).max(200);
 export const finishFields = z.object({
   finishedAt: dateField, printMinutes: minutesField.optional(), absorbLoss: z.boolean().default(false), shipOut: z.boolean().default(false),
-  items: z.array(z.object({ productId: idField, lost: nonnegative })).max(50), inputs: usedField,
+  items: z.array(z.object({ productId: idField, lost: nonnegative })).max(50).default([]), inputs: usedField.default([]),
 });
 const cancelFields = z.object({ inputs: usedField.default([]) });
 type Finish = z.infer<typeof finishFields>;
 
 export const orderInclude = {
   printer: true, paymentMethod: true, user: { select: { name: true } },
-  slots: { orderBy: { position: 'asc' }, include: { printer: true } },
+  slots: { orderBy: { position: 'asc' }, include: { printer: true, items: { orderBy: { productId: 'asc' }, include: { product: { select: { sku: true } } } }, inputs: true } },
   expenses: { orderBy: { title: 'asc' } },
+  sale: { select: { id: true, number: true, status: true, deliveredAt: true } },
   items: {
     orderBy: { productId: 'asc' },
     include: {
-      product: { select: { sku: true, name: true, ...productInclude } },
+      product: { select: { sku: true, name: true, currentCost: true, ...productInclude } },
       consumption: {
         orderBy: { inputId: 'asc' },
         include: {
@@ -98,15 +110,18 @@ const statusNames = { PLANNED: 'Planejada', PRINTING: 'Em impressão', DONE: 'Co
 export function orderInputs(order: LoadedOrder) {
   const inputs = new Map<string, {
     inputId: string; sku: string; name: string; brand: string | null; symbol: string; familyId: string; planned: Prisma.Decimal; used: Prisma.Decimal | null;
+    /** What the open plates still hold of the plan: the planned amount minus the share of the plates already ended. */
+    held: Prisma.Decimal;
     parts: { productId: string; planned: Prisma.Decimal; colorInputId: string | null }[]; replaces: string[];
     colors: (ColorKey & { id: string; label: string })[];
   }>();
   for (const row of order.items.flatMap(item => item.consumption)) {
     const line = inputs.get(row.inputId) ?? {
       inputId: row.inputId, sku: row.input.sku, name: row.input.name, brand: row.input.brand?.name ?? null, symbol: symbolOf(row.input), familyId: row.input.unit.familyId,
-      planned: new Prisma.Decimal(0), used: null, parts: [], replaces: [], colors: [],
+      planned: new Prisma.Decimal(0), used: null, held: new Prisma.Decimal(0), parts: [], replaces: [], colors: [],
     };
     line.planned = line.planned.plus(row.planned);
+    line.held = line.held.plus(row.planned).minus(row.released);
     line.parts.push({ productId: row.productId, planned: row.planned, colorInputId: row.colorInputId });
     if (row.colorInput && !line.colors.some(color => color.id === row.colorInput!.id)) {
       const { id, typeId, groupId, colorId } = row.colorInput;
@@ -137,14 +152,28 @@ const currentExpenses = (order: LoadedOrder) => order.status === 'DONE' || order
 
 const orderFee = (order: LoadedOrder) => order.feePercent ?? order.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
 
+/**
+ * What the pieces from stock cost the sale: the average frozen at the end, or today's average while the order is open.
+ * They were not produced, so they stay out of the production cost and only enter the sale result.
+ */
+export const stockPiecesCost = (order: LoadedOrder) => sumValues(order.items.filter(item => item.fromStock.gt(0))
+  .map(item => item.fromStock.times((order.status === 'DONE' ? item.stockUnitCost : item.product.currentCost) ?? 0))).toDecimalPlaces(12);
+
+/** A linked sale, even a canceled one, takes the revenue out of the order, so its pieces only leave through a sale. */
+function requireSaleShipment(order: LoadedOrder, data: Finish) {
+  if (data.shipOut && order.sale) throw new BadRequestException('As peças desta ordem saem do estoque pelo módulo de Vendas. Conclua a ordem sem a saída direta.');
+}
+
 /** Sale of an order: live until it finishes, then the frozen values. Profit and margin reveal the cost, so they need stock:view. */
-function presentSale(order: LoadedOrder, seeCosts: boolean, cost: Prisma.Decimal | null) {
-  const live = () => orderSale(order.items.map(item => ({ quantity: item.planned, salePrice: item.salePrice })), order.discountPercent, orderFee(order));
+function presentSale(order: LoadedOrder, seeCosts: boolean, production: Prisma.Decimal | null) {
+  const cost = production && production.plus(stockPiecesCost(order));
+  const live = () => orderSale(order.items.map(item => ({ quantity: item.planned.plus(item.fromStock), salePrice: item.salePrice })), order.discountPercent, orderFee(order));
   const frozen = () => order.saleGross === null ? null : {
     gross: order.saleGross, discount: order.saleDiscount!, total: order.saleTotal!, fee: order.saleFee!, net: order.saleNet!,
     partial: order.items.some(item => item.salePrice === null),
   };
-  const values = order.status === 'DONE' ? frozen() : order.status === 'CANCELED' ? null : live();
+  // The linked sale holds the revenue, so the order does not show a second one.
+  const values = order.sale ? null : order.status === 'DONE' ? frozen() : order.status === 'CANCELED' ? null : live();
   return {
     discountPercent: order.discountPercent, paymentMethodId: order.paymentMethodId, paymentName: order.paymentName ?? order.paymentMethod?.name ?? null,
     feePercent: orderFee(order), customFee: order.feePercent !== null,
@@ -160,18 +189,32 @@ export function presentOrder(order: LoadedOrder, seeCosts: boolean, estimatedCos
     startedAt: order.startedAt, finishedAt: order.finishedAt, printMinutes: order.printMinutes, absorbLoss: order.absorbLoss,
     printer: { id: order.printer.id, name: order.printer.name }, inputs: orderInputs(order),
     slots: order.slots.map(slot => ({
-      position: slot.position, plates: slot.plates, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
+      position: slot.position, printer: { id: slot.printer.id, name: slot.printer.name }, plannedStart: slot.plannedStart, minutes: slot.minutes,
       expectedEnd: slot.expectedEnd, startedAt: slot.startedAt, finishedAt: slot.finishedAt, printMinutes: slot.printMinutes,
+      absorbLoss: slot.absorbLoss,
+      items: slot.items.map(item => ({
+        productId: item.productId, quantity: item.quantity, lost: item.lost,
+        ...(seeCosts ? { unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost } : {}),
+      })),
+      // An open plate shows its share of the plan, which its finish form starts from. An ended one shows what it used.
+      inputs: slot.finishedAt
+        ? slot.inputs.map(row => ({ productId: row.productId, inputId: row.inputId, planned: row.planned, used: row.used }))
+        : order.status === 'PRINTING' || order.status === 'PLANNED'
+          ? plateShares(order, slot).map(row => ({ productId: row.productId, inputId: row.inputId, planned: row.planned, used: null })) : [],
       ...(seeCosts ? { machineCost: slot.machineCost } : {}),
     })),
     sale: presentSale(order, seeCosts, estimatedCost ?? order.totalCost),
+    linkedSale: order.sale && { id: order.sale.id, number: order.sale.number, status: order.sale.status },
     expenses: currentExpenses(order).filter(row => row.source === 'MANUAL' || row.edited || row.value.gt(0)).map(row => ({
       id: row.id, source: row.source, inputId: row.inputId, title: row.title, value: row.value, edited: row.edited, suggested: row.suggested,
     })),
     items: order.items.map(item => ({
-      orderId: item.orderId, productId: item.productId, planned: item.planned, good: item.good, lost: item.lost,
+      orderId: item.orderId, productId: item.productId, planned: item.planned, fromStock: item.fromStock, good: item.good, lost: item.lost,
       sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), salePrice: item.salePrice,
-      ...(seeCosts ? { unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost, marginPercent: item.marginPercent } : {}),
+      ...(seeCosts ? {
+        unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost, marginPercent: item.marginPercent,
+        stockUnitCost: order.status === 'DONE' ? item.stockUnitCost : item.fromStock.gt(0) ? item.product.currentCost : null,
+      } : {}),
     })),
     ...(seeCosts ? {
       powerWatts: order.powerWatts, energyRate: order.energyRate, hourlyCost: order.hourlyCost,
@@ -202,45 +245,17 @@ function orderBudget(order: LoadedOrder, energyRate: Prisma.Decimal) {
   };
 }
 
-/** Everything a conclusion decides, shared by the preview and the real finish so both show the same numbers. */
-function closing(order: LoadedOrder, energyRate: Prisma.Decimal, data: Finish) {
-  if (order.status !== 'PRINTING' || !order.startedAt) throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
-  if (order.slots.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todos os grupos de placas antes de concluir a ordem.');
-  const running = order.slots.filter(slot => !slot.finishedAt);
-  if (running.some(slot => data.finishedAt <= slot.startedAt!)) throw new BadRequestException('O término precisa ser depois do início.');
-  if (data.printMinutes !== undefined && running.length > 1) {
-    throw new BadRequestException('Mais de um grupo ainda imprime. Termine os outros antes ou deixe o tempo pelo relógio.');
-  }
-  if (data.items.some(row => !order.items.some(item => item.productId === row.productId))) throw new BadRequestException('Produto fora da ordem.');
-  const inputs = orderInputs(order);
-  if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
-  const items = order.items.map(item => {
-    const lost = storedDecimal(data.items.find(row => row.productId === item.productId)?.lost ?? new Prisma.Decimal(0));
-    if (lost.gt(item.planned)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
-    return { productId: item.productId, planned: item.planned, lost };
-  });
-  const used = new Map(inputs.map(input => [
-    input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? input.planned),
-  ]));
-  // Each group running now ends with the order. Groups finished before keep the minutes and cost frozen then.
-  const slots = running.map(slot => {
-    const minutes = data.printMinutes ?? elapsedMinutes(slot.startedAt!, data.finishedAt);
-    return { id: slot.id, printMinutes: minutes, machineCost: machineCostOf(slot.printer, energyRate, minutes) };
-  });
-  const done = order.slots.filter(slot => slot.finishedAt);
-  const printMinutes = [...done, ...slots].reduce((sum, slot) => sum + slot.printMinutes!, 0);
-  const machineCost = sumValues([...done.map(slot => slot.machineCost!), ...slots.map(slot => slot.machineCost)]).toDecimalPlaces(12);
-  const expenses = resolveExpenses(order.expenses, inputUses(order, used));
-  const costing = productionCosting({ items, rows: costingRows(order), used, machineCost, absorbLoss: data.absorbLoss, expenses });
-  // Only good pieces can be sold, so a loss lowers the sale of the order.
-  const feePercent = orderFee(order);
-  const sale = orderSale(costing.items.map(item => ({
-    quantity: item.good, salePrice: order.items.find(row => row.productId === item.productId)!.salePrice,
-  })), order.discountPercent, feePercent);
-  return { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots };
+/** The plate the order-level routes end: the only one still open once the others ended. */
+function lastOpenPlate(order: LoadedOrder) {
+  if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão pode ser concluída.');
+  const open = order.slots.filter(slot => !slot.finishedAt);
+  if (open.some(slot => !slot.startedAt)) throw new ConflictException('Inicie todas as placas antes de concluir a ordem.');
+  if (open.length !== 1) throw new ConflictException('Mais de uma placa ainda imprime. Termine cada uma em Terminar placa.');
+  return open[0].position;
 }
 
-const elapsedMinutes = (start: Date, end: Date) => Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000));
+const skuOf = (order: LoadedOrder, productId: string) => order.items.find(item => item.productId === productId)?.product.sku
+  ?? order.items.flatMap(item => item.consumption).find(row => row.inputId === productId)?.input.sku ?? productId;
 
 export const recipeProductInclude = {
   type: true, recipe: { include: { input: true } }, colorRecipe: { include: { colorInput: { select: colorLabelSelect } } },
@@ -282,6 +297,11 @@ function requireDistinctLines(rows: PlanRow[], names: Map<string, string>) {
   }
 }
 
+/** The pieces a line takes from stock, as the audit shows them. */
+const stockText = (item: { fromStock: Prisma.Decimal }) => item.fromStock.gt(0) ? ' + ' + item.fromStock.toFixed() + ' do estoque' : '';
+/** The pieces sold for a line: the good ones produced and the ones taken from stock. */
+export const soldPieces = (good: Prisma.Decimal, item: { fromStock: Prisma.Decimal }) => good.plus(item.fromStock);
+
 const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => input.sku + ' × ' + input.planned.toFixed()
   + (input.replaces.length ? ' (substitui ' + input.replaces.join(', ') + ')' : '')
   + (input.colors.length ? ' (por cor ' + input.colors.map(color => color.label).join(', ') + ')' : '')).sort();
@@ -289,8 +309,8 @@ const inputValues = (order: LoadedOrder) => orderInputs(order).map(input => inpu
 /** Readable picture of a planned order, so the audit shows what an edit changed. */
 const planValues = (order: LoadedOrder) => ({
   Impressora: order.printer.name, 'Início previsto': order.plannedStart.toISOString(), 'Tempo (min)': order.estimatedMinutes, 'Observação': order.notes,
-  Grupos: slotValues(order.slots),
-  Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
+  Placas: slotValues(order.slots),
+  Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + stockText(item) + ' · preço ' + (item.salePrice?.toFixed() ?? '—')).sort(),
   Insumos: inputValues(order),
   Despesas: currentExpenses(order).filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
   'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null, 'Taxa (%)': order.feePercent?.toFixed() ?? null,
@@ -342,7 +362,7 @@ export class ProductionOrderService {
     return tx.productionSettings.findUniqueOrThrow({ where: { id: 'default' } }).then(settings => settings.energyRate);
   }
 
-  /** Every group of every order that may hold the printer in the period. */
+  /** Every plate of every order that may hold the printer in the period. */
   private async ordersAround(tx: Prisma.TransactionClient, printerId: string, period: Period, ignoreId?: string) {
     const slots = await tx.productionSlot.findMany({
       where: { printerId, ...(ignoreId ? { orderId: { not: ignoreId } } : {}), ...possibleSlotClashes(period) },
@@ -369,14 +389,14 @@ export class ProductionOrderService {
     const period = { start, end: new Date(start.getTime() + minutes * 60000) };
     const clash = findClash(await this.ordersAround(tx, printerId, period, ignoreId), period, new Date());
     if (clash) {
-      const name = 'pela ordem #' + clash.order.number + (clash.order.group ? ' (grupo ' + clash.order.group + ')' : '');
+      const name = 'pela ordem #' + clash.order.number + (clash.order.plate ? ' (placa ' + clash.order.plate + ')' : '');
       throw new ConflictException('A impressora está ocupada ' + name + ', de ' + panelDate.format(clash.busy.start) + ' até ' + panelDate.format(clash.busy.end) + '.');
     }
   }
 
   /**
-   * Checks the groups of an order: active printers (an inactive one only stays where it was), no overlap among them,
-   * and a free printer for each group that moved. Orders saved before this rule may overlap, and keeping their time stays allowed.
+   * Checks the plates of an order: active printers (an inactive one only stays where it was), no overlap among them,
+   * and a free printer for each plate that moved. Orders saved before this rule may overlap, and keeping their time stays allowed.
    */
   private async requireSlots(tx: Prisma.TransactionClient, slots: SlotPlan[], current?: LoadedOrder) {
     requireApartSlots(slots);
@@ -446,7 +466,7 @@ export class ProductionOrderService {
 
   create(data: OrderCreate, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
-      const order = await this.createIn(tx, data, userId, seeCosts);
+      const order = await this.createIn(tx, data, userId, seeCosts, await importedRecipes(tx, data.quoteIds));
       const numbers = await approveIntoOrder(tx, data.quoteIds, order.id);
       if (numbers.length) auditChange(null, { 'Orçamentos aprovados': numbers.map(number => '#' + number) });
       return { ...order, quotes: numbers };
@@ -454,27 +474,33 @@ export class ProductionOrderService {
   }
 
   /** Runs inside the caller's transaction, so an approved quote and its order are saved together or not at all. */
-  async createIn(tx: Prisma.TransactionClient, data: Omit<OrderCreate, 'quoteIds'>, userId: string, seeCosts: boolean) {
+  /** `recipes` are recipes edited in the quotes, which replace the registered ones of their products. */
+  async createIn(
+    tx: Prisma.TransactionClient, data: Omit<OrderCreate, 'quoteIds'>, userId: string, seeCosts: boolean,
+    recipes = new Map<string, Pick<RecipeProduct, 'recipe' | 'colorRecipe'>>(),
+  ) {
     const ids = data.items.map(item => item.productId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Inclua cada produto apenas uma vez.');
     const slots = slotsOf(data);
     const printers = await this.requireSlots(tx, slots);
     const printer = printers.find(row => row.id === slots[0].printerId)!;
     const payment = await this.paymentMethod(tx, data.paymentMethodId);
-    const products = await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude });
+    const products = (await tx.product.findMany({ where: { id: { in: ids } }, include: recipeProductInclude })).map(product => ({ ...product, ...recipes.get(product.id) }));
     const brands = await brandPicker(tx, products, data.colorBrands);
+    const plates = plateContents(slots, plateProducts(data.items, products));
     const extras = await requireExtras(tx, data.extraInputs, ids);
+    await this.requireStockPieces(tx, data.items, products);
     const lines = data.items.map(item => {
       const product = requireManufactured(products.find(row => row.id === item.productId));
       return {
-        productId: product.id, planned: storedDecimal(item.quantity),
+        productId: product.id, planned: storedDecimal(item.quantity), fromStock: storedDecimal(item.fromStock ?? new Prisma.Decimal(0)),
         // The registered price and margin are the starting point. Changing them here affects only this order.
         salePrice: item.salePrice === undefined ? product.salePrice : item.salePrice && storedDecimal(item.salePrice),
         marginPercent: !seeCosts || item.marginPercent === undefined ? product.marginPercent : item.marginPercent,
-        recipe: recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })),
+        recipe: item.quantity.gt(0) ? recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null })) : [],
       };
     });
-    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs));
+    const consumption = mergeExtras(lines.flatMap(line => line.recipe), allocateExtras(lines, data.extraInputs)).filter(row => row.planned.gt(0));
     const items = lines.map(({ recipe, ...line }) => ({
       ...line,
       consumption: { create: consumption.filter(row => row.productId === line.productId)
@@ -494,15 +520,15 @@ export class ProductionOrderService {
     ];
     const order = await tx.productionOrder.create({
       data: {
-        ...slotSummary(slots), slots: { create: slotRows(slots) }, userId, notes: data.notes || null, items: { create: items },
+        ...slotSummary(slots), slots: { create: slotRows(plates) }, userId, notes: data.notes || null, items: { create: items },
         discountPercent: data.discountPercent ?? 0, paymentMethodId: payment?.id ?? null, feePercent: data.feePercent ?? null,
         expenses: { create: expenses },
       },
       include: orderInclude,
     });
     auditChange(null, {
-      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Grupos: slotValues(order.slots),
-      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed()).sort(), Insumos: inputValues(order),
+      Ordem: order.number, Impressora: printer.name, 'Situação': statusNames.PLANNED, Placas: slotValues(order.slots),
+      Produtos: order.items.map(item => item.product.sku + ' × ' + item.planned.toFixed() + stockText(item)).sort(), Insumos: inputValues(order),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': payment?.name ?? null,
       Despesas: expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
     });
@@ -527,7 +553,8 @@ export class ProductionOrderService {
       const baseRows: PlanRow[] = data.items.flatMap(item => {
         const product = requireManufactured(products.find(row => row.id === item.productId));
         const current = order.items.find(row => row.productId === item.productId);
-        if (!current) return recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null }));
+        if (!item.quantity.gt(0)) return [];
+        if (!current?.planned.gt(0)) return recipeConsumption(product, item.quantity, brands.pick).map(row => ({ ...row, productId: product.id, originalInputId: null }));
         const ratio = item.quantity.div(current.planned);
         return current.consumption.map(row => ({
           productId: row.productId, inputId: row.inputId, originalInputId: row.originalInputId, colorInputId: row.colorInputId,
@@ -537,6 +564,9 @@ export class ProductionOrderService {
       const splitRows = await this.applyColorSplits(tx, baseRows, data.colorSplits);
       const exactRows = splitRows.filter(row => !row.colorInputId);
       await requireExtras(tx, data.extraInputs, ids);
+      const fromStock = new Map(data.items.map(item => [item.productId,
+        item.fromStock === undefined ? order.items.find(row => row.productId === item.productId)?.fromStock ?? new Prisma.Decimal(0) : storedDecimal(item.fromStock)]));
+      await this.requireStockPieces(tx, data.items.map(item => ({ ...item, fromStock: fromStock.get(item.productId)! })), products, id);
       const known = await tx.product.findMany({
         where: { id: { in: [...new Set([...splitRows.map(row => row.inputId), ...replacements.values(), ...data.extraInputs.map(row => row.inputId)])] } },
         include: { type: true, unit: true },
@@ -580,7 +610,7 @@ export class ProductionOrderService {
         const before = order.items.find(row => row.productId === item.productId);
         const product = products.find(row => row.id === item.productId)!;
         return {
-          productId: item.productId, planned: quantities.get(item.productId)!,
+          productId: item.productId, planned: quantities.get(item.productId)!, fromStock: fromStock.get(item.productId)!,
           salePrice: salePrice(item),
           marginPercent: seeCosts && item.marginPercent !== undefined ? item.marginPercent : before ? before.marginPercent : product.marginPercent,
           consumption: { create: rows.filter(row => row.productId === item.productId).map(row => ({
@@ -594,7 +624,7 @@ export class ProductionOrderService {
       const updated = await tx.productionOrder.update({
         where: { id },
         data: {
-          ...slotSummary(slots), slots: { deleteMany: {}, create: slotRows(slots) },
+          ...slotSummary(slots), slots: { deleteMany: {}, create: slotRows(plateContents(slots, plateProducts(data.items, products))) },
           notes: data.notes === undefined ? order.notes : data.notes || null,
           discountPercent: data.discountPercent ?? order.discountPercent, paymentMethodId: payment?.id ?? null,
           feePercent: data.feePercent === undefined ? order.feePercent : data.feePercent,
@@ -602,6 +632,7 @@ export class ProductionOrderService {
         },
         include: orderInclude,
       });
+      await followOrder(tx, updated);
       auditChange(planValues(order), planValues(updated));
       return presentOrder(updated, seeCosts);
     });
@@ -629,6 +660,24 @@ export class ProductionOrderService {
     return result;
   }
 
+  /**
+   * The pieces taken from stock must fit the free balance, and the order must still produce something: an order made only of
+   * stock pieces would have no plate to print. On an edit, what this order already holds counts as free for it.
+   */
+  private async requireStockPieces(
+    tx: Prisma.TransactionClient, items: { productId: string; quantity: Prisma.Decimal; fromStock?: Prisma.Decimal }[], products: { id: string; sku: string; quantity: Prisma.Decimal }[], orderId?: string,
+  ) {
+    if (!items.some(item => item.quantity.gt(0))) throw new BadRequestException('A ordem precisa de ao menos uma peça a produzir.');
+    for (const item of items) {
+      const amount = storedDecimal(item.fromStock ?? new Prisma.Decimal(0));
+      const product = products.find(row => row.id === item.productId)!;
+      if (!amount.gt(0) && !item.quantity.gt(0)) throw new BadRequestException('Informe a quantidade de ' + product.sku + '.');
+      if (!amount.gt(0)) continue;
+      const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id, orderId));
+      if (free.lt(amount)) throw new ConflictException('O saldo livre de ' + product.sku + ' é ' + Prisma.Decimal.max(0, free).toFixed() + ', menos que as ' + amount.toFixed() + ' peças do estoque.');
+    }
+  }
+
   /** An inactive method leaves the lists, but an order that already uses it may keep it. */
   private async paymentMethod(tx: Prisma.TransactionClient, id: string | null | undefined, currentId: string | null = null) {
     if (!id) return null;
@@ -639,25 +688,25 @@ export class ProductionOrderService {
   }
 
   /**
-   * Starting reserves the inputs, so two running prints never count on the same balance. The first group reserves them all,
-   * and each next group only marks its own printer as busy.
+   * Starting reserves the inputs, so two running prints never count on the same balance. The first plate reserves them all,
+   * and each next plate only marks its own printer as busy.
    */
   start(id: string, data: z.infer<typeof startFields>, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Só uma ordem planejada ou em impressão pode iniciar um grupo.');
+      if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Só uma ordem planejada ou em impressão pode iniciar uma placa.');
       const slot = data.position === undefined ? order.slots.find(row => !row.startedAt) : order.slots.find(row => row.position === data.position);
-      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
-      if (slot.startedAt) throw new ConflictException('Este grupo já foi iniciado.');
-      if (!slot.printer.active) throw new ConflictException('A impressora deste grupo está inativa.');
+      if (!slot) throw new NotFoundException('Placa não encontrada.');
+      if (slot.startedAt) throw new ConflictException('Esta placa já foi iniciada.');
+      if (!slot.printer.active) throw new ConflictException('A impressora desta placa está inativa.');
       if (order.status === 'PLANNED') await this.requireInputs(tx, order);
       const startedAt = data.startedAt ?? new Date();
       const expectedEnd = new Date(startedAt.getTime() + slot.minutes * 60000);
       await tx.productionSlot.update({ where: { id: slot.id }, data: { startedAt, expectedEnd } });
-      const group = order.slots.length > 1 ? 'Grupo ' + slot.position : null;
+      const plate = order.slots.length > 1 ? 'Placa ' + slot.position : null;
       auditChange(
-        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PLANNED } : {}), ...(group ? { [group]: 'Aguardando' } : {}) },
-        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PRINTING } : {}), ...(group ? { [group]: 'Imprimindo' } : {}) },
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PLANNED } : {}), ...(plate ? { [plate]: 'Aguardando' } : {}) },
+        { ...(order.status === 'PLANNED' ? { 'Situação': statusNames.PRINTING } : {}), ...(plate ? { [plate]: 'Imprimindo' } : {}) },
       );
       const ends = order.slots.map(row => row.id === slot.id ? expectedEnd : row.expectedEnd);
       const updated = await tx.productionOrder.update({
@@ -669,20 +718,159 @@ export class ProductionOrderService {
     });
   }
 
-  /** A group that ends before the others frees its printer. The last one ends with the order, when pieces and losses are counted. */
-  finishSlot(id: string, position: number, data: z.infer<typeof slotFinishFields>, seeCosts: boolean) {
+  /**
+   * Ending a plate counts its own losses and consumption: its inputs leave stock and its reservation, and its good pieces
+   * enter stock at the plate's cost, held for the order. The last plate also ends the order with the sum of every plate.
+   */
+  finishSlot(id: string, position: number | null, data: Finish, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
-      if (order.status !== 'PRINTING') throw new ConflictException('Só uma ordem em impressão tem grupos para terminar.');
-      const slot = order.slots.find(row => row.position === position);
-      if (!slot) throw new NotFoundException('Grupo de placas não encontrado.');
-      if (!slot.startedAt || slot.finishedAt) throw new ConflictException('Este grupo não está imprimindo.');
-      if (order.slots.every(row => row.id === slot.id || row.finishedAt)) throw new ConflictException('Este é o último grupo: conclua a ordem para terminá-lo.');
-      if (data.finishedAt <= slot.startedAt) throw new BadRequestException('O término precisa ser depois do início.');
-      const printMinutes = elapsedMinutes(slot.startedAt, data.finishedAt);
-      const machineCost = machineCostOf(slot.printer, await this.energyRate(tx), printMinutes);
-      await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes, machineCost } });
-      auditChange({ ['Grupo ' + position]: 'Imprimindo' }, { ['Grupo ' + position]: 'Terminado', 'Tempo (min)': printMinutes });
+      const energyRate = await this.energyRate(tx);
+      const plate = plateClosing(order, position ?? lastOpenPlate(order), energyRate, data);
+      const { slot, costing } = plate;
+      const reason = 'Ordem de produção #' + order.number + (order.slots.length > 1 ? ' · placa ' + slot.position : '');
+      for (const [inputId, amount] of plate.used) {
+        if (!amount.gt(0)) continue;
+        const product = await tx.product.findUniqueOrThrow({ where: { id: inputId } });
+        await this.stock.record(tx, product, amount.neg(), 'PRODUCTION_OUT', userId, reason, product.currentCost, undefined, id);
+      }
+      for (const row of costing.rows) {
+        await tx.productionConsumption.update({
+          where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } }, data: { released: { increment: row.planned } },
+        });
+      }
+      await tx.productionSlotInput.createMany({ data: costing.rows.map(row => ({
+        slotId: slot.id, productId: row.productId, inputId: row.inputId, planned: row.planned, used: row.used, unitCost: row.unitCost,
+      })) });
+      await tx.productionSlot.update({
+        where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes: plate.printMinutes, machineCost: plate.machineCost, absorbLoss: data.absorbLoss },
+      });
+      for (const item of costing.items) {
+        await tx.productionSlotItem.update({
+          where: { slotId_productId: { slotId: slot.id, productId: item.productId } },
+          data: { lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+        });
+        if (!item.good.gt(0)) continue;
+        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+        await this.stock.record(tx, product, item.good, 'PRODUCTION_IN', userId, reason, item.unitCost, undefined, id);
+      }
+      const name = order.slots.length > 1 ? 'Placa ' + slot.position : 'Impressão';
+      const ended = {
+        [name]: 'Terminada', 'Tempo (min)': plate.printMinutes, 'Custo da placa': costing.totalCost.toFixed(),
+        'Peças boas': costing.items.map(item => skuOf(order, item.productId) + ' × ' + item.good.toFixed()).sort(),
+        'Peças perdidas': costing.items.filter(item => item.lost.gt(0)).map(item => skuOf(order, item.productId) + ' × ' + item.lost.toFixed()).sort(),
+        Consumo: [...plate.used].map(([inputId, amount]) => skuOf(order, inputId) + ' × ' + amount.toFixed()).sort(),
+        'Perda nas peças boas': data.absorbLoss ? 'Sim' : 'Não',
+      };
+      if (!plate.last) {
+        auditChange({ [name]: 'Imprimindo' }, ended);
+        return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
+      }
+      return this.conclude(tx, order, plate, data, userId, seeCosts, ended);
+    });
+  }
+
+  /** The last plate ended: the order freezes the sum of its plates, its sale and its expenses. */
+  private async conclude(tx: Prisma.TransactionClient, order: LoadedOrder, plate: PlateClosing, data: Finish, userId: string, seeCosts: boolean, ended: Record<string, unknown>) {
+    const id = order.id;
+    requireSaleShipment(order, data);
+    const total = orderClosing(order, plate);
+    for (const line of total.lines) {
+      await tx.productionConsumption.update({
+        where: { orderId_productId_inputId: { orderId: id, productId: line.productId, inputId: line.inputId } }, data: { used: line.used, unitCost: line.unitCost },
+      });
+    }
+    const used = new Map<string, Prisma.Decimal>();
+    for (const line of total.lines) used.set(line.inputId, (used.get(line.inputId) ?? new Prisma.Decimal(0)).plus(line.used));
+    for (const row of resolveExpenses(order.expenses, inputUses(order, used))) {
+      await tx.productionExpense.update({ where: { id: row.id }, data: { value: storedDecimal(row.value) } });
+    }
+    for (const item of total.items) {
+      await tx.productionItem.update({
+        where: { orderId_productId: { orderId: id, productId: item.productId } },
+        data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+      });
+      // The pieces taken from stock leave with the produced ones, and their average is frozen for the sale result.
+      const line = order.items.find(row => row.productId === item.productId)!;
+      const leaving = soldPieces(item.good, line);
+      const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
+      if (line.fromStock.gt(0)) {
+        await tx.productionItem.update({ where: { orderId_productId: { orderId: id, productId: item.productId } }, data: { stockUnitCost: stocked.currentCost } });
+      }
+      if (!data.shipOut || !leaving.gt(0)) continue;
+      await this.stock.record(tx, stocked, leaving.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
+    }
+    const feePercent = orderFee(order);
+    // Only good pieces and the ones from stock can be sold, so a loss lowers the sale of the order.
+    const sale = order.sale ? null : orderSale(total.items.map(item => {
+      const line = order.items.find(row => row.productId === item.productId)!;
+      return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
+    }), order.discountPercent, feePercent);
+    auditChange({ 'Situação': statusNames.PRINTING }, {
+      ...ended, 'Situação': statusNames.DONE, 'Custo total': total.totalCost.toFixed(), Despesas: total.expenseCost.toFixed(), 'Custo da perda': total.lossCost.toFixed(),
+      'Saída direta': data.shipOut ? 'Sim' : 'Não',
+      'Venda bruta': sale?.gross.toFixed() ?? null, 'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null,
+      'Taxa (%)': feePercent.toFixed(), 'Venda líquida': sale?.net.toFixed() ?? null,
+    });
+    const updated = await tx.productionOrder.update({
+      where: { id },
+      data: {
+        status: 'DONE', finishedAt: data.finishedAt, printMinutes: total.printMinutes, absorbLoss: total.absorbLoss, machineCost: total.machineCost,
+        energyRate: await this.energyRate(tx), powerWatts: order.printer.powerWatts, hourlyCost: order.printer.hourlyCost,
+        totalCost: total.totalCost, lossCost: total.lossCost, expenseCost: total.expenseCost,
+        // The sale is frozen with the cost, so a later change in the method or the fee never rewrites this order.
+        feePercent, paymentName: order.paymentMethod?.name ?? null, saleGross: sale?.gross ?? null, saleDiscount: sale?.discount ?? null,
+        saleTotal: sale?.total ?? null, saleFee: sale?.fee ?? null, saleNet: sale?.net ?? null,
+      },
+      include: orderInclude,
+    });
+    await settleSale(tx, this.stock, id, userId);
+    return presentOrder(updated, seeCosts);
+  }
+
+  /** Lost pieces return to a plate, and the inputs they need are reserved now, or nothing changes. */
+  replace(id: string, data: z.infer<typeof replaceFields>, seeCosts: boolean) {
+    return serial(this.db, async tx => {
+      const order = await this.load(tx, id);
+      const quantity = storedDecimal(data.quantity);
+      const added = replacement(order, data.productId, quantity);
+      for (const row of added) {
+        const product = await tx.product.findUniqueOrThrow({ where: { id: row.inputId } });
+        const free = product.quantity.minus(await this.stock.reservedBalance(tx, product.id));
+        if (!product.active) throw new ConflictException('O insumo ' + product.sku + ' está inativo.');
+        if (free.lt(row.amount)) throw new ConflictException('Saldo insuficiente de ' + product.sku + ' para repor: faltam ' + row.amount.minus(free).toFixed() + '.');
+        await tx.productionConsumption.update({
+          where: { orderId_productId_inputId: { orderId: id, productId: data.productId, inputId: row.inputId } }, data: { planned: { increment: row.amount } },
+        });
+      }
+      let position = data.position;
+      if (position !== undefined) {
+        const slot = order.slots.find(row => row.position === position);
+        if (!slot || slot.startedAt) throw new ConflictException('Escolha uma placa que ainda não começou.');
+        await tx.productionSlotItem.upsert({
+          where: { slotId_productId: { slotId: slot.id, productId: data.productId } },
+          create: { slotId: slot.id, productId: data.productId, quantity }, update: { quantity: { increment: quantity } },
+        });
+      } else {
+        const plan = data.slot!;
+        const printer = await tx.printer.findUnique({ where: { id: plan.printerId } });
+        if (!printer?.active) throw new ConflictException('Escolha uma impressora ativa.');
+        requireApartSlots([...order.slots.filter(row => !row.finishedAt), plan]);
+        await this.requireFreeSlot(tx, plan.printerId, plan.plannedStart, plan.minutes, id);
+        position = Math.max(...order.slots.map(row => row.position)) + 1;
+        if (position > 20) throw new ConflictException('A ordem já tem o máximo de 20 placas.');
+        const [row] = slotRows([{ ...plan, items: [{ productId: data.productId, quantity }] }]);
+        const expectedEnd = row.expectedEnd;
+        await tx.productionSlot.create({ data: { ...row, position, orderId: id } });
+        await tx.productionOrder.update({
+          where: { id }, data: { estimatedMinutes: { increment: plan.minutes }, expectedEnd: expectedEnd > order.expectedEnd ? expectedEnd : order.expectedEnd },
+        });
+      }
+      const sku = order.items.find(item => item.productId === data.productId)!.product.sku;
+      auditChange(null, {
+        'Reposição': sku + ' × ' + quantity.toFixed(), Placa: position, ...(data.slot ? { 'Nova placa': true } : {}),
+        'Insumos reservados': added.map(row => row.sku + ' × ' + row.amount.toFixed()).sort(),
+      });
       return presentOrder(await tx.productionOrder.findUniqueOrThrow({ where: { id }, include: orderInclude }), seeCosts);
     });
   }
@@ -698,26 +886,39 @@ export class ProductionOrderService {
     }
   }
 
-  /** An operator without stock:view still reviews pieces and time before finishing, just without the values. */
-  async preview(id: string, data: Finish, seeCosts: boolean) {
+  /** An operator without stock:view still reviews pieces and time before ending a plate, just without the values. */
+  async preview(id: string, position: number | null, data: Finish, seeCosts: boolean) {
     const order = await this.load(this.db, id);
-    const result = closing(order, await this.energyRate(this.db), data);
+    const plate = plateClosing(order, position ?? lastOpenPlate(order), await this.energyRate(this.db), data);
+    const total = plate.last ? orderClosing(order, plate) : null;
     const named = (productId: string) => {
       const product = order.items.find(row => row.productId === productId)!.product;
       return { sku: product.sku, name: product.name, symbol: symbolOf(product) };
     };
-    const sale = result.sale && { ...result.sale, feePercent: result.feePercent, paymentName: order.paymentMethod?.name ?? null };
+    const feePercent = orderFee(order);
+    if (total) requireSaleShipment(order, data);
+    const sale = total && !order.sale && orderSale(total.items.map(item => {
+      const line = order.items.find(row => row.productId === item.productId)!;
+      return { quantity: soldPieces(item.good, line), salePrice: line.salePrice };
+    }), order.discountPercent, feePercent);
+    const priced = sale && { ...sale, feePercent, paymentName: order.paymentMethod?.name ?? null };
+    const pieces = (items: { productId: string; planned: Prisma.Decimal; good: Prisma.Decimal; lost: Prisma.Decimal }[]) =>
+      items.map(item => ({ productId: item.productId, planned: item.planned, good: item.good, lost: item.lost, ...named(item.productId) }));
     if (!seeCosts) {
       return {
-        printMinutes: result.printMinutes, sale,
-        items: result.costing.items.map(item => ({ productId: item.productId, planned: item.planned, good: item.good, lost: item.lost, ...named(item.productId) })),
+        position: plate.slot.position, last: plate.last, printMinutes: plate.printMinutes, items: pieces(plate.costing.items), sale: priced,
+        order: total && { printMinutes: total.printMinutes, items: pieces(total.items) },
       };
     }
     return {
-      printMinutes: result.printMinutes, machineCost: result.machineCost, expenseCost: result.costing.expenseCost, totalCost: result.costing.totalCost,
-      lossCost: result.costing.lossCost, partialCost: result.costing.partialCost,
-      sale: sale && { ...sale, ...saleResult(sale, result.costing.totalCost) },
-      items: result.costing.items.map(item => ({ ...item, ...named(item.productId) })),
+      position: plate.slot.position, last: plate.last, printMinutes: plate.printMinutes, machineCost: plate.machineCost, expenseCost: plate.costing.expenseCost,
+      totalCost: plate.costing.totalCost, lossCost: plate.costing.lossCost, partialCost: plate.costing.partialCost,
+      items: plate.costing.items.map(item => ({ ...item, ...named(item.productId) })),
+      order: total && {
+        printMinutes: total.printMinutes, machineCost: total.machineCost, expenseCost: total.expenseCost, totalCost: total.totalCost, lossCost: total.lossCost,
+        items: total.items.map(item => ({ ...item, ...named(item.productId) })),
+      },
+      sale: priced && { ...priced, ...saleResult(priced, total!.totalCost.plus(stockPiecesCost(order))) },
     };
   }
 
@@ -730,60 +931,15 @@ export class ProductionOrderService {
     }
   }
 
-  finish(id: string, data: Finish, userId: string, seeCosts: boolean) {
-    return serial(this.db, async tx => {
-      const order = await this.load(tx, id);
-      const energyRate = await this.energyRate(tx);
-      const { printMinutes, machineCost, used, costing, sale, feePercent, expenses, slots } = closing(order, energyRate, data);
-      await this.consume(tx, order, used, userId);
-      for (const slot of slots) {
-        await tx.productionSlot.update({ where: { id: slot.id }, data: { finishedAt: data.finishedAt, printMinutes: slot.printMinutes, machineCost: slot.machineCost } });
-      }
-      for (const row of costing.rows) {
-        await tx.productionConsumption.update({
-          where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } },
-          data: { used: row.used, unitCost: row.unitCost },
-        });
-      }
-      for (const row of expenses) await tx.productionExpense.update({ where: { id: row.id }, data: { value: storedDecimal(row.value) } });
-      for (const item of costing.items) {
-        await tx.productionItem.update({
-          where: { orderId_productId: { orderId: id, productId: item.productId } },
-          data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
-        });
-        if (item.good.lte(0)) continue;
-        const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        await this.stock.record(tx, product, item.good, 'PRODUCTION_IN', userId, 'Ordem de produção #' + order.number, item.unitCost, undefined, id);
-        if (!data.shipOut) continue;
-        const stocked = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
-        await this.stock.record(tx, stocked, item.good.neg(), 'OUT', userId, 'Encomenda · ordem de produção #' + order.number, stocked.currentCost, undefined, id);
-      }
-      auditChange({ 'Situação': statusNames.PRINTING }, {
-        'Situação': statusNames.DONE, 'Custo total': costing.totalCost.toFixed(), Despesas: costing.expenseCost.toFixed(), 'Custo da perda': costing.lossCost.toFixed(),
-        'Perda nas peças boas': data.absorbLoss ? 'Sim' : 'Não', 'Saída direta': data.shipOut ? 'Sim' : 'Não',
-        'Venda bruta': sale?.gross.toFixed() ?? null, 'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentMethod?.name ?? null,
-        'Taxa (%)': feePercent.toFixed(), 'Venda líquida': sale?.net.toFixed() ?? null,
-      });
-      const updated = await tx.productionOrder.update({
-        where: { id },
-        data: {
-          status: 'DONE', finishedAt: data.finishedAt, printMinutes, absorbLoss: data.absorbLoss, machineCost, energyRate,
-          powerWatts: order.printer.powerWatts, hourlyCost: order.printer.hourlyCost, totalCost: costing.totalCost, lossCost: costing.lossCost, expenseCost: costing.expenseCost,
-          // The sale is frozen with the cost, so a later change in the method or the fee never rewrites this order.
-          feePercent, paymentName: order.paymentMethod?.name ?? null, saleGross: sale?.gross ?? null, saleDiscount: sale?.discount ?? null,
-          saleTotal: sale?.total ?? null, saleFee: sale?.fee ?? null, saleNet: sale?.net ?? null,
-        },
-        include: orderInclude,
-      });
-      return presentOrder(updated, seeCosts);
-    });
-  }
-
-  /** A canceled print only takes from stock what it really used; the rest of the reservation is released. */
+  /**
+   * A canceled print only takes from stock what its open plates really used; the rest of the reservation is released.
+   * Pieces of plates already ended stay in stock at the cost they entered, and are free once the order no longer holds them.
+   */
   cancel(id: string, data: z.infer<typeof cancelFields>, userId: string, seeCosts: boolean) {
     return serial(this.db, async tx => {
       const order = await this.load(tx, id);
       if (order.status !== 'PLANNED' && order.status !== 'PRINTING') throw new ConflictException('Esta ordem já foi encerrada.');
+      if (order.sale?.status === 'DONE') throw new ConflictException('A venda #' + order.sale.number + ' já foi concluída e espera estas peças. Cancele antes a venda.');
       const inputs = orderInputs(order);
       if (data.inputs.some(row => !inputs.some(input => input.inputId === row.inputId))) throw new BadRequestException('Insumo fora da ordem.');
       if (order.status === 'PLANNED' && data.inputs.some(row => row.used.gt(0))) throw new BadRequestException('Uma ordem planejada ainda não consumiu insumos.');
@@ -791,23 +947,44 @@ export class ProductionOrderService {
         input.inputId, storedDecimal(data.inputs.find(row => row.inputId === input.inputId)?.used ?? new Prisma.Decimal(0)),
       ]));
       await this.consume(tx, order, used, userId);
+      const zero = new Prisma.Decimal(0);
+      const ended = order.slots.flatMap(slot => slot.finishedAt ? slot.inputs : []);
       const costs = [];
-      for (const item of order.items) {
-        for (const row of item.consumption) {
-          const total = inputs.find(input => input.inputId === row.inputId)!.planned;
-          const amount = used.get(row.inputId)!.times(row.planned).div(total).toDecimalPlaces(12);
-          costs.push(amount.times(row.input.currentCost ?? 0));
+      for (const input of inputs) {
+        const rows = order.items.flatMap(item => item.consumption).filter(row => row.inputId === input.inputId);
+        // The typed use belongs to the open plates, so it is shared by what each line still held.
+        const held = rows.map(row => row.planned.minus(row.released));
+        const typed = used.get(input.inputId)!;
+        const shares = typed.gt(0) ? allocate(typed, held.some(value => value.gt(0)) ? held : rows.map(row => row.planned)) : rows.map(() => zero);
+        for (const [index, row] of rows.entries()) {
+          const before = ended.filter(line => line.productId === row.productId && line.inputId === row.inputId);
+          const amount = sumValues([...before.map(line => line.used), shares[index]]);
+          const paid = sumValues([...before.map(line => line.used.times(line.unitCost ?? 0)), shares[index].times(row.input.currentCost ?? 0)]);
+          costs.push(shares[index].times(row.input.currentCost ?? 0));
           await tx.productionConsumption.update({
             where: { orderId_productId_inputId: { orderId: id, productId: row.productId, inputId: row.inputId } },
-            data: { used: amount, unitCost: row.input.currentCost },
+            data: { used: amount, unitCost: amount.gt(0) ? paid.div(amount).toDecimalPlaces(12) : row.input.currentCost },
           });
         }
       }
-      const lossCost = sumValues(costs).toDecimalPlaces(12);
-      auditChange({ 'Situação': statusNames[order.status] }, { 'Situação': statusNames.CANCELED, 'Custo da perda': lossCost.toFixed() });
-      const updated = await tx.productionOrder.update({
-        where: { id }, data: { status: 'CANCELED', finishedAt: new Date(), totalCost: lossCost, lossCost }, include: orderInclude,
+      const wasted = sumValues(costs).toDecimalPlaces(12);
+      const pieces = endedItems(order);
+      for (const item of pieces) {
+        await tx.productionItem.update({
+          where: { orderId_productId: { orderId: id, productId: item.productId } },
+          data: { good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost },
+        });
+      }
+      const lossCost = sumValues([wasted, ...pieces.map(item => item.lossCost)]).toDecimalPlaces(12);
+      const totalCost = sumValues([wasted, ...pieces.map(item => item.totalCost)]).toDecimalPlaces(12);
+      auditChange({ 'Situação': statusNames[order.status] }, {
+        'Situação': statusNames.CANCELED, 'Custo da perda': lossCost.toFixed(),
+        ...(pieces.length ? { 'Peças liberadas no estoque': pieces.filter(item => item.good.gt(0)).map(item => skuOf(order, item.productId) + ' × ' + item.good.toFixed()).sort() } : {}),
       });
+      const updated = await tx.productionOrder.update({
+        where: { id }, data: { status: 'CANCELED', finishedAt: new Date(), totalCost, lossCost }, include: orderInclude,
+      });
+      await settleSale(tx, this.stock, id, userId);
       return presentOrder(updated, seeCosts);
     });
   }
@@ -853,11 +1030,27 @@ export class ProductionOrderController {
   }
 
   @Require('production:operate')
-  @Audit('Terminar grupo da ordem de produção')
+  @Audit('Terminar placa da ordem de produção')
   @Post(':id/slots/:position/finish')
   @HttpCode(200)
   finishSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
-    return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(slotFinishFields, body), seesCosts(request));
+    return this.orders.finishSlot(parse(idField, id), parse(positionField, position), parse(finishFields, body), request.identity.id, seesCosts(request));
+  }
+
+  @Require('production:operate')
+  @Audit('Repor peças da ordem de produção')
+  @Post(':id/replace')
+  @HttpCode(200)
+  replace(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
+    return this.orders.replace(parse(idField, id), parse(replaceFields, body), seesCosts(request));
+  }
+
+  @Require('production:operate')
+  @Audit(false)
+  @Post(':id/slots/:position/preview')
+  @HttpCode(200)
+  previewSlot(@Req() request: Authenticated, @Param('id') id: string, @Param('position') position: string, @Body() body: unknown) {
+    return this.orders.preview(parse(idField, id), parse(positionField, position), parse(finishFields, body), seesCosts(request));
   }
 
   @Require('production:operate')
@@ -865,7 +1058,7 @@ export class ProductionOrderController {
   @Post(':id/preview')
   @HttpCode(200)
   preview(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.orders.preview(parse(idField, id), parse(finishFields, body), seesCosts(request));
+    return this.orders.preview(parse(idField, id), null, parse(finishFields, body), seesCosts(request));
   }
 
   @Require('production:operate')
@@ -873,7 +1066,7 @@ export class ProductionOrderController {
   @Post(':id/finish')
   @HttpCode(200)
   finish(@Req() request: Authenticated, @Param('id') id: string, @Body() body: unknown) {
-    return this.orders.finish(parse(idField, id), parse(finishFields, body), request.identity.id, seesCosts(request));
+    return this.orders.finishSlot(parse(idField, id), null, parse(finishFields, body), request.identity.id, seesCosts(request));
   }
 
   @Require('production:operate')

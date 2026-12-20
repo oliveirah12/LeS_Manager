@@ -56,3 +56,36 @@ function MarginExplanation({ cost, margin, salePercent, suggested }: {
     <div className="actions"><button type="button" className="btn secondary" onClick={() => close?.()}>Fechar</button></div>
   </div>;
 }
+
+/** The two parts of a line that takes pieces from stock, as the quote's estimate sends them. */
+export type MixedCost = {
+  produced: string; producedUnitCost: string; fromStock: string; stockUnitCost: string | null; unitCost: string; suggestedPrice: string | null;
+};
+
+/**
+ * The "?" beside the suggested price of a line with pieces from stock. Those cost the product's average and the others what
+ * producing them costs, so the price starts from the average of both parts, weighted by pieces.
+ */
+export function MixedCostHelp({ cost, symbol }: { cost: MixedCost; symbol: string }) {
+  const [open, setOpen] = useState(false);
+  const stock = typed(cost.fromStock) * typed(cost.stockUnitCost);
+  const made = typed(cost.produced) * typed(cost.producedUnitCost);
+  const pieces = typed(cost.fromStock) + typed(cost.produced);
+  return <>
+    <button type="button" className="icon-button help-button" aria-label="Como o custo do estoque entra no preço" onClick={() => setOpen(true)}>
+      <CircleHelp size={16} aria-hidden="true" />
+    </button>
+    {open && <Modal title="Custo de peças do estoque e produzidas" close={() => setOpen(false)}>
+      <div className="margin-help">
+        <p>Parte das peças sai do estoque e parte é produzida, então cada parte entra pelo seu custo:</p>
+        <ul>
+          <li><strong>{cost.fromStock} {symbol} do estoque</strong> × {cost.stockUnitCost === null ? 'sem custo médio registrado' : brl(cost.stockUnitCost) + ' (custo médio)'} = {brl(stock)}</li>
+          <li><strong>{cost.produced} {symbol} produzidas</strong> × {brl(cost.producedUnitCost)} (insumos, máquina e despesas) = {brl(made)}</li>
+        </ul>
+        <p className="margin-help-formula">Custo por peça = ({brl(stock)} + {brl(made)}) ÷ {pieces} = {brl(cost.unitCost)}</p>
+        <p>O preço sugerido{cost.suggestedPrice ? ' (' + brl(cost.suggestedPrice) + ')' : ''} parte desse custo médio, somado aos custos vinculados ao produto e à margem desejada.
+          Os extras, como saquinho e chaveiro, entram só nas peças produzidas.</p>
+      </div>
+    </Modal>}
+  </>;
+}

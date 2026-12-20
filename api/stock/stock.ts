@@ -9,6 +9,7 @@ import { formsCycle } from '../catalog/recipe';
 import { auditChange, auditContext } from '../audit/recorder';
 import { purchaseDateField, storedDate } from '../purchases/rules';
 import { costItemFields, costSummary } from '../registrations/costs';
+import { reservations } from './reservations';
 import { averageCost, costPerBaseUnit } from './cost';
 import {
   DailyTask, Database, decimalField, idField, money, nameField, nonnegative, parse, positive, serial, skuField, storedDecimal,
@@ -80,25 +81,21 @@ function distinctSkus(rows: { sku: string }[]) {
 export class StockService {
   constructor(@Inject(Database) private db: Database, @Inject(CatalogService) private catalog: CatalogService) {}
 
-  /** Balance held by running prints. A finishing order leaves its own reservation out. */
-  async reservedBalance(tx: Prisma.TransactionClient, productId: string, exceptOrderId?: string) {
-    const { _sum } = await tx.productionConsumption.aggregate({
-      _sum: { planned: true },
-      where: { inputId: productId, item: { order: { status: 'PRINTING', ...(exceptOrderId ? { id: { not: exceptOrderId } } : {}) } } },
-    });
-    return _sum.planned ?? new Prisma.Decimal(0);
+  /** Balance held by running prints and draft sales. A finishing order or a concluding sale leaves its own reservation out. */
+  async reservedBalance(tx: Prisma.TransactionClient, productId: string, exceptOrderId?: string, exceptSaleId?: string) {
+    return (await reservations(tx, { productIds: [productId], exceptOrderId, exceptSaleId }))(productId);
   }
 
   async record(
     tx: Prisma.TransactionClient, product: Product, quantity: Prisma.Decimal,
-    kind: MovementKind, userId: string, reason: string, unitCost = product.currentCost, kitId?: string, productionOrderId?: string,
+    kind: MovementKind, userId: string, reason: string, unitCost = product.currentCost, kitId?: string, productionOrderId?: string, saleId?: string,
   ) {
     if (!product.active) throw new ConflictException('O produto ' + product.sku + ' está inativo.');
     const balance = storedDecimal(product.quantity.plus(quantity));
     if (balance.lt(0)) throw new ConflictException('Saldo insuficiente para ' + product.sku + '.');
     // A physical count records what exists, so only operational outputs respect the reservation.
-    if (quantity.lt(0) && kind !== 'INVENTORY' && balance.lt(await this.reservedBalance(tx, product.id, productionOrderId))) {
-      throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento.');
+    if (quantity.lt(0) && kind !== 'INVENTORY' && balance.lt(await this.reservedBalance(tx, product.id, productionOrderId, saleId))) {
+      throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento ou uma venda em rascunho.');
     }
     // Entries with their own cost update the moving average; other movements keep it.
     const updatedCost = (kind === 'PURCHASE' || kind === 'INITIAL' || kind === 'PRODUCTION_IN' || kind === 'PRODUCTION_ADJUST_IN') && unitCost !== null
@@ -114,7 +111,7 @@ export class StockService {
       { [product.sku + ' · saldo']: product.quantity, [product.sku + ' · custo médio']: product.currentCost },
       { [product.sku + ' · saldo']: balance, [product.sku + ' · custo médio']: updatedCost },
     );
-    return tx.movement.create({ data: { productId: product.id, userId, quantity, kind, reason, unitCost, kitId, productionOrderId } });
+    return tx.movement.create({ data: { productId: product.id, userId, quantity, kind, reason, unitCost, kitId, productionOrderId, saleId } });
   }
 
   movement(data: z.infer<typeof movementFields>, userId: string) {

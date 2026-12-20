@@ -103,6 +103,12 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\restaurar-backup.ps1 -Ar
 
 O custo do estoque usa a **média ponderada móvel**. Cada compra ou carga inicial recalcula o custo médio do produto, e as saídas gravam o custo médio vigente no momento. A tela de estoque também mostra o custo da última compra, apenas para consulta. Quando o produto tem saldo sem custo conhecido, como após um ajuste positivo antes da primeira compra, a compra seguinte define o custo de todo o saldo.
 
+## Vendas e contas a receber
+
+Em **Vendas**, o rascunho reserva as peças e a conclusão dá baixa no estoque pelo custo médio. Uma venda concluída só é desfeita pelo cancelamento, que exige a permissão própria e um motivo e devolve as peças pelo custo com que saíram. A aprovação de um orçamento pode criar uma venda, uma ordem com venda ligada ou só a ordem. A venda ligada usa o custo da ordem, e as peças saem quando a ordem conclui.
+
+A conclusão abre as parcelas em **Financeiro → A receber**. Um recebimento menor que a parcela deixa o saldo numa subparcela. O resumo do período em **Vendas** usa a data de conclusão, e as vendas sem custo conhecido ficam fora do lucro.
+
 ## Financeiro e conciliação
 
 Crie uma integração no Inter com permissão de consulta de extrato e baixe o certificado e a chave privada. Depois, um administrador abre **Financeiro → Integração**, escolhe o ambiente, informa o Client ID, o Client Secret e, se houver mais de uma conta, a conta corrente, e envia os dois arquivos PEM. O painel confere se a chave corresponde ao certificado e se ele está dentro da validade. Use **Testar conexão** e depois **Financeiro → Extrato → Sincronizar período**. Comece pelo ambiente Sandbox, que usa dados fictícios. [Portal do Inter Empresas](https://developers.inter.co/sandbox)
@@ -111,7 +117,7 @@ O Client Secret e a chave privada são gravados cifrados com a `CONFIG_ENCRYPTIO
 
 A atualização consulta todas as páginas antes de gravar. Cada dia completo substitui a versão anterior daquele dia em uma transação única. Se o banco falhar durante a consulta, o painel mantém o último saldo e extrato gravados.
 
-O Inter é o provedor disponível nesta versão. Para integrar outro banco, implemente o contrato `BankReader` e registre o adaptador em `api/finance/providers.ts`. Saldo, extrato e conciliações são separados por provedor. Em **Financeiro → Conciliação**, um operador pode conferir um lançamento e informar uma referência interna opcional. Lançamentos sem identificador único ficam disponíveis para consulta. As reimportações preservam a conferência dos lançamentos identificados.
+O Inter é o provedor disponível nesta versão. Para integrar outro banco, implemente o contrato `BankReader` e registre o adaptador em `api/finance/providers.ts`. Saldo, extrato e conciliações são separados por provedor. Em **Financeiro → Conciliação**, um operador pode conferir um lançamento e informar uma referência interna opcional. Uma entrada também pode ser ligada às parcelas de venda que pagou: as que estão em aberto são recebidas na data do lançamento, e uma diferença a menor é registrada como taxa ou fica como saldo em aberto. Desfazer a conciliação mantém os recebimentos, e estornar um recebimento devolve o lançamento para pendente. Lançamentos sem identificador único ficam disponíveis para consulta. As reimportações preservam a conferência dos lançamentos identificados.
 
 ## Auditoria
 

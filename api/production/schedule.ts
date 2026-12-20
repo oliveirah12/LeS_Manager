@@ -1,9 +1,9 @@
 import { ProductionStatus } from '@prisma/client';
 
 export type Period = { start: Date; end: Date };
-/** `group` is the plate group of the order, when the order prints in more than one session. */
+/** `plate` is the plate of the order, when the order prints more than one. */
 export type ScheduledOrder = {
-  number: number; group?: number; status: ProductionStatus; plannedStart: Date; expectedEnd: Date; startedAt: Date | null; finishedAt: Date | null;
+  number: number; plate?: number; status: ProductionStatus; plannedStart: Date; expectedEnd: Date; startedAt: Date | null; finishedAt: Date | null;
 };
 
 /** When an order holds its printer. A late print keeps it until someone finishes or cancels the order. */
@@ -22,7 +22,7 @@ export const overlaps = (a: Period, b: Period) => a.start < b.end && b.start < a
 export const busyWithin = (orders: ScheduledOrder[], window: Period, now: Date) => orders
   .flatMap(order => {
     const busy = busyPeriod(order, now);
-    return busy && overlaps(busy, window) ? [{ number: order.number, ...(order.group ? { group: order.group } : {}), start: busy.start, end: busy.end }] : [];
+    return busy && overlaps(busy, window) ? [{ number: order.number, ...(order.plate ? { plate: order.plate } : {}), start: busy.start, end: busy.end }] : [];
   })
   .sort((a, b) => a.start.getTime() - b.start.getTime());
 

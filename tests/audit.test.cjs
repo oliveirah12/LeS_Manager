@@ -16,6 +16,7 @@ const controllers = [
   require('../dist/api/files/files.js').PendingUploadController,
   require('../dist/api/finance/finance.js').FinanceController,
   require('../dist/api/production/corrections.js').ProductionCorrectionController,
+  require('../dist/api/production/plate-corrections.js').PlateCorrectionController,
   require('../dist/api/production/orders.js').ProductionOrderController,
   require('../dist/api/production/payments.js').PaymentMethodController,
   require('../dist/api/production/production.js').ProductionController,
@@ -24,6 +25,9 @@ const controllers = [
   require('../dist/api/purchases/purchases.js').PurchaseController,
   require('../dist/api/purchases/suppliers.js').SupplierController,
   require('../dist/api/quotes/quotes.js').QuoteController,
+  require('../dist/api/sales/sales.js').SaleController,
+  require('../dist/api/receivables/receivables.js').ReceivableController,
+  require('../dist/api/receivables/bank-match.js').BankMatchController,
   require('../dist/api/registrations/company.js').CompanyController,
   require('../dist/api/registrations/costs.js').CostItemController,
   require('../dist/api/stock/controller.js').StockController,
@@ -64,7 +68,7 @@ test('production routes require the production permission', () => {
   }
 });
 
-test('quote routes read with quotes:view, write with quotes:operate, and approving or drafting an order also needs production:operate', () => {
+test('quote routes read with quotes:view, write with quotes:operate, and drafting an order also needs production:operate', () => {
   const controller = require('../dist/api/quotes/quotes.js').QuoteController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
   assert.equal(routes.length, 12);
@@ -74,12 +78,44 @@ test('quote routes read with quotes:view, write with quotes:operate, and approvi
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
-    // The order draft only reads, but creating that order approves the quotes.
-    const expected = name === 'approve' || name === 'importDraft' ? ['quotes:operate', 'production:operate'] : reads ? ['quotes:view'] : ['quotes:operate'];
+    // The order draft only reads, but creating that order approves the quotes. An approval checks the module of what it opens.
+    const expected = name === 'importDraft' ? ['quotes:operate', 'production:operate'] : reads ? ['quotes:view'] : ['quotes:operate'];
     assert.deepEqual(Reflect.getMetadata('permissions', handler), expected, name);
     assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
   }
   assert.ok(require('../dist/api/access/security.js').configurablePermissions.includes('quotes:operate'));
+});
+
+test('sale routes read with sales:view and write with sales:operate, each with its own label', () => {
+  const controller = require('../dist/api/sales/sales.js').SaleController;
+  const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
+  assert.equal(routes.length, 10);
+  const labels = { deliver: 'Dar baixa da venda', create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda', cancel: 'Cancelar venda' };
+  for (const name of routes) {
+    const handler = controller.prototype[name];
+    const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
+    // Canceling puts stock back, so it needs its own permission.
+    const expected = name === 'cancel' ? ['sales:view', 'sales:cancel'] : [reads ? 'sales:view' : 'sales:operate'];
+    assert.deepEqual(Reflect.getMetadata('permissions', handler), expected, name);
+    assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
+  }
+  const { canAccess, configurablePermissions } = require('../dist/api/access/security.js');
+  assert.ok(configurablePermissions.includes('sales:operate') && configurablePermissions.includes('sales:cancel'));
+  assert.equal(canAccess(['sales:operate'], 'sales:cancel'), false);
+  assert.equal(canAccess(['admin'], 'sales:cancel'), true);
+});
+
+test('receivables read with finance:view and write with finance:operate, each with its own label', () => {
+  const controller = require('../dist/api/receivables/receivables.js').ReceivableController;
+  const labels = { receive: 'Receber parcela', reverse: 'Estornar recebimento', dueDate: 'Alterar vencimento' };
+  const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
+  assert.equal(routes.length, 4);
+  for (const name of routes) {
+    const handler = controller.prototype[name];
+    const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
+    assert.deepEqual(Reflect.getMetadata('permissions', handler), [reads ? 'finance:view' : 'finance:operate'], name);
+    assert.equal(Reflect.getMetadata(AUDIT, handler), reads ? undefined : labels[name], name);
+  }
 });
 
 test('correcting a finished order needs its own permission, which nothing else grants', () => {
@@ -205,4 +241,11 @@ test('reads a list filter sent as "A,B"', () => {
   assert.deepEqual(field.parse({ status: '' }), { status: undefined });
   assert.deepEqual(field.parse({}), {});
   assert.equal(field.safeParse({ status: 'PLANNED,OTHER' }).success, false);
+});
+
+test('matching the bank with the installments needs finance:operate to read and to write', () => {
+  const { BankMatchController } = require('../dist/api/receivables/bank-match.js');
+  const { suggestions, match } = BankMatchController.prototype;
+  for (const handler of [suggestions, match]) assert.deepEqual(Reflect.getMetadata('permissions', handler), ['finance:operate']);
+  assert.deepEqual([suggestions, match].map(handler => Reflect.getMetadata(AUDIT, handler)), [undefined, 'Conciliar lançamento com parcelas']);
 });

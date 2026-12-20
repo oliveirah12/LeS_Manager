@@ -643,7 +643,11 @@ export type Kit = {
   components: { productId: string; quantity: string; product: Product }[];
 };
 /** Product in the stock view, with its value at average cost computed by the API with exact decimals. */
-export type StockProduct = Product & { value: string; available: string; minStock: string | null; belowMinimum: boolean; salePrice: string | null; margin: { profit: string; percent: string } | null;
+/** Good pieces a running order already holds in stock, made by the plates it ended. */
+export type PartialOrder = { orderId: string; number: number; quantity: string; plates: number[]; fromStock: string };
+/** A draft sale holding pieces of a product. */
+export type DraftSale = { saleId: string; number: number; quantity: string };
+export type StockProduct = Product & { value: string; available: string; partialOrders: PartialOrder[]; draftSales: DraftSale[]; minStock: string | null; belowMinimum: boolean; salePrice: string | null; margin: { profit: string; percent: string } | null;
   marginPercent: string | null; suggestedPrice: string | null; belowTargetMargin: boolean };
 /** Costs computed by the API from the components' current average. */
 export type StockKit = Omit<Kit, 'components'> & {

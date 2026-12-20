@@ -11,6 +11,7 @@ import { Database, idField, nameField, parse, positive, serial, skuField, stored
 import { colorLabel, colorLabelSelect, colorLine } from './colors';
 import { belowMinimum, kitCosting, recipeEstimate, saleMargin, stockValue, sumValues } from '../stock/cost';
 import { currentEnergyRate, pricingSelect, productPricing, recipeColors } from './pricing';
+import { draftSales, partialOrders, reservations } from '../stock/reservations';
 
 export { marginField } from './pricing';
 
@@ -94,24 +95,26 @@ const kitValues = (kit: AuditedKit) => ({
 const kitAudit = { components: { include: { product: { select: { sku: true } } } } } as const;
 const productUsage = {
   _count: { select: {
-    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
+    movements: true, kitComponents: true, recipe: true, colorRecipe: true, usedInRecipes: true, productionItems: true, productionInputs: true, replacedInputs: true, quoteItems: true, quoteColors: true, quoteExtras: true, quoteRecipes: true, saleItems: true, saleKitParts: true, inventoryRows: { where: { batch: { confirmedAt: { not: null } } } },
   } },
 } as const;
-const kitUsage = { _count: { select: { movements: true } } } as const;
+const kitUsage = { _count: { select: { movements: true, saleKits: true } } } as const;
 
 /** Why a product is in use. Such a product cannot be deleted or moved to another unit family. */
 function productBlock(usage: {
   movements: number; kitComponents: number; inventoryRows: number; recipe: number; colorRecipe: number; usedInRecipes: number; productionItems: number; productionInputs: number; replacedInputs: number; quoteItems: number; quoteColors: number;
+  quoteExtras?: number; quoteRecipes?: number; saleItems?: number; saleKitParts?: number;
 }) {
   if (usage.movements) return 'O produto tem movimentações no histórico.';
   if (usage.productionItems || usage.productionInputs || usage.replacedInputs) return 'O produto consta em ordens de produção.';
-  if (usage.quoteItems || usage.quoteColors) return 'O produto consta em orçamentos.';
+  if (usage.quoteItems || usage.quoteColors || usage.quoteExtras || usage.quoteRecipes) return 'O produto consta em orçamentos.';
+  if (usage.saleItems || usage.saleKitParts) return 'O produto consta em vendas.';
   if (usage.kitComponents) return 'O produto compõe um kit.';
   if (usage.inventoryRows) return 'O produto consta em inventário confirmado.';
   if (usage.recipe || usage.colorRecipe) return 'O produto tem ficha técnica.';
   return usage.usedInRecipes ? 'O produto é insumo de uma ficha técnica.' : null;
 }
-const kitBlock = (usage: { movements: number }) => usage.movements ? 'O kit tem saídas no histórico.' : null;
+const kitBlock = (usage: { movements: number; saleKits: number }) => usage.movements ? 'O kit tem saídas no histórico.' : usage.saleKits ? 'O kit consta em vendas.' : null;
 function productTypeBlock(id: string, products: number, colorInputs = 0) {
   if (id === defaultProductType) return 'Este é o tipo padrão dos produtos.';
   if (products) return 'O tipo está em uso por ' + products + (products === 1 ? ' produto.' : ' produtos.');
@@ -292,23 +295,20 @@ export class CatalogService {
 
   /** Balance and cost of every product, kept apart from the catalog because they need stock:view. */
   async balances() {
-    const [products, reservations] = await Promise.all([
+    const [products, held] = await Promise.all([
       this.db.product.findMany({ select: { id: true, quantity: true, currentCost: true } }),
-      this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } }),
+      reservations(this.db),
     ]);
-    const reservedById = new Map(reservations.map(row => [row.inputId, row._sum.planned ?? new Prisma.Decimal(0)]));
     return products.map(product => {
-      const reserved = reservedById.get(product.id) ?? new Prisma.Decimal(0);
+      const reserved = held(product.id);
       return {
         ...product, reserved, available: Prisma.Decimal.max(0, product.quantity.minus(reserved)), value: stockValue(product.quantity, product.currentCost),
       };
     });
   }
 
-  private async reservedById() {
-    const rows = await this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } });
-    const reserved = new Map(rows.map(row => [row.inputId, row._sum.planned ?? new Prisma.Decimal(0)]));
-    return (id: string) => reserved.get(id) ?? new Prisma.Decimal(0);
+  private reservedById() {
+    return reservations(this.db);
   }
 
   /** Each block only leaves the API for a profile that may see it: stock for costs, operate for recipes, production for orders. */
@@ -413,23 +413,24 @@ export class CatalogService {
   }
 
   async stockView() {
-    const [products, kits, reservations, energyRate] = await Promise.all([
+    const [products, kits, reserved, energyRate, partial, held] = await Promise.all([
       this.db.product.findMany({ where: { active: true }, select: { ...stockProduct, ...pricingSelect }, orderBy: { sku: 'asc' } }),
       this.db.kit.findMany({
         where: { active: true }, include: { components: { include: { product: { select: stockProduct } } } }, orderBy: { sku: 'asc' },
       }),
-      this.db.productionConsumption.groupBy({ by: ['inputId'], where: { item: { order: { status: 'PRINTING' } } }, _sum: { planned: true } }),
+      reservations(this.db),
       currentEnergyRate(this.db),
+      partialOrders(this.db),
+      draftSales(this.db),
     ]);
     const colors = await recipeColors(this.db, products);
-    const reserved = (id: string) => reservations.find(row => row.inputId === id)?._sum.planned ?? new Prisma.Decimal(0);
     // Values are computed here with exact decimals, so the panel only formats them.
     const valued = products.map(row => {
       // The pricing columns only feed the suggestion, so they stay out of the response.
       const { wastePercent: _waste, printMinutes: _minutes, printer: _printer, recipe: _recipe, colorRecipe: _colorRecipe, costs: _costs, ...product } = row;
       const { suggestedPrice, belowTargetMargin } = productPricing(row, energyRate, colors);
       return {
-        ...product, reserved: reserved(product.id), value: stockValue(product.quantity, product.currentCost),
+        ...product, reserved: reserved(product.id), partialOrders: partial(product.id), draftSales: held(product.id), value: stockValue(product.quantity, product.currentCost),
         available: Prisma.Decimal.max(0, product.quantity.minus(reserved(product.id))),
         belowMinimum: belowMinimum(product.quantity, reserved(product.id), product.minStock),
         margin: saleMargin(product.salePrice, product.currentCost), suggestedPrice, belowTargetMargin,

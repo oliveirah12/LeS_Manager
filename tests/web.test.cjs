@@ -5,7 +5,7 @@ const { require: load } = require('tsx/cjs/api');
 const {
   accessible, applyFilters, brl, compareDecimal, decimal, displayDate, fileSize, marginShortfall, nextSort, pageFromHash, sortParam, sortRows, suggestedConsumption, suggestedMinutes, suggestedPrice, yesNo,
 } = load('../web/format.ts', __filename);
-const { clashingPeriods, dayPeriods, groupsFrom, groupsPayload, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
+const { clashingPeriods, dayPeriods, platesFrom, platesPayload, unsharedPieces, localValue, monthDays, periodName, siblingsOf } = load('../web/slots.ts', __filename);
 const { Prisma } = require('@prisma/client');
 const { salePricing } = require('../dist/api/stock/cost.js');
 
@@ -167,12 +167,49 @@ test('the customer quote shows the sale and never a cost, input, margin or inter
   assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
 });
 
+const { saleReceipt } = load('../web/sale-receipt.ts', __filename);
+const receiptSale = (values = {}) => ({
+  id: 's', number: 9, status: 'DONE', statusName: 'Concluída', customerName: 'Maria Cliente', customerContact: null, notes: 'Anotação interna', discountPercent: '10', paymentMethodId: 'm', paymentName: 'Pix',
+  feePercent: '3.77', customFee: false, concludedAt: '2026-12-19T01:30:00.000Z', order: { id: 'o', number: 4321, status: 'DONE' }, quote: { id: 'q', number: 8765 },
+  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', quantity: '2', salePrice: '40', unitCost: '7.77', short: '0' }],
+  kits: [{ kitId: 'k', sku: 'KIT-01', name: 'Kit festa', quantity: '1', salePrice: '20', unitCost: '6.66', components: [{ productId: 'y', sku: 'PARTE-SECRETA', symbol: 'un', quantity: '3' }] }],
+  gross: '100', discount: '10', total: '90', fee: '3.39', net: '86.61', cost: '22.2', result: { profit: '64.41', marginPercent: '71.57' },
+  installments: [
+    { id: '1', label: '1', number: 1, sub: 0, dueDate: '2026-12-18', amount: '45', state: 'RECEIVED', receivedAt: '2026-12-18', receivedAmount: '45', paymentName: 'Pix', receivedByName: 'Operador' },
+    { id: '2', label: '2', number: 2, sub: 0, dueDate: '2027-01-18', amount: '45', state: 'OPEN', receivedAt: null, receivedAmount: null, paymentName: null, receivedByName: null },
+  ], received: '45', ...values,
+});
+
+test('the receipt shows what was sold and paid, and never a cost, a fee or an internal note', async () => {
+  const report = saleReceipt(receiptSale(), letterhead, new Date('2026-12-19T12:00:00Z'));
+  const text = JSON.stringify(report);
+  for (const hidden of ['Custo', 'Lucro', 'Margem', 'Taxa', 'Líquido', '7,77', '6,66', '22,2', '64,41', '71,57', '3,39', '86,61', 'Anotação interna', '4321', '8765', 'PARTE-SECRETA', 'Operador']) {
+    assert.ok(!text.includes(hidden), 'O recibo mostrou ' + hidden);
+  }
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual([report.title, report.status], ['Comprovante da venda #9', 'Pago em parte']);
+  // 01:30 UTC is still the day before in Brazil.
+  assert.deepEqual(section('Cliente').fields.at(-1), ['Data da venda', '18/12/2026']);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', '2 un', 'R$ 40,00', 'R$ 80,00'], ['2', 'Kit festa', '1 kit', 'R$ 20,00', 'R$ 20,00']]);
+  assert.match(plain(section('Pagamentos recebidos').notes[0]), /Maria Cliente a quantia de R\$ 45,00/);
+  assert.equal(section('Parcelas em aberto').table.rows.length, 1);
+  assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
+});
+
+test('a paid sale gives a receipt, and an unpaid one only proves the sale', () => {
+  const [paid, open] = receiptSale().installments;
+  const full = saleReceipt(receiptSale({ installments: [paid], received: '90' }), letterhead);
+  assert.deepEqual([full.title, full.status, full.sections.some(row => row.heading === 'Parcelas em aberto')], ['Recibo da venda #9', 'Pago', false]);
+  const unpaid = saleReceipt(receiptSale({ installments: [open], received: '0' }), letterhead);
+  assert.deepEqual([unpaid.title, unpaid.status, unpaid.sections.some(row => row.heading === 'Pagamentos recebidos')], ['Comprovante da venda #9', 'Pagamento em aberto', false]);
+});
+
 test('a quote with several products lists each line, and no discount means no discount line', () => {
   const items = [
     { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, colors: [], quantity: '2', salePrice: '10.5', total: '21' },
     { productId: 'b', sku: 'B', name: 'Placa', symbol: 'un', imageFileId: null, colors: [], quantity: '1', salePrice: '30', total: '30' },
   ];
-  const report = quoteReport(fullQuote({ items, details: [], discountPercent: '0', printPlates: null, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
+  const report = quoteReport(fullQuote({ items, details: [], discountPercent: '0', printPlates: 0, deliveryDays: null, sale: { gross: '51', discount: '0', total: '51' } }), letterhead, null);
   const section = heading => report.sections.find(item => item.heading === heading);
   assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [
     ['1', 'Vaso', '2 un', 'R$ 10,50', 'R$ 21,00'], ['2', 'Placa', '1 un', 'R$ 30,00', 'R$ 30,00'],
@@ -568,44 +605,61 @@ test('a product block shows each color with its brand and what needs a look', ()
   ]);
 });
 
-test('plate groups come from what was saved, and an untouched group sends its saved start back', () => {
+test('plates come from what was saved, and an untouched plate sends its saved start back', () => {
   const saved = [
-    { plates: 2, printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90 },
-    { plates: null, printer: { id: 'b' }, plannedStart: null, minutes: 45 },
+    { printer: { id: 'a' }, plannedStart: '2099-06-01T10:00:30.000Z', minutes: 90, items: [] },
+    { printer: { id: 'b' }, plannedStart: null, minutes: 45, items: [] },
   ];
-  const groups = groupsFrom(saved);
-  assert.deepEqual(groups.map(group => [group.plates, group.printerId, group.hours, group.minutes]), [['2', 'a', '1', '30'], ['', 'b', '', '45']]);
-  assert.deepEqual(groupsPayload(groups, true), [
-    { plates: 2, printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z' },
-    { plates: null, printerId: 'b', minutes: 45, plannedStart: null },
+  const plates = platesFrom(saved);
+  assert.deepEqual(plates.map(plate => [plate.printerId, plate.hours, plate.minutes]), [['a', '1', '30'], ['b', '', '45']]);
+  assert.deepEqual(platesPayload(plates, true), [
+    { printerId: 'a', minutes: 90, plannedStart: '2099-06-01T10:00:30.000Z', items: [] },
+    { printerId: 'b', minutes: 45, plannedStart: null, items: [] },
   ]);
-  // A moved group is sent with its new start, read in the browser's time zone.
-  const moved = groupsPayload([{ ...groups[0], minutes: '40' }], true)[0];
-  assert.equal(moved.plannedStart, new Date(groups[0].start).toISOString());
-  assert.deepEqual(groupsFrom(undefined).map(group => [group.printerId, group.start]), [['', '']]);
+  // A moved plate is sent with its new start, read in the browser's time zone.
+  const moved = platesPayload([{ ...plates[0], minutes: '40' }], true)[0];
+  assert.equal(moved.plannedStart, new Date(plates[0].start).toISOString());
+  assert.deepEqual(platesFrom(undefined).map(plate => [plate.printerId, plate.start]), [['', '']]);
 });
 
-test('an order needs every group complete, and a quote only its printer and time', () => {
-  const group = { key: 0, plates: '', printerId: 'a', hours: '1', minutes: '', start: '' };
-  assert.throws(() => groupsPayload([group], false), /Escolha o dia e o horário de início\./);
-  assert.throws(() => groupsPayload([group, { ...group, key: 1, start: '2099-06-01T10:00' }].reverse(), false), /início do grupo 2/);
-  assert.throws(() => groupsPayload([{ ...group, hours: '', minutes: '' }], true), /tempo de impressão/);
-  assert.throws(() => groupsPayload([{ ...group, printerId: '' }], true), /impressora/);
-  assert.throws(() => groupsPayload([{ ...group, plates: '1,5' }], true), /placas/);
-  assert.deepEqual(groupsPayload([{ ...group, plates: ' 3 ' }], true), [{ plates: 3, printerId: 'a', minutes: 60, plannedStart: null }]);
+test('an order needs every plate complete, and a quote only its printer and time', () => {
+  const plate = { key: 0, printerId: 'a', hours: '1', minutes: '', start: '', items: {} };
+  assert.throws(() => platesPayload([plate], false), /Escolha o dia e o horário de início\./);
+  assert.throws(() => platesPayload([plate, { ...plate, key: 1, start: '2099-06-01T10:00' }].reverse(), false), /início da placa 2/);
+  assert.throws(() => platesPayload([{ ...plate, hours: '', minutes: '' }], true), /tempo de impressão/);
+  assert.throws(() => platesPayload([{ ...plate, printerId: '' }], true), /impressora/);
+  assert.deepEqual(platesPayload([plate], true), [{ printerId: 'a', minutes: 60, plannedStart: null, items: [] }]);
 });
 
-test('the calendar of a group shows the other groups of the same document on its printer', () => {
-  const groups = [
+test('several plates share out every piece of the form, and a single plate needs none typed', () => {
+  const products = [{ id: 'jesus', label: 'Mini Jesus', quantity: '10' }, { id: 'key', label: 'Chaveiro', quantity: '1,5' }];
+  const plate = (key, items) => ({ key, printerId: 'a', hours: '1', minutes: '', start: '', items });
+  assert.deepEqual(platesPayload([plate(0, {})], true, products)[0].items, []);
+  const shared = [plate(0, { jesus: '6', key: '1.5' }), plate(1, { jesus: '4', gone: '9' })];
+  assert.deepEqual(unsharedPieces(shared, products), []);
+  // A product taken out of the form no longer counts on any plate.
+  assert.deepEqual(platesPayload(shared, true, products).map(row => row.items), [
+    [{ productId: 'jesus', quantity: '6' }, { productId: 'key', quantity: '1.5' }], [{ productId: 'jesus', quantity: '4' }],
+  ]);
+  const short = [plate(0, { jesus: '6', key: '1,5' }), plate(1, { jesus: '3' })];
+  assert.deepEqual(unsharedPieces(short, products).map(row => [row.id, row.printed]), [['jesus', '9']]);
+  assert.throws(() => platesPayload(short, true, products), /imprimem 9 de Mini Jesus, mas a lista tem 10/);
+  assert.throws(() => platesPayload([shared[0], plate(1, {})], true, products), /Informe as peças da placa 2./);
+  assert.throws(() => platesPayload([shared[0], plate(1, { jesus: '0' })], true, products), /maiores que zero/);
+  assert.equal(unsharedPieces([shared[0], plate(1, { jesus: 'x' })], products)[0].printed, null);
+});
+
+test('the calendar of a plate shows the other plates of the same document on its printer', () => {
+  const plates = [
     { key: 0, printerId: 'a', start: '2099-06-01T10:00', minutes: 60 },
     { key: 1, printerId: 'a', start: '2099-06-01T12:00', minutes: 30 },
     { key: 2, printerId: 'b', start: '2099-06-01T10:00', minutes: 30 },
     { key: 3, printerId: 'a', start: '', minutes: 30 },
   ];
-  const others = siblingsOf(groups, 0, 'a');
-  assert.deepEqual(others.map(period => [period.group, period.own, period.end]), [[2, true, new Date('2099-06-01T12:30').toISOString()]]);
-  assert.equal(periodName(others[0]), 'o grupo 2 deste documento');
-  assert.equal(periodName({ number: 7, group: 3, start: '', end: '' }), 'a ordem #7 (grupo 3)');
+  const others = siblingsOf(plates, 0, 'a');
+  assert.deepEqual(others.map(period => [period.plate, period.own, period.end]), [[2, true, new Date('2099-06-01T12:30').toISOString()]]);
+  assert.equal(periodName(others[0]), 'a placa 2 deste documento');
+  assert.equal(periodName({ number: 7, plate: 3, start: '', end: '' }), 'a ordem #7 (placa 3)');
   assert.equal(periodName({ number: 7, start: '', end: '' }), 'a ordem #7');
 });
 
@@ -614,7 +668,7 @@ test('quotes brought into an order replace the previous ones and keep what was t
   assert.equal(addQuantities('0.1', '0.2'), '0.3');
   assert.equal(addQuantities('3', '1,5'), '4.5');
   const draft = (items, extra = {}) => ({
-    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ plates: 2, printerId: 'p1', minutes: 90, plannedStart: null }],
+    quotes: [{ id: 'q1', number: 1, customerName: 'A' }], items, slots: [{ printerId: 'p1', minutes: 90, plannedStart: null, items: [{ productId: 'cup', quantity: '0.2' }] }],
     expenses: [{ title: 'Frete', value: '7' }], extraInputs: [{ inputId: 'bag', quantity: '2', allocation: 'VALUE' }],
     colorBrands: [{ colorInputId: 'black', inputId: 'brand-a' }], conflicts: [], paymentMethodId: null, feePercent: null, notes: 'Orçamento #1 · A', ...extra,
   });
@@ -627,7 +681,7 @@ test('quotes brought into an order replace the previous ones and keep what was t
   assert.deepEqual(first.rows.map(row => [row.productId, row.quantity, row.salePrice]), [['cup', '0.3', '4.5'], ['pen', '1', '']]);
   assert.deepEqual(first.expenses.map(row => row.title), ['Frete', 'Caixa']);
   assert.deepEqual(first.extras.map(row => [row.inputId, row.quantity, row.allocation]), [['bag', '3', 'VALUE']]);
-  assert.deepEqual(first.groups.map(group => [group.plates, group.printerId, group.hours, group.minutes, group.start]), [['2', 'p1', '1', '30', '']]);
+  assert.deepEqual(first.plates.map(plate => [plate.printerId, plate.hours, plate.minutes, plate.start, plate.items]), [['p1', '1', '30', '', { cup: '0.2' }]]);
   assert.deepEqual(first.brands, { black: 'brand-a' });
   // A new choice takes the old quote's lines out, and no quotes leave only what was typed.
   // A typed line that joined a quote's line comes back as typed when the quote leaves.
@@ -638,5 +692,66 @@ test('quotes brought into an order replace the previous ones and keep what was t
   const none = applyDraft(second, second.from, null);
   assert.deepEqual(none.rows.map(row => row.productId), ['pen', 'cup']);
   assert.equal(new Set([...none.rows, ...none.expenses, ...none.extras].map(row => row.key)).size, 4);
-  assert.equal(none.groups.length, 1);
+  assert.equal(none.plates.length, 1);
+});
+
+test('an edited recipe replaces the exact inputs and colors the brand choice sees, and blank lines never reach the API', () => {
+  const { recipeDraft, recipePayload, withDraft } = load('../web/recipe-draft.ts', __filename);
+  const draft = recipeDraft({ inputs: [{ inputId: 'ring', quantity: '1' }], colors: [{ colorInputId: 'red', quantity: '20' }] });
+  const product = { id: 'jesus', name: 'Mini Jesus', wastePercent: '10', exactInputIds: ['bag'], colors: [{ id: 'white', needed: '5' }] };
+  assert.deepEqual(withDraft(product, draft), { ...product, exactInputIds: ['ring'], colors: [{ id: 'red', needed: '22' }] });
+  assert.equal(withDraft(product, null), product);
+  assert.deepEqual(recipePayload({ ...draft, colors: [{ key: 0, colorInputId: 'red', quantity: '2,5' }] }, 'JESUS').colors, [{ colorInputId: 'red', quantity: '2.5' }]);
+  assert.throws(() => recipePayload({ inputs: [], colors: [] }, 'JESUS'), /pelo menos um insumo ou uma cor/);
+  assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: '', quantity: '1' }], colors: [] }, 'JESUS'), /Escolha o insumo ou a cor/);
+  assert.throws(() => recipePayload({ inputs: [{ key: 0, inputId: 'ring', quantity: '0' }], colors: [] }, 'JESUS'), /maiores que zero/);
+});
+
+test('the pieces to produce are the quantity minus the pieces from stock, without floating point', () => {
+  const { subtractQuantities } = load('../web/format.ts', __filename);
+  assert.equal(subtractQuantities('30', '20'), '10');
+  assert.equal(subtractQuantities('0,3', '0.1'), '0.2');
+  assert.equal(subtractQuantities('5', '5'), '0');
+  assert.equal(subtractQuantities('5', '6'), null);
+  assert.equal(subtractQuantities('5', 'abc'), null);
+});
+
+test('the installments split the total to the cent and follow the calendar', () => {
+  const { monthsLater, splitInstallments, toCents, totalCents } = load('../web/format.ts', __filename);
+  assert.deepEqual(splitInstallments(10000, 3, '2027-01-31'), [
+    { dueDate: '2027-01-31', amount: '33.34' }, { dueDate: '2027-02-28', amount: '33.33' }, { dueDate: '2027-03-31', amount: '33.33' },
+  ]);
+  assert.equal(monthsLater('2026-12-19', 1), '2027-01-19');
+  assert.deepEqual(['10', '10,5', '0.07', '1,234', 'abc', ''].map(toCents), [1000, 1050, 7, null, null, null]);
+  // Floating point would round 1.005 down.
+  assert.equal(totalCents([{ quantity: '1', salePrice: '1,005' }], ''), 101);
+  assert.equal(totalCents([{ quantity: '3', salePrice: '19.9' }, { quantity: '', salePrice: '5' }], '10'), 5373);
+});
+
+test('the total in cents matches what the API charges', () => {
+  const { totalCents } = load('../web/format.ts', __filename);
+  const { orderSale } = require('../dist/api/production/sale.js');
+  const { owed } = require('../dist/api/receivables/rules.js');
+  const d = value => new Prisma.Decimal(value);
+  for (const [quantity, salePrice, discount] of [['3', '33.333', '7.5'], ['0.333', '9.99', '0'], ['7', '0.715', '33.33'], ['1', '2.675', '0']]) {
+    const sale = orderSale([{ quantity: d(quantity), salePrice: d(salePrice) }], d(discount), d('0'));
+    assert.equal(totalCents([{ quantity, salePrice }], discount), owed(sale.total).times(100).toNumber(), quantity + ' x ' + salePrice);
+  }
+});
+
+test('a plan that does not close the total is explained', () => {
+  const { planProblem } = load('../web/installments.tsx', __filename);
+  const row = amount => ({ key: 0, dueDate: '2027-01-10', amount });
+  assert.equal(planProblem([], 100), null);
+  assert.equal(planProblem([row('0,40'), row('0.60')], 100), null);
+  assert.match(planProblem([row('0.40')], 100), /somam/);
+  assert.match(planProblem([row('')], 100), /valor de cada parcela/);
+});
+
+test('the conclusion shows the plan, or one installment due today', () => {
+  const { titlesToOpen } = load('../web/installments.tsx', __filename);
+  const plan = [{ number: 1, dueDate: '2027-01-10', amount: '40' }, { number: 2, dueDate: '2027-02-10', amount: '60' }];
+  assert.deepEqual(titlesToOpen(plan, 10000, '2026-12-19'), plan);
+  assert.deepEqual(titlesToOpen([], 3333, '2026-12-19'), [{ number: 1, dueDate: '2026-12-19', amount: '33.33' }]);
+  assert.deepEqual(titlesToOpen([], 0, '2026-12-19'), []);
 });

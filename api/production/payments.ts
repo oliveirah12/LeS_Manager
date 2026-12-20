@@ -16,9 +16,9 @@ export const paymentFields = z.object({
 export const paymentUpdateFields = paymentFields.extend({ active: z.boolean() });
 type PaymentData = z.infer<typeof paymentFields>;
 
-const usage = { _count: { select: { orders: true, quotes: true } } } as const;
-const usedBlock = 'A forma de pagamento já foi usada em ordens de produção ou orçamentos. Inative-a para tirá-la das listas.';
-const used = (count: { orders: number; quotes: number }) => count.orders + count.quotes > 0;
+const usage = { _count: { select: { orders: true, quotes: true, sales: true, receipts: true } } } as const;
+const usedBlock = 'A forma de pagamento já foi usada em ordens de produção, orçamentos ou vendas. Inative-a para tirá-la das listas.';
+const used = (count: { orders: number; quotes: number; sales: number; receipts: number }) => count.orders + count.quotes + count.sales + count.receipts > 0;
 const values = (method: Pick<PaymentMethod, 'name' | 'feePercent' | 'active'>) => ({
   Nome: method.name, 'Taxa (%)': method.feePercent?.toFixed() ?? null, Situação: method.active ? 'Ativa' : 'Inativa',
 });

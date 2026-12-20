@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
+const { mixedLineCost } = require('../dist/api/stock/cost.js');
 const { averageCost, belowMinimum, colorAverage, costPerBaseUnit, kitCosting, printerHourCost, productionBudget, productionCosting, pricingBreakdown, recipeEstimate, saleMargin, salePricing } = require('../dist/api/stock/cost.js');
 
 const { orderSale, saleResult } = require('../dist/api/production/sale.js');
@@ -336,4 +337,14 @@ test('a cor custa a média das marcas ponderada pelo saldo, ou a média simples 
   assert.equal(colorAverage([brand('0', '0.1'), brand('0', '0.2'), brand('0', null)]).toString(), '0.15');
   assert.equal(colorAverage([brand('500', null)]), null);
   assert.equal(colorAverage([]), null);
+});
+
+test('a line with pieces from stock costs them at the average and the rest at production, averaged by pieces', () => {
+  const { Prisma } = require('@prisma/client');
+  const d = value => new Prisma.Decimal(value);
+  const line = mixedLineCost({ quantity: d(30), fromStock: d(20), producedCost: d(45), stockUnitCost: d(3) });
+  assert.deepEqual([line.stockCost.toFixed(), line.totalCost.toFixed(), line.unitCost.toFixed()], ['60', '105', '3.5']);
+  // Without an average the stock part counts nothing, and the quote is flagged as partial.
+  assert.equal(mixedLineCost({ quantity: d(30), fromStock: d(20), producedCost: d(45), stockUnitCost: null }).unitCost.toFixed(), '1.5');
+  assert.equal(mixedLineCost({ quantity: d(10), fromStock: d(0), producedCost: d(45), stockUnitCost: null }).unitCost.toFixed(), '4.5');
 });

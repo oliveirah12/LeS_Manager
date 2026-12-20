@@ -19,7 +19,7 @@ const printerValues = (printer: { name: string; powerWatts: Prisma.Decimal; hour
   Nome: printer.name, 'Potência (W)': printer.powerWatts.toFixed(), 'Custo por hora': printer.hourlyCost.toFixed(),
 });
 const situation = (active: boolean) => active ? 'Ativa' : 'Inativa';
-/** A printer of any plate group counts too, even when another printer heads the order or the quote. */
+/** A printer of any plate counts too, even when another printer heads the order or the quote. */
 const printerUsage = { _count: { select: { orders: true, products: true, quotes: true, slots: true, quoteSlots: true } } } as const;
 function printerBlock(usage: { orders: number; products: number; quotes: number; slots: number; quoteSlots: number }) {
   if (usage.orders || usage.slots) return 'A impressora já foi usada em ordens de produção.';

@@ -6,6 +6,40 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.15.0',
+    date: '2026-12-19',
+    title: 'Vendas, contas a receber e conciliação com as parcelas',
+    changes: [
+      'Novo módulo Vendas, com produtos e kits. O rascunho reserva as peças e pode ser editado ou excluído. Ao concluir a venda, as peças saem do estoque. No Estoque, um selo mostra quais vendas estão segurando peças.',
+      'Orçamentos, Vendas e Produção ficam no topo do menu, e o Início ganhou os atalhos Novo orçamento e Nova venda.',
+      'Uma venda concluída pode ser cancelada com motivo. As peças voltam ao estoque pelo custo com que saíram. Cancelar exige uma permissão própria.',
+      'Ao aprovar um orçamento, escolha o que criar: uma venda com peças do estoque, uma ordem de produção com a venda ligada a ela ou só a ordem.',
+      'A venda por encomenda acompanha a sua ordem e usa o custo dela. Se você concluir a venda antes de a ordem terminar, as parcelas já ficam a receber, e as peças saem do estoque quando a ordem concluir.',
+      'A venda pode ser dividida em parcelas com datas diferentes. Na conclusão, marque as que o cliente já pagou.',
+      'Em Financeiro, a nova aba A receber mostra as parcelas abertas, vencidas e recebidas. Se o cliente pagar só uma parte, o saldo fica numa subparcela. Um recebimento pode ser estornado.',
+      'Na Conciliação, uma entrada do banco pode ser ligada às parcelas que ela pagou. O painel sugere primeiro as de mesmo valor e as do cliente citado no lançamento, e as parcelas em aberto são recebidas na data do banco.',
+      'Se a entrada for menor que as parcelas, você diz se a diferença é a taxa do pagamento ou um valor que ainda falta receber. Estornar um recebimento devolve o lançamento para pendente.',
+      'Toda venda concluída tem um recibo em PDF com a marca da empresa. Enquanto houver parcela em aberto, ele sai como comprovante da venda.',
+      'O topo da tela de Vendas soma o período escolhido pela data de conclusão: total vendido, média por venda e valor depois da taxa. Quem tem acesso ao Estoque também vê o lucro e a margem.',
+    ],
+  },
+  {
+    version: '0.14.0',
+    date: '2026-12-19',
+    title: 'Placas, peças do estoque e ficha personalizada no orçamento',
+    changes: [
+      'Os grupos de placas viraram placas. Cada placa tem impressora, início e tempo próprios e diz quantas peças de cada produto imprime. Duas placas seguidas na mesma impressora são duas placas.',
+      'Cada placa termina com o seu próprio horário, perdas e consumo real. Os insumos dela saem do estoque, e as peças boas entram no estoque pelo custo da placa, reservadas para a ordem. A última placa conclui a ordem somando todas, e uma ordem de uma placa só conclui como antes.',
+      'Se uma placa perdeu peças, use Repor peças: elas vão para uma placa que ainda não começou ou para uma placa nova. Os insumos dessas peças ficam reservados na hora.',
+      'Enquanto a ordem imprime, Corrigir placa ajusta as perdas, o consumo e o tempo de uma placa terminada, com motivo. A diferença vira uma correção de produção no estoque.',
+      'Uma ordem que já terminou placas pode ser cancelada. As peças prontas continuam no estoque e ficam livres, e das placas abertas sai só o que você informar como gasto.',
+      'No Estoque, o selo reservadas para ordens mostra quantas peças esperam ordens abertas. Clique nele para ver quantas são de cada ordem e de quais placas.',
+      'No orçamento, cada produto pode ter uma ficha personalizada, com outras quantidades, cores ou insumos. Ela vale só para aquele orçamento, fica como foi salva e vai para a ordem na aprovação. Para ver e editar a ficha é preciso ter acesso ao Estoque.',
+      'O orçamento aceita peças do estoque: informe em Do estoque quantas das peças já existem. As placas imprimem só o resto, e o formulário mostra o saldo livre. Na aprovação essas peças ficam reservadas para a ordem e, com a saída direta, saem junto com as produzidas. O orçamento precisa ter ao menos uma peça a produzir.',
+      'As peças do estoque entram no custo pelo custo médio do produto, e as produzidas pelo custo da produção. O preço sugerido parte da média das duas partes, e o botão ? ao lado dele mostra a conta. Na ordem, o custo médio dessas peças fica guardado na conclusão e entra no lucro da venda.',
+    ],
+  },
+  {
     version: '0.13.1',
     date: '2026-12-07',
     title: 'Caixa de marcar dos orçamentos',

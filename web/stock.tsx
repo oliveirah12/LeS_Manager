@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ArrowLeftRight, ClipboardList, Download, Eye, FileSpreadsheet, PackageMinus, Plus, SlidersHorizontal } from 'lucide-react';
 import { costBaseLabel, CostItem, costTypeLabel, costValue } from './costs';
 import { DateRangeField } from './date-range';
 import { PricingSection } from './pricing';
 import {
   api, Badge, baseUnit, brl, by, dateTime, Field, fields, FileField, Filters, Form, Kit, Loading, matches, message, Modal, ModalForm, PageActions,
-  Product, productOptions, quantity, SearchInput, Segmented, MultiSelect, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
+  PartialOrder, Product, productOptions, quantity, SearchInput, Segmented, MultiSelect, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
   useData, notify,
 } from './ui';
 import { record, sorting, text, useUrlState } from './url-state';
@@ -30,7 +30,7 @@ const dimensions = (row: InitialRegistry) => ([['C', row.lengthMm], ['L', row.wi
   .flatMap(([label, value]) => value ? [label + ' ' + quantity(value)] : []).join(' · ');
 type Dialog = { kind: 'settings'; product: StockProduct } | { kind: 'movement'; product?: Product } | { kind: 'kit'; kit: Kit } | { kind: 'kitDetails'; kit: StockKit } | { kind: 'inventory' } | { kind: 'initial' };
 const kinds = [{ id: 'OUT', name: 'Saída' }, { id: 'ADJUSTMENT', name: 'Ajuste' }] as const;
-const labels: Record<string, string> = { PURCHASE: 'Compra', OUT: 'Saída', ADJUSTMENT: 'Ajuste', INITIAL: 'Carga inicial', KIT_OUT: 'Saída de kit', INVENTORY: 'Inventário', PRODUCTION_IN: 'Entrada de produção', PRODUCTION_OUT: 'Consumo de produção', PURCHASE_REVERSAL: 'Estorno de compra', PRODUCTION_ADJUST_IN: 'Correção de produção (entrada)', PRODUCTION_ADJUST_OUT: 'Correção de produção (saída)' };
+const labels: Record<string, string> = { PURCHASE: 'Compra', OUT: 'Saída', ADJUSTMENT: 'Ajuste', INITIAL: 'Carga inicial', KIT_OUT: 'Saída de kit', INVENTORY: 'Inventário', PRODUCTION_IN: 'Entrada de produção', PRODUCTION_OUT: 'Consumo de produção', PURCHASE_REVERSAL: 'Estorno de compra', PRODUCTION_ADJUST_IN: 'Correção de produção (entrada)', PRODUCTION_ADJUST_OUT: 'Correção de produção (saída)', SALE_OUT: 'Venda', SALE_RETURN: 'Cancelamento de venda' };
 
 export function Stock({ edit, importInitial }: { edit: boolean; importInitial: boolean }) {
   const stock = useData<StockView>('stock');
@@ -104,6 +104,11 @@ function Balances({ data, edit, move, configure }: {
         by(product.quantity, Number(product.quantity) === 0 ? <Badge tone="warn">Sem saldo</Badge> :
           <span><strong>{quantity(product.quantity)}</strong> <span className="muted">{baseUnit(product).symbol}</span>
             {Number(product.reserved) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(product.reserved!)} reservado</span>}
+            {product.partialOrders.length > 0 && <PartialPieces orders={product.partialOrders} symbol={baseUnit(product).symbol} />}
+            {product.draftSales.length > 0 && <span style={{ display: 'block', marginTop: 4 }}
+              title={product.draftSales.map(sale => 'Venda #' + sale.number + ': ' + quantity(sale.quantity) + ' ' + baseUnit(product).symbol).join('\n') + '\nFicam livres quando a venda é concluída ou excluída.'}>
+              <Badge tone="brand">{product.draftSales.length === 1 ? 'Segurado pela venda #' + product.draftSales[0].number
+                : 'Segurado por ' + product.draftSales.length + ' vendas'}</Badge></span>}
             {product.belowMinimum && <span style={{ display: 'block', marginTop: 4 }}><Badge tone="warn">Abaixo do mínimo</Badge></span>}</span>),
         by(product.currentCost, brl(product.currentCost)), by(product.lastPurchaseCost, <span className="muted">{brl(product.lastPurchaseCost)}
           {Number(product.lastPurchaseExpense) > 0 && <span className="hint" style={{ display: 'block' }}>+ {brl(product.lastPurchaseExpense)} de despesas</span>}
@@ -363,4 +368,34 @@ function InitialImport({ saved }: { saved: (text: string) => Promise<void> }) {
     <a className="btn secondary" style={{ alignSelf: 'flex-start' }} href="/api/stock/initial/template"><Download size={16} aria-hidden="true" />Baixar modelo</a>
     <Upload action={async file => { setPreview(undefined); setPreview(await api<InitialPreview>('stock/initial/preview', file)); }} />
   </div>;
+}
+
+/**
+ * Pieces an open order holds in stock: good pieces of its ended plates and the ones it takes from stock. The badge says how many, and the popover splits them by order.
+ * It paints in the top layer, so the table's scroll never clips it.
+ */
+function PartialPieces({ orders, symbol }: { orders: PartialOrder[]; symbol: string }) {
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const total = orders.reduce((sum, order) => sum + Number(order.quantity), 0);
+  const place = (event: React.ToggleEvent<HTMLDivElement>) => {
+    if (event.newState !== 'open') return;
+    const box = button.current!.getBoundingClientRect();
+    const panel = event.currentTarget;
+    panel.style.top = Math.min(box.bottom + 4, innerHeight - panel.offsetHeight - 8) + 'px';
+    panel.style.left = Math.max(8, Math.min(box.right - panel.offsetWidth, innerWidth - panel.offsetWidth - 8)) + 'px';
+  };
+  return <span style={{ display: 'block', marginTop: 4 }}>
+    <button ref={button} type="button" className="badge-button" popoverTarget={id} aria-label={'Peças reservadas para ordens: ' + quantity(String(total)) + ' ' + symbol}>
+      <Badge tone="brand">{quantity(String(Math.round(total * 1e6) / 1e6))} reservadas para ordens</Badge></button>
+    <div id={id} popover="auto" className="partial-popover" onToggle={place}>
+      <strong>Reservadas para ordens</strong>
+      <ul>{orders.map(order => <li key={order.orderId}>Ordem #{order.number} · <strong>{quantity(order.quantity)} {symbol}</strong>
+        <span className="hint"> ({[
+          ...(order.plates.length ? [order.plates.length > 1 ? 'placas ' + order.plates.join(', ') : 'placa ' + order.plates[0]] : []),
+          ...(Number(order.fromStock) > 0 ? [quantity(order.fromStock) + ' do estoque'] : []),
+        ].join(' + ')})</span></li>)}</ul>
+      <span className="hint">Ficam livres quando a ordem termina ou é cancelada.</span>
+    </div>
+  </span>;
 }

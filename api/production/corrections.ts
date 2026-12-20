@@ -11,7 +11,9 @@ import { allocate, averageCost, printerHourCost, productionCosting, sumValues } 
 import { StockService } from '../stock/stock';
 import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } from './correction-rules';
 import { suggestedExpense } from './expenses';
-import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder } from './orders';
+import { shiftedCost } from './plates';
+import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, soldPieces } from './orders';
+import { releaseSale, settleSale } from '../sales/delivery';
 import { orderSale, saleFields } from './sale';
 
 export const correctionFields = z.object({
@@ -54,6 +56,30 @@ function snapshotOf(order: LoadedOrder): Snapshot {
       'Custo da máquina': text(order.machineCost), 'Custo das despesas': text(order.expenseCost), 'Custo total': text(order.totalCost), 'Custo da perda': text(order.lossCost),
       'Custo por peça': order.items.map(item => item.product.sku + ': ' + (text(item.unitCost) ?? '—')).sort(),
     },
+  };
+}
+
+/**
+ * Each plate froze its own costs, which one costing of the whole order cannot rebuild. The order is rebuilt as it was stored
+ * and only the difference the correction makes moves the frozen values, so an untouched order keeps them to the last decimal.
+ */
+function platesKept(
+  order: LoadedOrder, inputs: ReturnType<typeof orderInputs>, recomputed: ReturnType<typeof productionCosting>,
+  costingRows: (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => Parameters<typeof productionCosting>[0]['rows'],
+) {
+  const stored = productionCosting({
+    items: order.items.map(item => ({ productId: item.productId, planned: item.planned, lost: item.lost! })),
+    used: new Map(inputs.map(input => [input.inputId, input.used ?? new Prisma.Decimal(0)])),
+    machineCost: order.machineCost!, absorbLoss: order.absorbLoss, rows: costingRows(row => row.unitCost),
+    expenses: order.expenses.map(row => ({ inputId: row.source === 'INPUT' ? row.inputId : null, value: row.value })),
+  });
+  const shift = (key: 'totalCost' | 'lossCost' | 'expenseCost') => (order[key] ?? stored[key]).plus(recomputed[key]).minus(stored[key]).toDecimalPlaces(12);
+  return {
+    ...recomputed, totalCost: shift('totalCost'), lossCost: shift('lossCost'), expenseCost: shift('expenseCost'),
+    items: recomputed.items.map(item => {
+      const frozen = order.items.find(row => row.productId === item.productId)!;
+      return { ...item, ...shiftedCost(frozen, stored.items.find(row => row.productId === item.productId)!, item) };
+    }),
   };
 }
 
@@ -104,8 +130,8 @@ export class ProductionCorrectionService {
       const current = state.get(entry.productId)!;
       const quantity = storedDecimal(current.quantity.plus(entry.quantity));
       if (quantity.lt(0)) throw new ConflictException('Saldo insuficiente para ' + product.sku + '.');
-      if (entry.quantity.lt(0) && quantity.lt(await this.stock.reservedBalance(tx, product.id))) {
-        throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento.');
+      if (entry.quantity.lt(0) && quantity.lt(await this.stock.reservedBalance(tx, product.id, undefined, order.sale?.id))) {
+        throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento ou uma venda.');
       }
       const cost = entry.kind === 'PRODUCTION_ADJUST_IN' && entry.unitCost !== null
         ? storedDecimal(averageCost(current.quantity, current.cost, entry.quantity, entry.unitCost)) : current.cost;
@@ -138,7 +164,7 @@ export class ProductionCorrectionService {
     const grouped = order.slots.length > 1;
     const machineFields = [data.printerId, data.printMinutes, data.powerWatts, data.energyRate, data.hourlyCost];
     if (grouped && machineFields.some(value => value !== undefined)) {
-      throw new ConflictException('Esta ordem imprimiu em grupos de placas. A correção não muda impressora, tempo nem valores da máquina.');
+      throw new ConflictException('Esta ordem imprimiu em várias placas. A correção não muda impressora, tempo nem valores da máquina.');
     }
     let printer = order.printer;
     if (data.printerId && data.printerId !== order.printerId) {
@@ -177,13 +203,14 @@ export class ProductionCorrectionService {
       if (lost.gt(item.planned)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
       return { productId: item.productId, planned: item.planned, lost };
     });
-    const costing = productionCosting({
-      items, used, machineCost, absorbLoss,
-      rows: order.items.flatMap(item => item.consumption.map(row => ({
-        productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: row.input.unit.familyId, unitCost: unitCosts.get(row.inputId) ?? null,
-      }))),
+    const costingRows = (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => order.items.flatMap(item => item.consumption.map(row => ({
+      productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: row.input.unit.familyId, unitCost: cost(row),
+    })));
+    const recomputed = productionCosting({
+      items, used, machineCost, absorbLoss, rows: costingRows(row => unitCosts.get(row.inputId) ?? null),
       expenses: [...inputExpenses.map(row => ({ inputId: row.inputId, value: row.value })), ...manual.map(row => ({ inputId: null, value: row.value }))],
     });
+    const costing = order.slots.length > 1 ? platesKept(order, inputs, recomputed, costingRows) : recomputed;
 
     // Pieces: the difference moves stock, and a change in unit cost reaches the average only for what is still there.
     const averages = new Map<string, Prisma.Decimal | null>();
@@ -224,7 +251,9 @@ export class ProductionCorrectionService {
     }
     // A typed fee wins. Clearing it or changing the method follows the method, and otherwise the frozen fee stays.
     const feePercent = data.feePercent ?? (data.feePercent === null || changedMethod ? method?.feePercent : order.feePercent) ?? new Prisma.Decimal(0);
-    const sale = orderSale(costing.items.map(item => ({ quantity: item.good, salePrice: salePrices.get(item.productId) ?? null })), discountPercent, feePercent);
+    const sale = order.sale ? null : orderSale(costing.items.map(item => ({
+      quantity: soldPieces(item.good, order.items.find(row => row.productId === item.productId)!), salePrice: salePrices.get(item.productId) ?? null,
+    })), discountPercent, feePercent);
 
     const after: Snapshot = snapshotOf({
       ...order, printer: { ...order.printer, ...printer }, printerId: printer.id, printMinutes, absorbLoss, powerWatts, energyRate, hourlyCost, machineCost,
@@ -266,7 +295,8 @@ export class ProductionCorrectionService {
       return {
         revision: order.revision,
         stock: [...plan.products.values()].map(product => ({ productId: product.id, revision: product.revision })),
-        before: visible(plan.before, seeCosts), after: visible(plan.after, seeCosts), shippedOut: shipped > 0,
+        before: visible(plan.before, seeCosts), after: visible(plan.after, seeCosts),
+        shippedOut: shipped > 0 || (order.sale?.status === 'DONE' && order.sale.deliveredAt !== null),
         moves: plan.moves.map(row => ({
           productId: row.productId, ...named(row.productId), kind: row.kind, quantity: row.quantity,
           ...(seeCosts ? {
@@ -294,6 +324,7 @@ export class ProductionCorrectionService {
       const number = order.revision + 1;
       auditContext({ Motivo: correction.reason, 'Revisão': number });
       const label = 'Correção da ordem #' + order.number + ', revisão ' + number;
+      await releaseSale(tx, id);
       for (const row of plan.moves) {
         const product = await tx.product.findUniqueOrThrow({ where: { id: row.productId } });
         await this.stock.record(tx, product, row.quantity, row.kind, userId, label, row.unitCost, undefined, order.id);
@@ -352,6 +383,7 @@ export class ProductionCorrectionService {
         },
         include: orderInclude,
       });
+      await settleSale(tx, this.stock, id, userId);
       return presentOrder(updated, seeCosts);
     });
   }

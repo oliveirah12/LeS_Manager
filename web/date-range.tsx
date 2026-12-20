@@ -44,7 +44,6 @@ export function RangeCalendars({ value, onChange }: { value: DayRange; onChange:
  */
 export function DateRangeField({ label, from = '', to = '' }: { label: string; from?: string; to?: string }) {
   const [range, setRange] = useState<DayRange>({ from, to });
-  const [open, setOpen] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   // "Limpar" resets the filter form, and the period goes back with it.
   useEffect(() => {
@@ -54,19 +53,26 @@ export function DateRangeField({ label, from = '', to = '' }: { label: string; f
     form.addEventListener('reset', reset);
     return () => form.removeEventListener('reset', reset);
   }, []);
-  const empty = !range.from && !range.to;
   return <div className="date-range-field">
     <span className="label">{label}</span>
     <input ref={field} type="hidden" name="from" value={range.from} />
     <input type="hidden" name="to" value={range.to} />
-    <button type="button" className={'btn secondary' + (empty ? ' unset' : '')} aria-haspopup="dialog" onClick={() => setOpen(true)}
+    <RangeButton label={label} range={range} apply={setRange} />
+  </div>;
+}
+
+/** The chosen days on a button that opens the calendars. */
+export function RangeButton({ label, range, apply }: { label: string; range: DayRange; apply: (range: DayRange) => void }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className={'btn secondary' + (!range.from && !range.to ? ' unset' : '')} aria-haspopup="dialog" onClick={() => setOpen(true)}
       aria-label={label + ': ' + rangeSummary(range)}>
       <CalendarRange size={16} aria-hidden="true" />{rangeSummary(range)}
     </button>
     {open && <Modal title={label} subtitle="Escolha o primeiro e o último dia. Um dos lados pode ficar em aberto." wide close={() => setOpen(false)}>
-      <RangeDialog initial={range} apply={setRange} />
+      <RangeDialog initial={range} apply={apply} />
     </Modal>}
-  </div>;
+  </>;
 }
 
 function RangeDialog({ initial, apply }: { initial: DayRange; apply: (range: DayRange) => void }) {

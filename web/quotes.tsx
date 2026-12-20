@@ -11,9 +11,11 @@ import type { OrdersView } from './orders';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
-import { siblingsOf } from './print-groups';
+import { siblingsOf } from './print-plates';
 import { localValue } from './slots';
+import { MixedCostHelp } from './margin-help';
 import { StartPicker } from './start-picker';
+import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useData,
@@ -30,6 +32,15 @@ type Dialog = { kind: 'new' } | { kind: 'order'; quotes: Marked[] } | { kind: Qu
 /** A quote marked to go into a new order: the number and customer, so the choice survives a change of page. */
 type Marked = { id: string; number: number; customerName: string };
 const summary = (quote: Quote) => productsSummary(quote.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })));
+
+/** What this profile may create when it approves a quote. */
+type Creates = { order: boolean; sale: boolean };
+type ApprovalMode = 'ORDER_SALE' | 'SALE' | 'ORDER';
+const approvalModes: { id: ApprovalMode; name: string; hint: string; label: string; needs: (create: Creates) => boolean }[] = [
+  { id: 'ORDER_SALE', name: 'Produzir e vender', hint: 'Cria a ordem e a venda ligadas. A venda acompanha a ordem e usa o custo dela.', label: 'Aprovar e criar ordem e venda', needs: create => create.order && create.sale },
+  { id: 'SALE', name: 'Vender do estoque', hint: 'Cria só a venda, com as peças que já estão prontas. Nada é produzido.', label: 'Aprovar e criar venda', needs: create => create.sale },
+  { id: 'ORDER', name: 'Só produzir', hint: 'Cria só a ordem de produção, sem registrar a venda.', label: 'Aprovar e criar ordem', needs: create => create.order },
+];
 
 /** The next step keeps its name, and the rest are icons in fixed places so the rows line up. */
 function QuoteActions({ quote, edit, approve, open }: { quote: Quote; edit: boolean; approve: boolean; open: (kind: QuoteDialog, quote: Quote) => void }) {
@@ -49,7 +60,8 @@ function QuoteActions({ quote, edit, approve, open }: { quote: Quote; edit: bool
   </div>;
 }
 
-export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: boolean; seeCosts: boolean }) {
+export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Creates; seeCosts: boolean }) {
+  const approve = create.order || create.sale;
   const [page, setPage] = useUrlState('pagina', pageNumber, 1);
   const [sort, setSort] = useUrlState<SortState>('ordem', sorting, newestFirst);
   const [filters, setFilters] = useUrlState('filtro', record(filterFields), {});
@@ -67,10 +79,13 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
   }, [typed, search]);
   const query = new URLSearchParams({ page: String(page), sort: sortParam(sort)!, ...filters, ...(search ? { search } : {}) });
   const { data, error, loading, reload } = useData<QuotesView>('quotes?' + query);
-  const [dialog, setDialog] = useState<Dialog>();
+  // The Home shortcut opens the new-quote form once; the address then forgets it, so a reload does not reopen it.
+  const [opening, setOpening] = useUrlState('novo', text(), '');
+  const [dialog, setDialog] = useState<Dialog | undefined>(() => edit && opening === '1' ? { kind: 'new' } : undefined);
+  useEffect(() => { if (opening) setOpening(''); }, []);
   const [marked, setMarked] = useState<Marked[]>([]);
   // Only a quote that could be approved goes into an order, and creating the order approves it.
-  const markable = (quote: Quote) => edit && approve && quote.actions.includes('approve');
+  const markable = (quote: Quote) => edit && create.order && quote.actions.includes('approve');
   const mark = (quote: Quote) => setMarked(items => items.some(item => item.id === quote.id) ? items.filter(item => item.id !== quote.id)
     : [...items, { id: quote.id, number: quote.number, customerName: quote.customerName }]);
   // A quote approved, rejected or edited away since it was marked leaves the choice when the list shows it again.
@@ -137,7 +152,8 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
         <span><strong>{quote.customerName}</strong><span className="hint" style={{ display: 'block' }}>{quote.title}</span></span>,
         <span className="muted">{summary(quote)}</span>,
         <span><Badge tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
-          {quote.productionOrder && <span className="hint" style={{ display: 'block' }}>Ordem #{quote.productionOrder.number}</span>}</span>,
+          {quote.saleLink && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={quote.saleLink.number} /></span>}
+          {quote.productionOrder && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={quote.productionOrder.number} /></span>}</span>,
         <span className="muted">{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') &&
           <span className="hint" style={{ display: 'block' }}>Vencido</span>}</span>,
         brl(quote.sale?.total),
@@ -168,7 +184,7 @@ export function Quotes({ edit, approve, seeCosts }: { edit: boolean; approve: bo
       }}>
       <p className="muted">O orçamento recusado de {dialog.quote.customerName} será apagado. A exclusão fica registrada na auditoria.</p>
     </ModalForm>}
-    {dialog?.kind === 'approve' && <ApproveQuote quote={dialog.quote} close={close} done={done} />}
+    {data && dialog?.kind === 'approve' && <ApproveQuote quote={dialog.quote} create={create} products={data.products} close={close} done={done} />}
   </>;
 }
 
@@ -191,8 +207,23 @@ function ColorWarnings({ quote }: { quote: Quote }) {
   })}</>;
 }
 
-/** Approving books the printers, so it asks for the start of each plate group in the same calendar as the orders. */
-function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void; done: (text: string) => Promise<void> }) {
+/**
+ * Approving opens a sale, an order or both. An order books the printers, so it asks for the start of each plate in the
+ * same calendar as the orders. A sale from stock only needs the pieces ready.
+ */
+function ApproveQuote({ quote, create, products, close, done }: {
+  quote: Quote; create: Creates; products: QuotesView['products']; close: () => void; done: (text: string) => Promise<void>;
+}) {
+  const modes = approvalModes.filter(option => option.needs(create));
+  const [mode, setMode] = useState<ApprovalMode>(modes[0].id);
+  const chosen = modes.find(option => option.id === mode)!;
+  const produces = mode !== 'SALE';
+  // The balance only comes with stock:view. Without it, the API still refuses a sale with missing pieces.
+  const missingPieces = quote.items.flatMap(item => {
+    const free = products.find(product => product.id === item.productId)?.free;
+    const missing = free === undefined ? null : missingBalance(Number(item.quantity), Number(free));
+    return missing === null ? [] : [quantity(String(missing)) + ' ' + item.symbol + ' de ' + item.sku];
+  });
   // A forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
   const [now] = useState(() => new Date());
   const [starts, setStarts] = useState<Record<number, string>>(() => Object.fromEntries(quote.slots.map(slot => [slot.position,
@@ -201,25 +232,39 @@ function ApproveQuote({ quote, close, done }: { quote: Quote; close: () => void;
   const several = quote.slots.length > 1;
   const timed = quote.slots.map(slot => ({ key: slot.position, printerId: slot.printer.id, start: starts[slot.position], minutes: slot.minutes }));
   const past = quote.slots.filter(slot => slot.plannedStart && new Date(slot.plannedStart) <= now);
-  return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Gera uma ordem de produção planejada com os itens, preços, desconto e despesas." label="Aprovar e criar ordem"
-    close={close} action={async () => {
+  return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Escolha o que a aprovação cria com os itens, preços e condições do orçamento." label={chosen.label}
+    disabled={mode === 'SALE' && missingPieces.length > 0} close={close} action={async () => {
+      if (!produces) {
+        const sold = await api<Quote>('quotes/' + quote.id + '/approve', { mode });
+        return done('Orçamento aprovado. Venda #' + sold.saleLink?.number + ' criada como rascunho em Vendas.');
+      }
       const missing = quote.slots.find(slot => !starts[slot.position]);
-      if (missing) throw new Error('Escolha o dia e o horário de início' + (several ? ' do grupo ' + missing.position : '') + '.');
+      if (missing) throw new Error('Escolha o dia e o horário de início' + (several ? ' da placa ' + missing.position : '') + '.');
       const clash = quote.slots.map(slot => blocked[slot.position]).find(Boolean);
       if (clash) throw new Error(clash);
-      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { starts: quote.slots.map(slot => new Date(starts[slot.position]).toISOString()) });
-      await done('Orçamento aprovado. Ordem #' + approved.productionOrder?.number + ' criada em Produção › Ordens.');
+      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { mode, starts: quote.slots.map(slot => new Date(starts[slot.position]).toISOString()) });
+      await done('Orçamento aprovado. Ordem #' + approved.productionOrder?.number + (approved.saleLink ? ' e venda #' + approved.saleLink.number + ' criadas.' : ' criada em Produção › Ordens.'));
     }}>
+    <fieldset className="approval-modes">
+      <legend>O que criar</legend>
+      {modes.map(option => <label key={option.id}><input type="radio" name="mode" value={option.id} checked={mode === option.id} onChange={() => setMode(option.id)} />
+        <span><strong>{option.name}</strong><span className="hint">{option.hint}</span></span></label>)}
+    </fieldset>
     <dl className="dl">
-      <div><dt>{several ? 'Grupos' : 'Impressora'}</dt><dd>{quote.slots.map(slot => (several ? 'Grupo ' + slot.position + ': ' : '') + slot.printer.name
-        + (slot.plates ? ' · ' + slot.plates + (slot.plates === 1 ? ' placa' : ' placas') : '') + ' · ' + duration(slot.minutes)).join('; ')}</dd></div>
+      {produces && <div><dt>{several ? 'Placas' : 'Impressora'}</dt><dd>{quote.slots.map(slot => (several ? 'Placa ' + slot.position + ': ' : '') + slot.printer.name
+        + ' · ' + duration(slot.minutes)).join('; ')}</dd></div>}
       <div><dt>Produtos</dt><dd>{summary(quote)}</dd></div>
+      <div><dt>Total</dt><dd>{brl(quote.sale?.total)}</dd></div>
     </dl>
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
-    <ColorWarnings quote={quote} />
-    {past.length > 0 && <div className="info">{past.map(slot => (several ? 'O início previsto do grupo ' + slot.position : 'O início previsto') + ', ' + dateTime(slot.plannedStart!)
+    {mode === 'SALE' && (missingPieces.length > 0
+      ? <div className="alert" role="alert"><span>O saldo livre não cobre o orçamento. Em falta: {missingPieces.join(', ')}. Para fazer as peças, escolha uma opção que cria a ordem.</span></div>
+      : <p className="hint">A venda nasce como rascunho e reserva as peças. Elas saem do estoque quando você concluir a venda.</p>)}
+    {mode === 'ORDER_SALE' && <p className="hint">A ordem reserva e produz as peças. Você conclui a venda depois, e pode fazer isso antes de a ordem terminar.</p>}
+    {produces && <ColorWarnings quote={quote} />}
+    {produces && past.length > 0 && <div className="info">{past.map(slot => (several ? 'O início previsto da placa ' + slot.position : 'O início previsto') + ', ' + dateTime(slot.plannedStart!)
       + ', já passou.').join(' ')} Escolha outro.</div>}
-    {quote.slots.map(slot => <StartPicker key={slot.position} title={several ? 'Início do grupo ' + slot.position : undefined} printerId={slot.printer.id} minutes={slot.minutes}
+    {produces && quote.slots.map(slot => <StartPicker key={slot.position} title={several ? 'Início da placa ' + slot.position : undefined} printerId={slot.printer.id} minutes={slot.minutes}
       value={starts[slot.position]} onChange={start => setStarts(items => ({ ...items, [slot.position]: start }))} ignoreQuoteId={quote.id}
       siblings={siblingsOf(timed, slot.position, slot.printer.id)}
       onBlocked={reason => setBlocked(items => items[slot.position] === reason ? items : { ...items, [slot.position]: reason })} />)}
@@ -251,10 +296,11 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
       {quote.details.map((row, index) => <div key={index}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
       <div><dt>{quote.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(quote.slots.map(slot => slot.printer.name))].join(', ') || quote.printer.name}</dd></div>
-      {quote.slots.length > 1 && <div><dt>Grupos de placas</dt><dd>{quote.slots.map(slot => 'Grupo ' + slot.position + ': '
-        + (slot.plates ? slot.plates + (slot.plates === 1 ? ' placa · ' : ' placas · ') : '') + slot.printer.name + ' · ' + duration(slot.minutes)
+      {quote.slots.length > 1 && <div><dt>Placas</dt><dd>{quote.slots.map(slot => 'Placa ' + slot.position + ': '
+        + slot.items.map(item => quantity(item.quantity) + ' × ' + (quote.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(', ')
+        + ' · ' + slot.printer.name + ' · ' + duration(slot.minutes)
         + (slot.plannedStart && quote.status !== 'APPROVED' ? ' · previsto ' + dateTime(slot.plannedStart) : '')).join('; ')}</dd></div>}
-      <div><dt>Tempo estimado</dt><dd>{quote.printPlates ? quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ') : ''}{duration(quote.estimatedMinutes)}</dd></div>
+      <div><dt>Tempo estimado</dt><dd>{quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ')}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
       {/* After the approval, the order is what says when the print starts. */}
       {quote.plannedStart && quote.status !== 'APPROVED' && <div><dt>Início previsto (sem reserva)</dt><dd>{dateTime(quote.plannedStart)}</dd></div>}
@@ -262,7 +308,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       <div><dt>Criado por</dt><dd>{quote.user.name} · {dateTime(quote.createdAt)}</dd></div>
       {quote.sentAt && <div><dt>Enviado em</dt><dd>{dateTime(quote.sentAt)}</dd></div>}
       {quote.decidedAt && <div><dt>{quote.status === 'APPROVED' ? 'Aprovado em' : 'Recusado em'}</dt><dd>{dateTime(quote.decidedAt)}</dd></div>}
-      {quote.productionOrder && <div><dt>Ordem de produção</dt><dd>#{quote.productionOrder.number}</dd></div>}
+      {quote.saleLink && <div><dt>Venda</dt><dd><RecordLink kind="sale" number={quote.saleLink.number} /></dd></div>}
+      {quote.productionOrder && <div><dt>Ordem de produção</dt><dd><RecordLink kind="order" number={quote.productionOrder.number} /></dd></div>}
       {quote.notes && <div><dt>Observação interna</dt><dd>{quote.notes}</dd></div>}
     </dl>
     {budget && <>
@@ -272,7 +319,8 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
         <div><dt>Insumos</dt><dd>≈ {brl(budget.materialCost)}</dd></div>
         <div><dt>Máquina e energia</dt><dd>≈ {brl(budget.machineCost)}</dd></div>
         <div><dt>Despesas</dt><dd>≈ {brl(budget.expenseCost)}</dd></div>
-        <div><dt>Custo de produção</dt><dd><strong>≈ {brl(budget.totalCost)}</strong></dd></div>
+        {Number(budget.stockCost) > 0 && <div><dt>Peças do estoque</dt><dd>≈ {brl(budget.stockCost)}</dd></div>}
+        <div><dt>{Number(budget.stockCost) > 0 ? 'Custo total' : 'Custo de produção'}</dt><dd><strong>≈ {brl(budget.totalCost)}</strong></dd></div>
       </dl>
     </>}
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Total', end: true },
@@ -280,10 +328,14 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       rows={quote.items.map(item => {
         const estimate = budget?.items.find(row => row.productId === item.productId);
         return [
-          by(item.name, <Title name={item.name} code={item.sku} />), by(item.quantity, quantity(item.quantity) + ' ' + item.symbol), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
+          by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
+            ...item.recipe.inputs.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.recipe.colors.map(row => row.label + ' ' + quantity(row.quantity)),
+          ].join(' · ')} por peça</span>}</span>),
+          by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
           ...(budget ? [
             by(estimate?.pricedCost, '≈ ' + brl(estimate?.pricedCost)),
-            by(estimate?.suggestedPrice, estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'),
+            by(estimate?.suggestedPrice, <span className="with-help">{estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'}
+              {estimate && Number(estimate.fromStock) > 0 && <MixedCostHelp cost={estimate} symbol={item.symbol} />}</span>),
             by(estimate?.realMargin, <span title={estimate?.belowTargetMargin ? 'O preço está abaixo da margem desejada.' : undefined}>
               {estimate?.realMargin == null ? '—' : decimal(estimate.realMargin) + '%'}{estimate?.belowTargetMargin ? ' ⚠' : ''}</span>),
           ] : []),

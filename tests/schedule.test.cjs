@@ -55,27 +55,27 @@ test('a canceled order never clashes', () => {
 });
 
 const slots = require('../dist/api/production/slots.js');
-const group = (printerId, start, minutes, plates = null) => ({ plates, printerId, plannedStart: at(start), minutes });
+const plate = (printerId, start, minutes) => ({ printerId, plannedStart: at(start), minutes });
 
-test('an older client still sends one printer, start and time, and it becomes a single group', () => {
-  assert.deepEqual(slots.slotsOf({ printerId: 'a', plannedStart: at(10), estimatedMinutes: 90 }), [group('a', 10, 90)]);
-  assert.deepEqual(slots.slotsOf({ slots: [group('b', 8, 30)], printerId: 'a', plannedStart: at(10), estimatedMinutes: 90 }), [group('b', 8, 30)]);
+test('an older client still sends one printer, start and time, and it becomes a single plate', () => {
+  assert.deepEqual(slots.slotsOf({ printerId: 'a', plannedStart: at(10), estimatedMinutes: 90 }), [plate('a', 10, 90)]);
+  assert.deepEqual(slots.slotsOf({ slots: [plate('b', 8, 30)], printerId: 'a', plannedStart: at(10), estimatedMinutes: 90 }), [plate('b', 8, 30)]);
   assert.throws(() => slots.slotsOf({ printerId: 'a' }), /impressora, o início e o tempo/);
 });
 
-test('the order sums its groups: first printer, earliest start, total time and latest end', () => {
-  assert.deepEqual(slots.slotSummary([group('a', 14, 60), group('b', 9, 120)]), {
+test('the order sums its plates: first printer, earliest start, total time and latest end', () => {
+  assert.deepEqual(slots.slotSummary([plate('a', 14, 60), plate('b', 9, 120)]), {
     printerId: 'a', plannedStart: at(9), estimatedMinutes: 180, expectedEnd: at(15),
   });
-  assert.deepEqual(slots.slotRows([group('a', 14, 60, 2)]).map(row => [row.position, row.plates, row.expectedEnd]), [[1, 2, at(15)]]);
+  assert.deepEqual(slots.slotRows([plate('a', 14, 60)]).map(row => [row.position, row.expectedEnd]), [[1, at(15)]]);
 });
 
-test('two groups of one order never share a printer at the same time', () => {
-  assert.throws(() => slots.requireApartSlots([group('a', 10, 120), group('b', 10, 60), group('a', 11, 60)]), /grupos 1 e 3/);
-  assert.doesNotThrow(() => slots.requireApartSlots([group('a', 10, 120), group('a', 12, 60), group('b', 10, 60)]));
+test('two plates of one order never share a printer at the same time', () => {
+  assert.throws(() => slots.requireApartSlots([plate('a', 10, 120), plate('b', 10, 60), plate('a', 11, 60)]), /placas 1 e 3/);
+  assert.doesNotThrow(() => slots.requireApartSlots([plate('a', 10, 120), plate('a', 12, 60), plate('b', 10, 60)]));
 });
 
-test('each group holds the printer by its own progress, and the agenda names the group only when there are several', () => {
+test('each plate holds the printer by its own progress, and the agenda names the plate only when there are several', () => {
   const slot = values => ({
     position: 2, plannedStart: at(10), expectedEnd: at(12), startedAt: null, finishedAt: null, order: { number: 7, status: 'PRINTING', _count: { slots: 2 } }, ...values,
   });
@@ -83,26 +83,37 @@ test('each group holds the printer by its own progress, and the agenda names the
   assert.equal(slots.slotAsOrder(slot({ startedAt: at(10) })).status, 'PRINTING');
   assert.equal(slots.slotAsOrder(slot({ startedAt: at(10), finishedAt: at(11) })).status, 'DONE');
   assert.equal(slots.slotAsOrder(slot({ order: { number: 7, status: 'CANCELED', _count: { slots: 2 } } })).status, 'CANCELED');
-  assert.deepEqual(busyWithin([slots.slotAsOrder(slot())], period(9, 13), at(8)), [{ number: 7, group: 2, start: at(10), end: at(12) }]);
-  assert.equal(slots.slotAsOrder(slot({ order: { number: 7, status: 'PLANNED', _count: { slots: 1 } } })).group, undefined);
+  assert.deepEqual(busyWithin([slots.slotAsOrder(slot())], period(9, 13), at(8)), [{ number: 7, plate: 2, start: at(10), end: at(12) }]);
+  assert.equal(slots.slotAsOrder(slot({ order: { number: 7, status: 'PLANNED', _count: { slots: 1 } } })).plate, undefined);
 });
 
-test('a quote forecast shows only groups with a start that touch the window', () => {
+test('a quote forecast shows only plates with a start that touch the window', () => {
   const forecast = (position, start, minutes, count = 2) => ({ position, plannedStart: start === null ? null : at(start), minutes, quote: { number: 4, _count: { slots: count } } });
   assert.deepEqual(slots.forecastWithin([forecast(2, 14, 60), forecast(1, 9, 60), forecast(3, null, 60), forecast(4, 1, 60)], period(8, 20)), [
-    { number: 4, group: 1, start: at(9), end: at(10) },
-    { number: 4, group: 2, start: at(14), end: at(15) },
+    { number: 4, plate: 1, start: at(9), end: at(10) },
+    { number: 4, plate: 2, start: at(14), end: at(15) },
   ]);
   assert.deepEqual(slots.forecastWithin([forecast(1, 9, 60, 1)], period(8, 20)), [{ number: 4, start: at(9), end: at(10) }]);
 });
 
-test('a quote sums the plates of its groups, keeps a start when an older client leaves it out, and starts are optional', () => {
-  assert.deepEqual(slots.quoteSlotSummary([{ ...group('a', 14, 60, 2) }, { ...group('b', 9, 30, 3) }], 1), {
-    printerId: 'a', estimatedMinutes: 90, plannedStart: at(9), printPlates: 5,
-  });
-  assert.deepEqual(slots.quoteSlotSummary([{ plates: null, printerId: 'a', plannedStart: null, minutes: 60 }], 4), {
-    printerId: 'a', estimatedMinutes: 60, plannedStart: null, printPlates: 4,
-  });
-  assert.deepEqual(slots.quoteSlotsOf({ printerId: 'a', estimatedMinutes: 60, printPlates: 2 }, at(8)), [{ plates: 2, printerId: 'a', minutes: 60, plannedStart: at(8) }]);
-  assert.equal(slots.quoteSlotsOf({ printerId: 'a', estimatedMinutes: 60, printPlates: null, plannedStart: null }, at(8))[0].plannedStart, null);
+test('a single plate prints every piece, and several plates must add up to each product without repeating one', () => {
+  const { Prisma } = require('@prisma/client');
+  const d = value => new Prisma.Decimal(value);
+  const products = [{ productId: 'jesus', quantity: d(10), sku: 'JESUS' }, { productId: 'key', quantity: d(4), sku: 'CHAVEIRO' }];
+  const items = rows => rows.map(([productId, quantity]) => ({ productId, quantity: d(quantity) }));
+  const show = plates => plates.map(plate => plate.items.map(item => item.productId + ' ' + item.quantity.toFixed()));
+  assert.deepEqual(show(slots.plateContents([plate('a', 9, 60)], products)), [['jesus 10', 'key 4']]);
+  const split = [{ ...plate('a', 9, 60), items: items([['jesus', '6'], ['key', '4']]) }, { ...plate('a', 14, 60), items: items([['jesus', '4']]) }];
+  assert.deepEqual(show(slots.plateContents(split, products)), [['jesus 6', 'key 4'], ['jesus 4']]);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['jesus', '3']]) }], products), /imprimem 9 de JESUS, mas a lista tem 10/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: [] }], products), /o que a placa 2 imprime/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['jesus', '2'], ['jesus', '2']]) }], products), /cada produto uma vez na placa 2/);
+  assert.throws(() => slots.plateContents([split[0], { ...split[1], items: items([['vase', '4']]) }], products), /A placa 2 imprime um produto que não está na lista/);
+});
+
+test('a quote sums its plates, keeps a start when an older client leaves it out, and starts are optional', () => {
+  assert.deepEqual(slots.quoteSlotSummary([plate('a', 14, 60), plate('b', 9, 30)]), { printerId: 'a', estimatedMinutes: 90, plannedStart: at(9) });
+  assert.deepEqual(slots.quoteSlotSummary([{ printerId: 'a', plannedStart: null, minutes: 60 }]), { printerId: 'a', estimatedMinutes: 60, plannedStart: null });
+  assert.deepEqual(slots.quoteSlotsOf({ printerId: 'a', estimatedMinutes: 60 }, at(8)), [{ printerId: 'a', minutes: 60, plannedStart: at(8) }]);
+  assert.equal(slots.quoteSlotsOf({ printerId: 'a', estimatedMinutes: 60, plannedStart: null }, at(8))[0].plannedStart, null);
 });
