@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
-const { installmentLabel, planBlock, owed, receiptSplit, titleState } = require('../dist/api/receivables/rules.js');
+const { installmentLabel, matchPlan, planBlock, rankTitles, owed, receiptSplit, titleState } = require('../dist/api/receivables/rules.js');
 
 const d = value => new Prisma.Decimal(value);
 
@@ -26,4 +26,27 @@ test('labels and states follow the installment and the day', () => {
   assert.equal(titleState({ dueDate: due, receivedAt: null }, '2026-12-19'), 'OPEN');
   assert.equal(titleState({ dueDate: due, receivedAt: null }, '2026-12-20'), 'OVERDUE');
   assert.equal(titleState({ dueDate: due, receivedAt: due }, '2026-12-20'), 'RECEIVED');
+});
+
+test('an entry pays the chosen installments, and a smaller one says if the rest is a fee or a balance', () => {
+  const rows = [{ id: 'a', name: 'A', amount: d('40'), received: false }, { id: 'b', name: 'B', amount: d('60'), received: false }];
+  const receipts = plan => [...plan.receipts].map(([id, amount]) => [id, amount.toFixed()]);
+  assert.deepEqual(receipts(matchPlan(d('100'), rows)), [['a', '40'], ['b', '60']]);
+  assert.match(matchPlan(d('100.01'), rows).block, /0\.01 a mais/);
+  assert.match(matchPlan(d('97'), rows).block, /3\.00 a menos/);
+  assert.deepEqual(receipts(matchPlan(d('97'), rows, 'FEE')), [['a', '40'], ['b', '60']]);
+  assert.deepEqual(receipts(matchPlan(d('97'), rows, 'OPEN')), [['a', '40'], ['b', '57']]);
+  // The last one would receive nothing, so it does not belong to this entry.
+  assert.match(matchPlan(d('40'), rows, 'OPEN').block, /não chega a pagar B/);
+  // Installments received by hand only gain the link, and there is no open one to keep a balance.
+  const paid = rows.map(row => ({ ...row, received: true }));
+  assert.deepEqual([matchPlan(d('100'), paid).block, receipts(matchPlan(d('100'), paid))], [null, []]);
+  assert.match(matchPlan(d('97'), paid, 'OPEN').block, /só pode ser taxa/);
+});
+
+test('the suggestions start with the same value, then the customer named in the entry, then the closest day', () => {
+  const row = (id, amount, customerName, day) => ({ id, amount: d(amount), customerName, day });
+  const ranked = rankTitles([row('far', '10', 'Outro', '2026-01-01'), row('near', '10', 'Outro', '2026-12-18'), row('named', '10', 'João Conceição', '2026-01-01'), row('exact', '50', 'Outro', '2026-01-01')],
+    { amount: d('50'), date: '2026-12-19', text: 'PIX RECEBIDO JOAO CONCEICAO' });
+  assert.deepEqual(ranked.map(item => item.id), ['exact', 'named', 'near', 'far']);
 });

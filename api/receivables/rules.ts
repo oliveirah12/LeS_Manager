@@ -34,6 +34,38 @@ export function receiptSplit(amount: Prisma.Decimal, received: Prisma.Decimal) {
   return { block: null, rest: rest.gt(0) ? rest : null };
 }
 
+type MatchRow = { id: string; name: string; amount: Prisma.Decimal; received: boolean };
+/**
+ * How an entry of the statement pays the chosen installments. It may pay several, and never less than nothing of each:
+ * the missing part is either the fee the payment method kept, with every installment paid in full, or a balance left
+ * open in the last one. An entry larger than the installments is refused, since the rest would belong to nobody.
+ */
+export function matchPlan(entry: Prisma.Decimal, rows: MatchRow[], difference?: 'FEE' | 'OPEN') {
+  const sum = rows.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0));
+  const missing = sum.minus(entry);
+  const open = rows.filter(row => !row.received);
+  const receipts = new Map(open.map(row => [row.id, row.amount]));
+  const refuse = (block: string) => ({ block, difference: missing, receipts: new Map<string, Prisma.Decimal>() });
+  if (missing.lt(0)) return refuse('O lançamento tem ' + missing.abs().toFixed(2) + ' a mais que as parcelas escolhidas. Escolha outras parcelas ou concilie só com uma referência.');
+  if (missing.gt(0) && !difference) return refuse('O lançamento tem ' + missing.toFixed(2) + ' a menos que as parcelas. Diga se a diferença é taxa ou saldo em aberto.');
+  if (missing.gt(0) && difference === 'OPEN') {
+    const last = open.at(-1);
+    if (!last) return refuse('As parcelas escolhidas já foram recebidas, então a diferença só pode ser taxa.');
+    if (last.amount.lte(missing)) return refuse('O lançamento não chega a pagar ' + last.name + '. Tire-a da escolha.');
+    receipts.set(last.id, last.amount.minus(missing));
+  }
+  return { block: null, difference: missing, receipts };
+}
+
+const words = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length > 3);
+/** The likeliest installments first: the same value, then the customer's name in the entry, then the closest day. */
+export function rankTitles<T extends { amount: Prisma.Decimal; customerName: string; day: string }>(rows: T[], entry: { amount: Prisma.Decimal; date: string; text: string }) {
+  const said = new Set(words(entry.text));
+  const days = (day: string) => Math.abs(Date.parse(day) - Date.parse(entry.date));
+  return rows.map(row => ({ ...row, exact: row.amount.eq(entry.amount), named: words(row.customerName).filter(word => said.has(word)).length }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.named - a.named || days(a.day) - days(b.day));
+}
+
 export type TitleState = 'OPEN' | 'OVERDUE' | 'RECEIVED';
 export const titleStateNames: Record<TitleState, string> = { OPEN: 'Em aberto', OVERDUE: 'Vencida', RECEIVED: 'Recebida' };
 

@@ -665,6 +665,68 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(expectStatus(await seller(`/sales/${tiny.id}/conclude`, { method: 'POST', body: {} }), 200).installments, []);
   });
 
+  await t.test('conciliação com parcelas: recebe pelo extrato, separa taxa de saldo e volta a pendente no estorno', async () => {
+    const { FinanceService } = require('../dist/api/finance/finance.js');
+    const cashier = await session('BANCO-CAIXA', ['finance:operate', 'sales:view']);
+    const viewer = await session('BANCO-LEITURA', ['finance:view']);
+    const product = await createProduct('CONCILIADO', unit.id);
+    expectStatus(await movement(product.id, unit.id, 'PURCHASE', '10', '2'), 201);
+    const date = '2099-06-15';
+    const row = (amount, direction = 'C') => ({ id: randomUUID(), date, amount, direction, type: 'PIX', title: 'Recebido', description: '' });
+    const entries = [row('40.00'), row('57.00'), row('50.00'), row('97.00'), row('40.00', 'D'), row('999.00')];
+    await app.get(FinanceService).refresh({ from: date, to: date }, { id: 'inter', name: 'Inter', open: () => ({ balance: async () => '0.00', statement: async () => entries }) });
+    const statement = async () => expectStatus(await cashier('/finance?' + new URLSearchParams({ from: date, to: date, provider: 'inter' })), 200).transactions;
+    const keys = (await statement()).map(item => item.key);
+    const body = { customerName: 'Cliente do banco', items: [{ productId: product.id, quantity: '2', salePrice: '50' }], installments: [{ dueDate: '2099-06-10', amount: '40' }, { dueDate: '2099-07-10', amount: '60' }] };
+    const sell = async () => {
+      const draft = expectStatus(await post('/sales', body), 201);
+      return expectStatus(await post(`/sales/${draft.id}/conclude`, {}), 200);
+    };
+    const match = (index, installments, extra = {}, caller = cashier) => caller('/receivables/bank', { method: 'POST', body: { provider: 'inter', date, key: keys[index], installments, ...extra } });
+    const state = async id => db.saleInstallment.findMany({ where: { saleId: id }, orderBy: [{ number: 'asc' }, { sub: 'asc' }] });
+
+    const sale = await sell();
+    const [first, second] = sale.installments;
+    const query = '/receivables/bank?' + new URLSearchParams({ provider: 'inter', date, key: keys[0], search: String(sale.number) });
+    expectStatus(await viewer(query), 403);
+    expectStatus(await match(0, [first.id], {}, viewer), 403);
+    const offered = expectStatus(await cashier(query), 200).titles;
+    assert.deepEqual(offered.map(item => [item.id, item.exact]), [[first.id, true], [second.id, false]]);
+
+    // Only credits pay installments, never more than they hold, and a smaller one needs a reason.
+    expectStatus(await match(4, [first.id]), 409);
+    expectStatus(await match(5, [first.id]), 400);
+    expectStatus(await match(1, [second.id]), 400);
+    expectStatus(await match(0, []), 400);
+    expectStatus(await match(0, [first.id], { reference: 'Pedido 7' }), 200);
+    expectStatus(await match(0, [second.id]), 409);
+    expectStatus(await match(2, [first.id]), 409);
+    expectStatus(await match(2, [second.id], { difference: 'OPEN' }), 200);
+    const rows = await state(sale.id);
+    assert.deepEqual(rows.map(item => [item.number, item.sub, item.receivedAmount?.toString() ?? null, item.bankKey]), [[1, 0, '40', keys[0]], [2, 0, '50', keys[2]], [2, 1, null, null]]);
+    assert.equal(rows[0].receivedAt.toISOString().slice(0, 10), date);
+    const linked = (await statement()).find(item => item.key === keys[0]).reconciliation;
+    assert.deepEqual([linked.reference, linked.titles.map(item => [item.label, item.saleNumber, item.amount])], ['Pedido 7', [['1', sale.number, '40']]]);
+    await waitForAuditEvent({ action: 'Conciliar lançamento com parcelas' }, item => item.details?.after?.['Saldo em aberto'] === '10.00');
+
+    // Undoing the reconciliation keeps the receipt, and the entry can then be tied to an installment already received.
+    expectStatus(await cashier('/finance/reconciliation', { method: 'POST', body: { provider: 'inter', date, key: keys[0], matched: false } }), 201);
+    assert.deepEqual((await state(sale.id)).slice(0, 1).map(item => [item.receivedAmount.toString(), item.bankKey]), [['40', null]]);
+    expectStatus(await match(0, [first.id]), 200);
+
+    // Reversing the receipt sends its entry back to pending.
+    expectStatus(await cashier(`/receivables/${first.id}/reverse`, { method: 'POST' }), 200);
+    assert.equal((await statement()).find(item => item.key === keys[0]).reconciliation, null);
+
+    // One entry pays two installments with the fee taken out, and the cancellation releases it.
+    const other = await sell();
+    expectStatus(await match(3, other.installments.map(item => item.id), { difference: 'FEE' }), 200);
+    assert.deepEqual((await state(other.id)).map(item => item.receivedAmount.toString()), ['40', '60']);
+    expectStatus(await post(`/sales/${other.id}/cancel`, { reason: 'Desistiu', reverseReceipts: true }), 200);
+    assert.equal((await statement()).find(item => item.key === keys[3]).reconciliation, null);
+    expectStatus(await match(3, other.installments.map(item => item.id), { difference: 'FEE' }), 409);
+  });
+
   await t.test('vendas: kit reserva e baixa os componentes como estavam no rascunho e congela o custo', async () => {
     const piece = await createProduct('KITV-PECA', unit.id);
     const box = await createProduct('KITV-CAIXA', unit.id);

@@ -103,7 +103,7 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
     installments: sale.installments.map(row => ({
       id: row.id, label: installmentLabel(row), number: row.number, sub: row.sub, dueDate: dayOf(row.dueDate), amount: row.amount,
       receivedAt: row.receivedAt && dayOf(row.receivedAt), receivedAmount: row.receivedAmount, paymentName: row.paymentMethod?.name ?? null,
-      receivedByName: row.receivedBy?.name ?? null, state: sale.status === 'DONE' ? titleState(row, brazilToday()) : null,
+      receivedByName: row.receivedBy?.name ?? null, bankDate: row.bankDate, state: sale.status === 'DONE' ? titleState(row, brazilToday()) : null,
     })),
     received: sumValues(sale.installments.map(row => row.receivedAmount ?? new Prisma.Decimal(0))),
     ...(seeCosts ? { cost, result: saleResult(values, cost) } : {}),

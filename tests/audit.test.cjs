@@ -27,6 +27,7 @@ const controllers = [
   require('../dist/api/quotes/quotes.js').QuoteController,
   require('../dist/api/sales/sales.js').SaleController,
   require('../dist/api/receivables/receivables.js').ReceivableController,
+  require('../dist/api/receivables/bank-match.js').BankMatchController,
   require('../dist/api/registrations/company.js').CompanyController,
   require('../dist/api/registrations/costs.js').CostItemController,
   require('../dist/api/stock/controller.js').StockController,
@@ -240,4 +241,11 @@ test('reads a list filter sent as "A,B"', () => {
   assert.deepEqual(field.parse({ status: '' }), { status: undefined });
   assert.deepEqual(field.parse({}), {});
   assert.equal(field.safeParse({ status: 'PLANNED,OTHER' }).success, false);
+});
+
+test('matching the bank with the installments needs finance:operate to read and to write', () => {
+  const { BankMatchController } = require('../dist/api/receivables/bank-match.js');
+  const { suggestions, match } = BankMatchController.prototype;
+  for (const handler of [suggestions, match]) assert.deepEqual(Reflect.getMetadata('permissions', handler), ['finance:operate']);
+  assert.deepEqual([suggestions, match].map(handler => Reflect.getMetadata(AUDIT, handler)), [undefined, 'Conciliar lançamento com parcelas']);
 });

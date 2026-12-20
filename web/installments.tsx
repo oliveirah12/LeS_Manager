@@ -8,6 +8,8 @@ export type InstallmentState = 'OPEN' | 'OVERDUE' | 'RECEIVED';
 export type Installment = {
   id: string; label: string; number: number; sub: number; dueDate: string; amount: string; state: InstallmentState | null;
   receivedAt: string | null; receivedAmount: string | null; paymentName: string | null; receivedByName: string | null;
+  /** The day of the bank entry that paid it, once reconciled. */
+  bankDate: string | null;
 };
 const states: Record<InstallmentState, { name: string; tone?: 'ok' | 'warn' }> = {
   OPEN: { name: 'Em aberto' }, OVERDUE: { name: 'Vencida', tone: 'warn' }, RECEIVED: { name: 'Recebida', tone: 'ok' },
@@ -17,7 +19,7 @@ export function InstallmentStatus({ row }: { row: Installment }) {
   if (!row.state) return <span className="muted">—</span>;
   return <span><Badge tone={states[row.state].tone}>{states[row.state].name}</Badge>
     {row.receivedAt && <span className="hint" style={{ display: 'block' }}>
-      {brl(row.receivedAmount)} em {displayDate(row.receivedAt)}{row.paymentName && ' · ' + row.paymentName}</span>}</span>;
+      {brl(row.receivedAmount)} em {displayDate(row.receivedAt)}{row.paymentName && ' · ' + row.paymentName}{row.bankDate && ' · conciliada com o banco'}</span>}</span>;
 }
 
 export const InstallmentTable = ({ rows }: { rows: Installment[] }) => <Table responsive={false}

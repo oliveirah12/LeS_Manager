@@ -12,6 +12,7 @@ import { Audit, auditChange, auditContext, auditTarget } from '../audit/recorder
 import { Database, parse, serial } from '../shared';
 import { BankEntry } from './bank';
 import { BankConnectionService, connectionFields } from './connection';
+import { installmentLabel } from '../receivables/rules';
 import { BankSource, bankProvider, providers } from './providers';
 
 const providerFields = z.object({ provider: z.string().optional() });
@@ -62,6 +63,13 @@ function readEntries(entries: Prisma.JsonValue) {
   return entries as unknown as BankEntry[];
 }
 
+/** The entry a reconciliation key points to, or null when the saved statement no longer has it. */
+export async function bankEntry(tx: Prisma.TransactionClient, provider: string, date: string, key: string) {
+  const day = await tx.bankDay.findUnique({ where: { provider_date: { provider, date } } });
+  const entries = day ? readEntries(day.entries) : [];
+  return entries[statementKeys(entries).indexOf(key)] ?? null;
+}
+
 @Injectable()
 export class FinanceService {
   // Kept in memory, which fits the single API instance of this version. More instances need a shared lock.
@@ -78,9 +86,20 @@ export class FinanceService {
       const date = { gte: range.from, lte: range.to };
       const days = await tx.bankDay.findMany({ where: { provider, date }, orderBy: { date: 'desc' } });
       const reconciled = await tx.bankReconciliation.findMany({
-        where: { provider, date }, select: { date: true, key: true, reference: true, updatedAt: true },
+        where: { provider, date },
+        select: {
+          date: true, key: true, reference: true, updatedAt: true,
+          installments: {
+            select: { number: true, sub: true, receivedAmount: true, sale: { select: { number: true, customerName: true } } },
+            orderBy: [{ sale: { number: 'asc' } }, { number: 'asc' }, { sub: 'asc' }],
+          },
+        },
       });
-      const byKey = new Map(reconciled.map(row => [row.date + ':' + row.key, row]));
+      const byKey = new Map(reconciled.map(({ installments, ...row }) => [row.date + ':' + row.key, {
+        ...row, titles: installments.map(title => ({
+          label: installmentLabel(title), saleNumber: title.sale.number, customerName: title.sale.customerName, amount: title.receivedAmount,
+        })),
+      }]));
       const transactions = days.flatMap(day => {
         const entries = readEntries(day.entries);
         const keys = statementKeys(entries);
@@ -99,13 +118,16 @@ export class FinanceService {
   async reconcile(provider: string, data: Reconciliation, userId: string) {
     const { date, key, matched, reference } = data;
     return serial(this.db, async tx => {
-      const day = await tx.bankDay.findUnique({ where: { provider_date: { provider, date } } });
-      if (!day || !statementKeys(readEntries(day.entries)).includes(key)) {
+      if (!await bankEntry(tx, provider, date, key)) {
         throw new ConflictException('Lançamento indisponível para conciliação. Atualize o extrato.');
       }
       const where = { provider, date, key };
-      const before = await tx.bankReconciliation.findUnique({ where: { provider_date_key: where } });
-      auditChange({ Conferido: before !== null, 'Referência': before?.reference ?? null },
+      const before = await tx.bankReconciliation.findUnique({
+        where: { provider_date_key: where }, include: { installments: { select: { number: true, sub: true, sale: { select: { number: true } } } } },
+      });
+      // Removing the reconciliation also clears the links, and the installments stay received.
+      const linked = before?.installments.map(title => 'Venda #' + title.sale.number + ', parcela ' + installmentLabel(title)) ?? [];
+      auditChange({ Conferido: before !== null, 'Referência': before?.reference ?? null, ...(linked.length && !matched ? { Parcelas: linked } : {}) },
         { Conferido: matched, 'Referência': matched ? reference || null : null });
       if (matched) {
         await tx.bankReconciliation.upsert({

@@ -940,6 +940,7 @@ model BankReconciliation {
   updatedAt DateTime @updatedAt
   userId    String
   user      User     @relation(fields: [userId], references: [id])
+  installments SaleInstallment[]
   @@id([provider, date, key])
 }
 
@@ -1054,6 +1055,12 @@ model SaleInstallment {
   paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
   receivedById    String?
   receivedBy      User?          @relation("InstallmentReceiver", fields: [receivedById], references: [id])
+  /// The bank entry that paid it. Undoing the reconciliation clears the link and keeps the receipt.
+  bankProvider    String?
+  bankDate        String?
+  bankKey         String?
+  bank            BankReconciliation? @relation(fields: [bankProvider, bankDate, bankKey], references: [provider, date, key], onDelete: SetNull)
   @@unique([saleId, number, sub])
   @@index([dueDate])
+  @@index([bankProvider, bankDate, bankKey])
 }

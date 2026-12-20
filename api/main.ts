@@ -29,6 +29,7 @@ import { CompanyController, CompanyService } from './registrations/company';
 import { CostItemController, CostItemService } from './registrations/costs';
 import { QuoteController, QuoteService } from './quotes/quotes';
 import { SaleController, SaleService } from './sales/sales';
+import { BankMatchController, BankMatchService } from './receivables/bank-match';
 import { ReceivableController, ReceivableService } from './receivables/receivables';
 import { SupplierController, SupplierService } from './purchases/suppliers';
 import { Database, DatabaseErrors } from './shared';
@@ -74,7 +75,7 @@ class PurchasesModule {}
 @Module({ imports: [FilesModule], controllers: [CompanyController, CostItemController], providers: [CompanyService, CostItemService], exports: [CompanyService] })
 class RegistrationsModule {}
 
-@Module({ imports: [StockModule, RegistrationsModule], controllers: [SaleController, ReceivableController], providers: [SaleService, ReceivableService], exports: [SaleService] })
+@Module({ imports: [StockModule, RegistrationsModule], controllers: [SaleController, ReceivableController, BankMatchController], providers: [SaleService, ReceivableService, BankMatchService], exports: [SaleService] })
 class SalesModule {}
 
 @Module({ imports: [ProductionModule, SalesModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })

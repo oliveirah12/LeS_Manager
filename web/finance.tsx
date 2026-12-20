@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CalendarRange, CheckCircle2, ChevronRight, PlugZap, RefreshCw, Settings } from 'lucide-react';
+import { MatchedForm, matchedNames, MatchedTitle, MatchForm } from './bank-match';
 import { RangeCalendars } from './date-range';
 import { rangePresets } from './format';
 import {
@@ -11,7 +12,7 @@ import { dateRange, text, useUrlState } from './url-state';
 type Balance = { available: string; updatedAt: string };
 type Provider = { id: string; name: string };
 type Transaction = { key: string | null; date: string; direction: string; amount: string; type: string; title: string; description: string;
-  reconciliation: { reference: string | null; updatedAt: string } | null };
+  reconciliation: { reference: string | null; updatedAt: string; titles: MatchedTitle[] } | null };
 type BankView = { transactions: Transaction[]; totals: { credits: string; debits: string }; importedDays: number; requestedDays: number };
 type Range = { from: string; to: string };
 type Page = 'balance' | 'statement' | 'reconciliation' | 'integration';
@@ -23,6 +24,9 @@ type Connection = { provider: string; configured: false } | {
 
 const presets = () => rangePresets(today());
 const credit = (row: Transaction) => row.direction === 'C';
+/** What a reconciled entry is about: the installments it paid, its reference, or both. */
+const reconciled = (row: Transaction) => row.reconciliation
+  && ([matchedNames(row.reconciliation.titles), row.reconciliation.reference].filter(Boolean).join(' · ') || 'Conciliado');
 
 /** The period's two calendars inside a form, carried by hidden fields. */
 function PeriodFields({ initial }: { initial: Range }) {
@@ -184,16 +188,25 @@ function Statement({ provider, reconciling, edit }: { provider: Provider; reconc
   const [range, setRange] = useUrlState<Range>('periodo', dateRange, presets()[0].range);
   const [dialog, setDialog] = useState<'period' | 'sync'>();
   const [transaction, setTransaction] = useState<Transaction>();
+  const [onlyReference, setOnlyReference] = useState(false);
+  const openEntry = (row: Transaction | undefined) => { setTransaction(row); setOnlyReference(false); };
+  const closeEntry = () => openEntry(undefined);
   const [query, setQuery] = useUrlState('busca', text(), '');
   const [status, setStatus] = useUrlState('situacao', text(['pending', 'done', 'all'] as const), reconciling ? 'pending' : 'all');
   const { data, error, loading, reload } = useData<BankView>('finance?' + new URLSearchParams({ ...range, provider: provider.id }));
   const transactions = data?.transactions ?? [];
   const pending = transactions.filter(row => row.key && !row.reconciliation);
-  const rows = transactions.filter(row => matches(query, row.title, row.type, row.description, row.reconciliation?.reference) &&
+  const rows = transactions.filter(row => matches(query, row.title, row.type, row.description, row.reconciliation?.reference,
+    ...(row.reconciliation?.titles ?? []).flatMap(title => [title.customerName, '#' + title.saleNumber])) &&
     (status === 'all' || (status === 'pending' ? row.key && !row.reconciliation : row.reconciliation)));
   const description = (row: Transaction) => <><span className="cell-title">{row.title || row.type}</span>
     {row.description && <span className="cell-sub">{row.description}</span>}</>;
   const amount = (row: Transaction) => <strong style={{ color: credit(row) ? 'var(--ok)' : undefined }}>{credit(row) ? '+ ' : '− '}{brl(Math.abs(Number(row.amount)))}</strong>;
+  const summary = transaction && <div className="info" style={{ justifyContent: 'space-between' }}><span>{transaction.description || transaction.type}</span>{amount(transaction)}</div>;
+  const entry = transaction?.key ? {
+    provider: provider.id, date: transaction.date, key: transaction.key, amount: transaction.amount, title: transaction.title || transaction.type,
+    reference: transaction.reconciliation?.reference ?? null,
+  } : undefined;
 
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog('sync')}><RefreshCw size={16} aria-hidden="true" />Sincronizar período</button></PageActions>}
@@ -221,10 +234,10 @@ function Statement({ provider, reconciling, edit }: { provider: Provider; reconc
         by(row.title || row.type, description(row)), by(row.date, displayDate(row.date)),
         by((credit(row) ? '' : '-') + row.amount.replace(/^-/, ''), amount(row)),
         ...(reconciling ? [
-          by(row.reconciliation ? row.reconciliation.reference || 'Conciliado' : row.key ? 'Pendente' : 'Sem identificador',
-            row.reconciliation ? <Badge tone="ok"><CheckCircle2 size={12} aria-hidden="true" />{row.reconciliation.reference || 'Conciliado'}</Badge>
+          by(reconciled(row) ?? (row.key ? 'Pendente' : 'Sem identificador'),
+            row.reconciliation ? <Badge tone="ok"><CheckCircle2 size={12} aria-hidden="true" />{reconciled(row)}</Badge>
               : row.key ? <Badge tone="warn">Pendente</Badge> : <Badge>Sem identificador</Badge>),
-          ...(edit ? [row.key ? <button type="button" className="btn secondary small" onClick={() => setTransaction(row)}>
+          ...(edit ? [row.key ? <button type="button" className="btn secondary small" onClick={() => openEntry(row)}>
             {row.reconciliation ? 'Editar' : 'Conciliar'}</button> : <span />] : []),
         ] : []),
       ])} />}
@@ -239,14 +252,16 @@ function Statement({ provider, reconciling, edit }: { provider: Provider; reconc
       <p className="hint">Até 90 dias por consulta.</p>
     </ModalForm>}
     {dialog === 'sync' && <SyncForm provider={provider} range={range} close={() => setDialog(undefined)} done={reload} />}
-    {transaction && <ModalForm title="Conciliar lançamento" subtitle={displayDate(transaction.date) + ' · ' + (transaction.title || transaction.type)}
-      label="Salvar conciliação" close={() => setTransaction(undefined)} action={async values => {
+    {entry && transaction?.reconciliation?.titles.length ? <MatchedForm entry={entry} titles={transaction.reconciliation.titles} summary={summary} close={closeEntry} done={reload} />
+      : entry && transaction && credit(transaction) && !onlyReference ? <MatchForm entry={entry} summary={summary} close={closeEntry} done={reload} onlyReference={() => setOnlyReference(true)} />
+      : transaction && <ModalForm title="Conciliar lançamento" subtitle={displayDate(transaction.date) + ' · ' + (transaction.title || transaction.type)}
+      label="Salvar conciliação" close={closeEntry} action={async values => {
         const { matched, reference } = fields(values);
         await api('finance/reconciliation', { provider: provider.id, date: transaction.date, key: transaction.key, matched: matched === 'yes', reference });
         notify(matched === 'yes' ? 'Lançamento conciliado.' : 'Conciliação removida.');
         await reload();
       }}>
-      <div className="info" style={{ justifyContent: 'space-between' }}><span>{transaction.description || transaction.type}</span>{amount(transaction)}</div>
+      {summary}
       <Select name="matched" label="Situação" defaultValue="yes" options={[{ id: 'yes', name: 'Conciliado' }, { id: 'no', name: 'Pendente' }]} />
       <Field name="reference" label="Referência interna (opcional)" defaultValue={transaction.reconciliation?.reference ?? ''} required={false}
         placeholder="Pedido, nota fiscal ou documento" />

@@ -91,7 +91,8 @@ export function Receivables({ edit }: { edit: boolean }) {
         await done('Recebimento estornado. A parcela voltou a ficar em aberto.');
       }}>
       <p className="muted">O recebimento de {brl(dialog.title.receivedAmount)} em {displayDate(dialog.title.receivedAt!)} é desfeito e a parcela volta a ficar em aberto
-        com {brl(dialog.title.amount)}.{dialog.title.receivedAmount !== dialog.title.amount && ' A subparcela que guardava o saldo deixa de existir.'}</p>
+        com {brl(dialog.title.amount)}.{dialog.title.receivedAmount !== dialog.title.amount && ' A subparcela que guardava o saldo deixa de existir.'}
+        {dialog.title.bankDate && ' O lançamento do banco de ' + displayDate(dialog.title.bankDate) + ' volta a ficar pendente na Conciliação, e as outras parcelas que ele pagou continuam recebidas.'}</p>
     </ModalForm>}
     {dialog?.kind === 'due' && <ModalForm title="Alterar vencimento" subtitle={subtitle(dialog.title)} label="Salvar" close={close}
       action={async values => {

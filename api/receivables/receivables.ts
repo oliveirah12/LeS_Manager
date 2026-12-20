@@ -5,8 +5,9 @@ import { Authenticated, Require } from '../access/access';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { Database, idField, listFilter, parse, serial } from '../shared';
 import {
-  brazilToday, centsField, dayField, dayOf, installmentLabel, receiptSplit, storedDay, titleState, TitleState, titleStateNames,
+  brazilToday, centsField, dayField, dayOf, installmentLabel, storedDay, titleState, TitleState, titleStateNames,
 } from './rules';
+import { receiveTitle, releaseEntries } from './titles';
 
 const filterField = <T extends z.ZodType>(field: T) => z.preprocess(value => value === '' ? undefined : value, field.optional());
 const listFields = z.object({
@@ -42,7 +43,7 @@ function presentTitle(row: LoadedTitle, today: string) {
   return {
     id: row.id, label: installmentLabel(row), number: row.number, sub: row.sub, dueDate: dayOf(row.dueDate), amount: row.amount,
     receivedAt: row.receivedAt && dayOf(row.receivedAt), receivedAmount: row.receivedAmount, paymentName: row.paymentMethod?.name ?? null,
-    receivedByName: row.receivedBy?.name ?? null, state: titleState(row, today), stateName: titleStateNames[titleState(row, today)],
+    receivedByName: row.receivedBy?.name ?? null, bankDate: row.bankDate, state: titleState(row, today), stateName: titleStateNames[titleState(row, today)],
     sale: { id: row.sale.id, number: row.sale.number, customerName: row.sale.customerName, paymentMethodId: row.sale.paymentMethodId, paymentName: row.sale.paymentMethod?.name ?? null },
   };
 }
@@ -93,9 +94,6 @@ export class ReceivableService {
   receive(id: string, data: z.infer<typeof receiptBody>, userId: string) {
     return serial(this.db, async tx => {
       const title = await this.load(tx, id);
-      if (title.receivedAt) throw new ConflictException('A parcela ' + installmentLabel(title) + ' já foi recebida.');
-      const { block, rest } = receiptSplit(title.amount, data.amount);
-      if (block) throw new ConflictException(block);
       const paymentMethodId = data.paymentMethodId === undefined ? title.sale.paymentMethodId : data.paymentMethodId;
       if (paymentMethodId) {
         const method = await tx.paymentMethod.findUnique({ where: { id: paymentMethodId } });
@@ -103,16 +101,11 @@ export class ReceivableService {
         // The sale's own method still counts after it is inactivated, as it does when the sale is concluded.
         if (!method.active && paymentMethodId !== title.sale.paymentMethodId) throw new ConflictException('Escolha uma forma de pagamento ativa.');
       }
-      await tx.saleInstallment.update({
-        where: { id }, data: { receivedAt: storedDay(data.receivedAt), receivedAmount: data.amount, paymentMethodId, receivedById: userId },
-      });
-      const opened = rest && await tx.saleInstallment.create({
-        data: { saleId: title.saleId, number: title.number, sub: title.sub + 1, dueDate: title.dueDate, amount: rest },
-      });
+      const opened = await receiveTitle(tx, title, { receivedAt: data.receivedAt, amount: data.amount, paymentMethodId, userId });
       const received = await tx.saleInstallment.findUniqueOrThrow({ where: { id }, include: titleInclude });
       auditChange({ Situação: 'Em aberto' }, {
         Situação: 'Recebida', 'Recebida em': data.receivedAt, 'Valor recebido': data.amount.toFixed(2), 'Forma de pagamento': received.paymentMethod?.name ?? null,
-        ...(opened ? { 'Saldo em aberto': installmentLabel(opened) + ': ' + rest.toFixed(2) } : {}),
+        ...(opened ? { 'Saldo em aberto': installmentLabel(opened) + ': ' + opened.amount.toFixed(2) } : {}),
       });
       return presentTitle(received, brazilToday());
     });
@@ -128,6 +121,7 @@ export class ReceivableService {
       if (!title.receivedAt || !title.receivedAmount) throw new ConflictException('A parcela ' + installmentLabel(title) + ' não foi recebida.');
       const next = await tx.saleInstallment.findUnique({ where: { saleId_number_sub: { saleId: title.saleId, number: title.number, sub: title.sub + 1 } } });
       if (next?.receivedAt) throw new ConflictException('Estorne antes a parcela ' + installmentLabel(next) + '.');
+      await releaseEntries(tx, [title]);
       if (next) await tx.saleInstallment.delete({ where: { id: next.id } });
       const reversed = await tx.saleInstallment.update({
         where: { id }, data: { receivedAt: null, receivedAmount: null, paymentMethodId: null, receivedById: null }, include: titleInclude,
