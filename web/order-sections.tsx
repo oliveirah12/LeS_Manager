@@ -1,7 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { MarginHelp } from './margin-help';
-import { brl, Select } from './ui';
+import { quantity, brl, Select } from './ui';
 
 /** Sections shared by the production order and the quote: products with price and margin, manual expenses and sale terms. */
 /** `fromStock` is the part of a quote's quantity taken from stock. Orders leave it out. */
@@ -31,9 +31,11 @@ type PaymentOption = { id: string; name: string; feePercent: string | null };
  * this document only, and `colors` draws the product's colors at the bottom of its block. `noun` names the lines,
  * as kits in a sale, and an `optional` list may be left empty.
  */
-export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false, colors, noun = 'produto', optional = false }: {
+export function ProductLines({ rows, setRows, products, estimates = [], seeCosts, scope, priceRequired = false, colors, noun = 'produto', optional = false, locked = false }: {
   rows: LineRow[]; setRows: Dispatch<SetStateAction<LineRow[]>>; products: LineProduct[]; estimates?: Estimate[]; seeCosts: boolean;
   scope: string; priceRequired?: boolean; colors?: (row: LineRow, label: string) => ReactNode; noun?: string; optional?: boolean;
+  /** The products and quantities come from elsewhere, so only the price changes here. */
+  locked?: boolean;
 }) {
   const title = noun[0].toUpperCase() + noun.slice(1);
   const change = (key: number, values: Partial<LineRow>) => setRows(items => items.map(item => item.key === key ? { ...item, ...values } : item));
@@ -47,14 +49,15 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
       const options = products.filter(item => item.id === row.productId || !rows.some(other => other.productId === item.id));
       const estimate = estimates.find(item => item.productId === row.productId);
       return <div className="stack product-line" role="group" aria-label={title + ' ' + (index + 1)} key={row.key}>
-        <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto' }}>
+        {locked ? <strong>{product && product.sku + ' · ' + product.name + ' · ' + quantity(row.quantity) + ' ' + product.symbol}</strong>
+          : <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto' }}>
           <Select name={noun + row.key} label={title + ' ' + (index + 1)} options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))} defaultValue={row.productId}
             onChange={value => choose(row.key, value)} />
           <label>{'Quantidade' + (product ? ' (' + product.symbol + ')' : '')}
             <input name={'quantity' + row.key} inputMode="decimal" required value={row.quantity} onChange={event => change(row.key, { quantity: event.target.value })} /></label>
           <button type="button" className="icon-button" aria-label={'Remover ' + noun + ' ' + (index + 1)} disabled={!optional && rows.length === 1}
             onClick={() => setRows(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
-        </div>
+        </div>}
         <div className="form-grid">
           <label>Preço por unidade<input aria-label={'Preço do ' + noun + ' ' + (index + 1)} inputMode="decimal" required={priceRequired} value={row.salePrice}
             placeholder={priceRequired ? undefined : seeCosts ? 'Sem preço' : 'Preço do cadastro'} onChange={event => change(row.key, { salePrice: event.target.value })} />
@@ -68,9 +71,9 @@ export function ProductLines({ rows, setRows, products, estimates = [], seeCosts
         {product && colors?.(row, product.sku + ' · ' + product.name)}
       </div>;
     })}
-    <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={rows.length >= products.length}
+    {!locked && <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }} disabled={rows.length >= products.length}
       onClick={() => setRows(items => [...items, blankLine(Math.max(-1, ...items.map(item => item.key)) + 1)])}>
-      <Plus size={16} aria-hidden="true" />Adicionar {noun}</button>
+      <Plus size={16} aria-hidden="true" />Adicionar {noun}</button>}
   </>;
 }
 

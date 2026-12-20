@@ -199,6 +199,9 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
     await done(order ? 'Ordem atualizada.' : draft ? 'Ordem criada e ' + (draft.quotes.length === 1 ? 'orçamento aprovado.' : draft.quotes.length + ' orçamentos aprovados.') : 'Ordem criada.');
     closePanel?.();
   }}>
+    {order?.linkedSale && order.linkedSale.status !== 'CANCELED' && <div className="info">{order.linkedSale.status === 'DONE'
+      ? 'A venda #' + order.linkedSale.number + ' já foi concluída com estes produtos. Para mudar produtos ou quantidades, cancele antes a venda.'
+      : 'A venda #' + order.linkedSale.number + ' acompanha os produtos e as quantidades desta ordem. Preço, desconto e pagamento do cliente mudam na venda.'}</div>}
     {!order && importQuotes && <FormBlock title="Orçamentos"
       hint="Traga orçamentos em rascunho ou enviados. Os itens vêm com o desconto de cada um no preço, e as placas, despesas e insumos extras vêm junto. Ao criar a ordem, eles ficam aprovados.">
       {bringing && <Loading label="Trazendo os orçamentos…" />}

@@ -34,6 +34,8 @@ export type Quote = {
   /** The plate groups: printer, time and an optional forecast start each. */
   slots: { position: number; printer: { id: string; name: string }; plannedStart: string | null; minutes: number; items: { productId: string; quantity: string }[] }[]; sentAt: string | null; decidedAt: string | null;
   productionOrder: { id: string; number: number } | null;
+  /** The sale the approval opened. `sale` holds the values of the quote itself. */
+  saleLink: { id: string; number: number } | null;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   items: QuoteItem[]; colors: QuoteColor[]; expenses: { title: string; value: string }[];
   extraInputs: { inputId: string; sku: string; name: string; symbol: string; quantity: string; allocation: 'VALUE' | 'EQUAL' | 'TOTAL' }[];

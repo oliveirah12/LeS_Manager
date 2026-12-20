@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
+import { CheckCircle2, Eye, PackageCheck, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
 import { DateRangeField } from './date-range';
 import { productsSummary, saleEstimate, saleSummary, totalCents } from './format';
 import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
+import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, dateTime, displayDate, Field, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
@@ -11,8 +12,11 @@ import {
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
-type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel';
-type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string };
+type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel' | 'deliver';
+type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string;
+  /** Pieces missing in stock since the order of the sale ended or was canceled. */
+  short: string;
+};
 type KitPart = { productId: string; sku: string; symbol: string; quantity: string };
 /** `components` hold what the whole line takes from stock, frozen when the draft was saved. */
 type SaleKit = { kitId: string; sku: string; name: string; quantity: string; salePrice: string; unitCost?: string; components: KitPart[] };
@@ -22,6 +26,9 @@ export type Sale = {
   createdAt: string; updatedAt: string; concludedAt: string | null; userName: string;
   canceledAt: string | null; cancelReason: string | null; canceledByName: string | null; items: SaleItem[]; kits: SaleKit[];
   installments: Installment[]; received: string;
+  quote: { id: string; number: number } | null; order: { id: string; number: number; status: 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED' } | null;
+  /** Concluded, and the pieces have not left stock yet. */
+  waitingDelivery: boolean;
   gross: string; discount: string; total: string; fee: string; net: string;
   cost?: string; result?: { profit: string; marginPercent: string | null }; actions: SaleAction[];
 };
@@ -50,7 +57,19 @@ const summary = (sale: Sale) => productsSummary([
 const lines = (sale: Sale) => [...sale.items.map(item => quantity(item.quantity) + ' ' + item.symbol + ' ' + item.sku),
   ...sale.kits.map(kit => quantity(kit.quantity) + ' kit ' + kit.sku)].join(', ');
 const number = (value: string) => Number(value.trim().replace(',', '.')) || 0;
-const stale = (sale: Sale) => sale.status === 'DRAFT' && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
+const stale = (sale: Sale) => sale.status === 'DRAFT' && !orderOpen(sale) && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
+
+/** While the order is open it holds the pieces, and the sale follows its products and quantities. */
+const orderOpen = (sale: Sale) => sale.order?.status === 'PLANNED' || sale.order?.status === 'PRINTING';
+const shortPieces = (sale: Sale) => sale.items.filter(item => Number(item.short) > 0).map(item => quantity(item.short) + ' ' + item.symbol + ' de ' + item.sku).join(', ');
+/** What the sale waits for, in one short line. Null when nothing is pending. */
+function pending(sale: Sale) {
+  if (sale.status === 'CANCELED') return null;
+  if (orderOpen(sale)) return sale.waitingDelivery ? 'Baixa quando a ordem terminar' : 'Em produção';
+  const missing = shortPieces(sale);
+  if (missing) return 'Em falta: ' + missing;
+  return sale.waitingDelivery ? 'Aguardando a baixa' : null;
+}
 
 function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; cancel: boolean; open: (kind: Dialog['kind'], sale: Sale) => void }) {
   const can = (action: SaleAction) => (action === 'cancel' ? cancel : edit) && sale.actions.includes(action);
@@ -59,6 +78,8 @@ function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; 
   return <div className="order-actions">
     {can('conclude') && <button type="button" className="btn secondary small order-action-next" aria-label={'Concluir venda ' + sale.number} onClick={() => open('conclude', sale)}>
       <CheckCircle2 size={15} aria-hidden="true" />Concluir</button>}
+    {can('deliver') && <button type="button" className="btn secondary small order-action-next" aria-label={'Dar baixa da venda ' + sale.number} onClick={() => open('deliver', sale)}>
+      <PackageCheck size={15} aria-hidden="true" />Dar baixa</button>}
     {side('details', 'Ver', Eye)}
     {can('edit') && side('edit', 'Editar', Pencil)}
     {can('delete') && side('delete', 'Excluir', Trash2)}
@@ -133,11 +154,13 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
         <span><strong>{sale.customerName}</strong>{sale.customerContact && <span className="hint" style={{ display: 'block' }}>{sale.customerContact}</span>}</span>,
         <span className="muted">{summary(sale)}</span>,
         <span><Badge tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
+          {sale.order && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={sale.order.number} />{sale.order.status === 'CANCELED' && ' cancelada'}</span>}
+          {pending(sale) && <span className="hint" style={{ display: 'block' }}>{pending(sale)}</span>}
           {stale(sale) && <span className="hint" style={{ display: 'block' }} title="O rascunho continua segurando as peças no estoque.">Parado há mais de {staleDays} dias</span>}</span>,
         <span className="muted">{dateTime(sale.canceledAt ?? sale.concludedAt ?? sale.createdAt)}</span>,
         brl(sale.total),
-        ...(seeCosts ? [sale.result?.marginPercent && sale.status !== 'CANCELED' ? <span title={sale.status === 'DRAFT' ? 'Estimativa com o custo médio de hoje.' : 'Custo congelado na conclusão.'}>
-          {sale.status === 'DRAFT' && '≈ '}{sale.result.marginPercent.replace('.', ',')}%</span> : '—'] : []),
+        ...(seeCosts ? [sale.result?.marginPercent && sale.status !== 'CANCELED' ? <span title={sale.order?.status === 'DONE' ? 'Custo da ordem de produção.' : sale.status === 'DRAFT' ? 'Estimativa com o custo médio de hoje.' : 'Custo congelado na baixa.'}>
+          {sale.status === 'DRAFT' && sale.order?.status !== 'DONE' && '≈ '}{sale.result.marginPercent.replace('.', ',')}%</span> : '—'] : []),
         <SaleActions sale={sale} edit={edit} cancel={cancel} open={open} />,
       ])} />}
 
@@ -147,6 +170,14 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
     {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'conclude' && <ConcludeSale sale={dialog.sale} receive={receive} close={close} done={done} />}
+    {dialog?.kind === 'deliver' && <ModalForm title={'Dar baixa da venda #' + dialog.sale.number} label="Dar baixa" cancel="Voltar" close={close}
+      action={async () => {
+        await api('sales/' + dialog.sale.id + '/deliver', {});
+        await done('Baixa feita. As peças saíram do estoque.');
+      }}>
+      <p className="muted">Esta venda já foi concluída, mas as peças ainda não saíram. Agora saem todas de uma vez: {lines(dialog.sale)}.</p>
+      {shortPieces(dialog.sale) && <div className="info">Em falta quando a ordem terminou: {shortPieces(dialog.sale)}. A baixa só acontece se o estoque já tiver todas as peças livres.</div>}
+    </ModalForm>}
     {dialog?.kind === 'cancel' && <CancelSale sale={dialog.sale} receive={receive} close={close} done={done} />}
     {dialog?.kind === 'delete' && <ModalForm title={'Excluir venda #' + dialog.sale.number} label="Excluir rascunho" cancel="Voltar" danger close={close}
       action={async () => {
@@ -166,13 +197,19 @@ function ConcludeSale({ sale, receive, close, done }: SaleDialog) {
   const [chosen, setChosen] = useState<number[]>([]);
   const all = chosen.length === titles.length;
   const sum = titles.filter(row => chosen.includes(row.number)).reduce((value, row) => value + Number(row.amount), 0);
+  const early = orderOpen(sale);
+  const missing = shortPieces(sale);
+  const effect = early ? 'As peças saem do estoque quando a ordem #' + sale.order!.number + ' terminar.' : 'As peças saíram do estoque.';
   const describe = (row: typeof titles[number]) => 'Parcela ' + row.number + ' · ' + displayDate(row.dueDate) + ' · ' + brl(row.amount);
-  return <ModalForm title={'Concluir venda #' + sale.number} label={chosen.length ? 'Concluir e receber ' + brl(sum) : 'Concluir e dar baixa'} cancel="Voltar" close={close}
+  return <ModalForm title={'Concluir venda #' + sale.number} label={chosen.length ? 'Concluir e receber ' + brl(sum) : early ? 'Concluir antes da ordem' : 'Concluir e dar baixa'} cancel="Voltar" close={close}
     action={async values => {
       await api('sales/' + sale.id + '/conclude', { receive: chosen, ...(chosen.length ? { receivedAt: String(values.get('receivedAt')) } : {}) });
-      await done(chosen.length ? 'Venda concluída. As peças saíram do estoque e o recebimento foi registrado.' : 'Venda concluída. As peças saíram do estoque.');
+      await done(chosen.length ? 'Venda concluída e recebimento registrado. ' + effect : 'Venda concluída. ' + effect);
     }}>
-    <p className="muted">Todas as peças saem do estoque agora, pelo custo médio de hoje, e a venda deixa de ser editável.</p>
+    {early ? <div className="info" role="status"><strong>A ordem #{sale.order!.number} ainda não terminou.</strong> Concluir agora só gera as parcelas a receber. A baixa das peças acontece quando a ordem
+      terminar. A venda deixa de ser editável, e a ordem só pode ser cancelada se você cancelar antes a venda.</div>
+      : <p className="muted">Todas as peças saem do estoque agora, e a venda deixa de ser editável.{sale.order?.status === 'DONE' ? ' O custo é o da ordem #' + sale.order.number + '.' : ' O custo é o médio de hoje.'}</p>}
+    {missing && <div className="alert" role="alert"><span>Em falta: {missing}. Só dá para concluir se o estoque já tiver todas as peças livres. Se não tiver, reponha o saldo ou edite a venda.</span></div>}
     <dl className="dl">
       <div><dt>Cliente</dt><dd>{sale.customerName}</dd></div>
       <div><dt>Produtos</dt><dd>{lines(sale)}</dd></div>
@@ -195,13 +232,16 @@ function ConcludeSale({ sale, receive, close, done }: SaleDialog) {
 /** A sale with receipts shows them first, and the same confirmation undoes them together with the sale. */
 function CancelSale({ sale, receive, close, done }: SaleDialog) {
   const received = sale.installments.filter(row => row.receivedAt);
+  const effect = sale.waitingDelivery ? 'Nenhuma peça tinha saído do estoque.' : 'As peças voltaram ao estoque.';
   return <ModalForm title={'Cancelar venda #' + sale.number} label={received.length ? 'Estornar e cancelar venda' : 'Cancelar venda'} cancel="Voltar" danger close={close}
     disabled={received.length > 0 && !receive}
     action={async values => {
       await api('sales/' + sale.id + '/cancel', { reason: String(values.get('reason') ?? ''), reverseReceipts: received.length > 0 });
-      await done(received.length ? 'Venda cancelada. Os recebimentos foram estornados e as peças voltaram ao estoque.' : 'Venda cancelada. As peças voltaram ao estoque.');
+      await done(received.length ? 'Venda cancelada e recebimentos estornados. ' + effect : 'Venda cancelada. ' + effect);
     }}>
-    <p className="muted">As peças de {lines(sale)} voltam ao estoque pelo custo da venda, sem mudar o custo médio. A venda fica no histórico como cancelada.</p>
+    <p className="muted">{sale.waitingDelivery ? 'As peças de ' + lines(sale) + ' ainda não saíram do estoque, então nada muda no saldo.'
+      : 'As peças de ' + lines(sale) + ' voltam ao estoque pelo custo em que saíram, sem mudar o custo médio.'} A venda fica no histórico como cancelada.</p>
+    {orderOpen(sale) && <div className="info">A ordem #{sale.order!.number} continua. As peças dela vão ficar livres no estoque, e só saem por uma nova venda. Se não for mais produzir, cancele a ordem depois.</div>}
     {received.length > 0 && <>
       <div className="alert" role="alert"><span>Esta venda já recebeu <strong>{brl(sale.received)}</strong>: {received.map(row =>
         'parcela ' + row.label + ', ' + brl(row.receivedAmount) + ' em ' + displayDate(row.receivedAt!)).join('; ')}.
@@ -213,10 +253,17 @@ function CancelSale({ sale, receive, close, done }: SaleDialog) {
   </ModalForm>;
 }
 
-function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
+function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boolean }) {
+  // The cost stays out while the order is open, since it is only known when the order ends.
+  const seeCosts = viewsCosts && sale.result !== undefined;
   return <div className="stack">
+    {sale.status !== 'CANCELED' && sale.order?.status === 'CANCELED' && <div className="info">A ordem #{sale.order.number} foi cancelada. A venda agora usa só as peças do estoque{shortPieces(sale) && '. Em falta: ' + shortPieces(sale)}.</div>}
+    {sale.status !== 'CANCELED' && sale.order?.status !== 'CANCELED' && pending(sale) && <div className="info">{orderOpen(sale)
+      ? 'A ordem #' + sale.order!.number + ' está produzindo estas peças. O custo da venda aparece quando ela terminar.' : pending(sale) + '.'}</div>}
     <dl className="dl">
       <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}</dd></div>
+      {sale.quote && <div><dt>Origem</dt><dd><RecordLink kind="quote" number={sale.quote.number} /></dd></div>}
+      {sale.order && <div><dt>Produção</dt><dd><RecordLink kind="order" number={sale.order.number} /></dd></div>}
       <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
       {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
       {sale.canceledAt && <div><dt>Cancelada</dt><dd>{dateTime(sale.canceledAt)}{sale.canceledByName && ' por ' + sale.canceledByName} · {sale.cancelReason}</dd></div>}
@@ -224,7 +271,7 @@ function SaleDetails({ sale, seeCosts }: { sale: Sale; seeCosts: boolean }) {
       {sale.notes && <div><dt>Observação</dt><dd>{sale.notes}</dd></div>}
     </dl>
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
-      ...(seeCosts ? [{ label: sale.status === 'DRAFT' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
+      ...(seeCosts ? [{ label: sale.status === 'DRAFT' && sale.order?.status !== 'DONE' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
       rows={sale.items.map(item => [
         <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
         quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(number(item.quantity) * number(item.salePrice)),
@@ -252,7 +299,12 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
   const [plan, setPlan] = useState<PlanRow[]>(() => (sale?.installments ?? []).map((row, key) => ({ key, dueDate: row.dueDate, amount: row.amount })));
   const closePanel = useClosePanel();
   // What this draft holds counts as free for it, and a product it holds stays listed even if nothing else is left.
-  const held = (productId: string) => number(sale?.items.find(item => item.productId === productId)?.quantity ?? '0');
+  const held = (productId: string) => {
+    const item = sale?.items.find(row => row.productId === productId);
+    return item ? number(item.quantity) - number(item.short) : 0;
+  };
+  // The order decides what this sale delivers, so only its prices and conditions change here.
+  const following = sale && orderOpen(sale) ? sale.order! : null;
   const products = [...view.products, ...(sale?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
     .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, quantity: '0', free: '0', salePrice: item.salePrice, currentCost: item.unitCost }))];
   const payments = sale?.paymentMethodId && !view.paymentMethods.some(row => row.id === sale.paymentMethodId)
@@ -282,7 +334,7 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
       installments: plan.map(row => ({ dueDate: row.dueDate, amount: row.amount.trim().replace(',', '.') })),
       ...(sale ? { updatedAt: sale.updatedAt } : {}),
     }, sale ? 'PATCH' : 'POST');
-    await done(sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
+    await done(sale?.order?.status === 'CANCELED' ? 'Venda atualizada. Agora ela é um rascunho comum, sem ligação com a ordem cancelada.' : sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
     closePanel?.();
   }}>
     <FormBlock title="Cliente">
@@ -291,11 +343,12 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
         <Field name="customerContact" label="Contato" required={false} placeholder="Telefone, e-mail ou rede social" defaultValue={sale?.customerContact ?? undefined} />
       </div>
     </FormBlock>
-    <FormBlock title="Produtos" hint="Só aparecem produtos ativos com saldo. O rascunho reserva as peças, e a baixa acontece ao concluir.">
-      <ProductLines rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired optional={kits.length > 0}
+    <FormBlock title="Produtos" hint={following ? 'Os produtos e as quantidades seguem a ordem #' + following.number + '. Para mudá-los, edite a ordem enquanto ela estiver planejada.'
+      : 'Só aparecem produtos ativos com saldo. O rascunho reserva as peças, e a baixa acontece ao concluir.'}>
+      <ProductLines locked={following !== null} rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired optional={kits.length > 0}
         colors={row => {
           const product = products.find(item => item.id === row.productId);
-          if (!product) return null;
+          if (!product || following) return null;
           const free = number(product.free) + held(product.id);
           const unitCost = number(product.currentCost ?? '0');
           const price = number(row.salePrice);
@@ -306,7 +359,7 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
           </p>;
         }} />
     </FormBlock>
-    {kits.length > 0 && <FormBlock title="Kits" hint="Cada kit tira os seus componentes do estoque. O rascunho guarda o kit como está agora.">
+    {kits.length > 0 && !following && <FormBlock title="Kits" hint="Cada kit tira os seus componentes do estoque. O rascunho guarda o kit como está agora.">
       <ProductLines rows={kitRows} setRows={setKitRows} products={kitOptions} seeCosts={false} scope="esta venda" priceRequired noun="kit" optional
         colors={row => {
           const kit = kits.find(item => item.id === row.productId);
@@ -324,7 +377,7 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
     <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
       summary={saleSummary({ total: estimate?.total, payment: payment?.name, discount, notes })}>
       <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={estimate} />
-      {seeCosts && estimate && cost > 0 && <p className="hint">Custo de hoje {brl(cost)} · lucro estimado {brl(Number(estimate.net) - cost)}</p>}
+      {seeCosts && !following && estimate && cost > 0 && <p className="hint">Custo de hoje {brl(cost)} · lucro estimado {brl(Number(estimate.net) - cost)}</p>}
       <label>Observação interna<input name="notes" maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
     </FoldableBlock>
     <InstallmentPlan rows={plan} setRows={setPlan} total={total} />

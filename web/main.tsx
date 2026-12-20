@@ -22,6 +22,7 @@ import { PurchaseDocuments } from './purchase-documents';
 import { Purchases } from './purchases';
 import { InstallApp } from './pwa';
 import { Quotes } from './quotes';
+import { OpenRecords, type RecordKind } from './record-link';
 import { Receivables } from './receivables';
 import { Sales } from './sales';
 import { referenceKinds, RegistrationPage, Registrations } from './registrations';
@@ -99,8 +100,8 @@ const pageDescriptions: Record<Page, string> = {
   receivables: 'Parcelas das vendas concluídas: receba, estorne e acompanhe os vencimentos.',
   reconciliation: 'Confira os lançamentos do banco com as referências internas.',
   integration: 'Credenciais e certificado usados para ler o saldo e o extrato.',
-  quotes: 'Propostas para clientes, com PDF e aprovação que gera a ordem de produção.',
-  sales: 'Vendas de pronta entrega: o rascunho reserva as peças e a conclusão dá baixa no estoque.',
+  quotes: 'Propostas para clientes, com PDF e aprovação que gera a venda, a ordem de produção ou as duas.',
+  sales: 'O rascunho reserva as peças e a conclusão dá baixa no estoque. Vendas sob encomenda acompanham a ordem de produção.',
   'production-orders': 'Planeje, acompanhe e conclua as impressões.',
   printers: 'Impressoras e tarifa de energia usadas no custo da produção.',
   audit: 'Inclusões, alterações, acessos e tentativas negadas dos últimos 12 meses.',
@@ -324,7 +325,8 @@ function App() {
   // Phone bottom bar: the main operational areas plus "Mais", which opens the full menu.
   const bottomItems = allowed.filter(group => group.section === 'ops').slice(0, 4);
   const page = active;
-  const content: ReactNode = <>
+  const records = ([['quote', 'quotes:view'], ['sale', 'sales:view'], ['order', 'production:view']] as const).filter(([, permission]) => can(permission)).map(([kind]): RecordKind => kind);
+  const content: ReactNode = <OpenRecords value={records}>
     {page === 'home' && <Home identity={identity} can={can} navigate={navigate} />}
     {(page === 'products' || page === 'inputs' || page === 'kits') && <Catalog key={page} page={page} edit={false} seeStock={can('stock:view')} />}
     {(page === 'register-products' || page === 'register-kits') &&
@@ -342,7 +344,7 @@ function App() {
     {(page === 'balance' || page === 'statement' || page === 'reconciliation' || page === 'integration') &&
       <Finance key={page} page={page} edit={can('finance:operate')} admin={admin} openStatement={() => navigate('statement')}
         openIntegration={() => navigate('integration')} />}
-    {page === 'quotes' && <Quotes edit={can('quotes:operate')} approve={can('production:operate')} seeCosts={can('stock:view')} />}
+    {page === 'quotes' && <Quotes edit={can('quotes:operate')} create={{ order: can('production:operate'), sale: can('sales:operate') }} seeCosts={can('stock:view')} />}
     {page === 'sales' && <Sales edit={can('sales:operate')} cancel={can('sales:cancel')} receive={can('finance:operate')} seeCosts={can('stock:view')} />}
     {page === 'production-orders' && <ProductionOrders edit={can('production:operate')} correct={can('production:correct')} seeCosts={can('stock:view')} importQuotes={can('quotes:operate')} />}
     {page === 'printers' && <Printers edit={can('production:operate')} />}
@@ -350,7 +352,7 @@ function App() {
     {page === 'audit' && <Audit />}
     {(page === 'account' || page === 'admin-account') && <AccountSettings identity={identity} changed={setIdentity}
       passwordChanged={() => signedOut('Senha atualizada. Entre com a nova senha.')} />}
-  </>;
+  </OpenRecords>;
 
   return <div className={'app' + (rail ? ' collapsed' : '') + (menuOpen ? ' menu-open' : '')}
     onKeyDown={event => { if (event.key === 'Escape' && menuOpen) closeMenu(); }}>

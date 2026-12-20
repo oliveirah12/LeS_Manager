@@ -6,6 +6,7 @@ import { addQuantities, decimal, duration, productsSummary, suggestedConsumption
 import { CorrectOrder, CorrectPlate, RevisionHistory } from './order-correction';
 import { OrderForm } from './order-form';
 import { OrderPdf } from './order-pdf';
+import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
@@ -45,7 +46,7 @@ export type Order = {
   plannedStart: string; estimatedMinutes: number; expectedEnd: string; startedAt: string | null; finishedAt: string | null; printMinutes: number | null;
   powerWatts?: string | null; energyRate?: string | null; hourlyCost?: string | null;
   machineCost?: string | null; totalCost?: string | null; lossCost?: string | null; absorbLoss: boolean; items: OrderItem[]; inputs: OrderInput[];
-  budget: Budget | null; sale: Sale; expenses: OrderExpense[]; expenseCost?: string | null;
+  budget: Budget | null; sale: Sale; linkedSale: { id: string; number: number; status: 'DRAFT' | 'DONE' | 'CANCELED' } | null; expenses: OrderExpense[]; expenseCost?: string | null;
 };
 export type OrderExpense = { id: string; source: 'INPUT' | 'MANUAL'; inputId: string | null; title: string; value: string; edited: boolean; suggested: string | null };
 type Budget = {
@@ -205,7 +206,8 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
       rows={data.orders.map(order => [
         <span className="cell-title">#{order.number}</span>,
         <OrderProducts key={order.id} order={order} />,
-        order.printer.name, <Badge tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>,
+        order.printer.name, <span><Badge tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>
+          {order.linkedSale && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={order.linkedSale.number} /></span>}</span>,
         <span className="muted">{dateTime(order.startedAt ?? order.plannedStart)}</span>,
         <span className="muted">{dateTime(order.finishedAt ?? order.expectedEnd)}</span>,
         ...(seeCosts ? [order.budget ? <span title="Estimativa com os custos atuais. Nada é congelado até concluir.">≈ {brl(order.budget.totalCost)}
@@ -234,12 +236,15 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     {dialog?.kind === 'correctPlate' && <Modal wide title={'Corrigir placa da ordem #' + dialog.order.number} subtitle="Correção auditada de uma placa terminada." close={() => setDialog(undefined)}>
       <CorrectPlate order={dialog.order} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar ordem #' + dialog.order.number} label="Cancelar ordem" cancel="Voltar" danger close={() => setDialog(undefined)}
+      disabled={dialog.order.linkedSale?.status === 'DONE'}
       action={async values => {
         const inputs = dialog.order.status === 'PRINTING'
           ? dialog.order.inputs.filter(input => Number(input.held) > 0).map(input => ({ inputId: input.inputId, used: String(values.get('used' + input.inputId) || '0') })) : [];
         await api('production/orders/' + dialog.order.id + '/cancel', { inputs });
-        await done('Ordem cancelada.');
+        await done(dialog.order.linkedSale?.status === 'DRAFT' ? 'Ordem cancelada. A venda #' + dialog.order.linkedSale.number + ' voltou a ser um rascunho comum.' : 'Ordem cancelada.');
       }}>
+      {dialog.order.linkedSale?.status === 'DONE' && <div className="alert" role="alert"><span>A venda #{dialog.order.linkedSale.number} já foi concluída e espera estas peças. Cancele antes a venda.</span></div>}
+      {dialog.order.linkedSale?.status === 'DRAFT' && <div className="info">A venda #{dialog.order.linkedSale.number} volta a ser um rascunho comum, que usa só as peças do estoque. Depois você pode editá-la ou excluí-la.</div>}
       {dialog.order.status === 'PRINTING' ? <>
         <p className="muted">Informe quanto as placas ainda abertas gastaram até aqui. Só isso sai do estoque, e o restante da reserva é liberado.</p>
         {dialog.order.slots.some(slot => slot.finishedAt && slot.items.some(item => item.lost !== null)) && <div className="info">As peças das placas já terminadas continuam no estoque e deixam de ficar reservadas para a ordem.</div>}
@@ -347,8 +352,12 @@ function FinishPlate({ order, slot, seeCosts, done }: { order: Order; slot: Orde
           </div>;
         })}</div>
         <label className="check"><input name="absorbLoss" type="checkbox" />Embutir a perda no custo das peças boas</label>
-        {last && <label className="check"><input name="shipOut" type="checkbox" />Produzir e já dar saída (encomenda)</label>}
-        {last && order.items.some(item => Number(item.fromStock) > 0) && <p className="hint">Com a saída, as peças do estoque ({order.items.filter(item => Number(item.fromStock) > 0)
+        {last && order.linkedSale && order.linkedSale.status !== 'CANCELED' && <p className="hint">{order.linkedSale.status === 'DONE'
+          ? 'A venda #' + order.linkedSale.number + ' já foi concluída. As peças dela saem do estoque junto com a conclusão da ordem. Se faltar alguma, a venda fica aguardando.'
+          : 'As peças ficam reservadas para a venda #' + order.linkedSale.number + ' e saem do estoque quando ela for concluída.'}</p>}
+        {last && order.linkedSale?.status === 'CANCELED' && <p className="hint">A venda #{order.linkedSale.number} foi cancelada. As peças ficam livres no estoque.</p>}
+        {last && !order.linkedSale && <label className="check"><input name="shipOut" type="checkbox" />Produzir e já dar saída (encomenda)</label>}
+        {last && !order.linkedSale && order.items.some(item => Number(item.fromStock) > 0) && <p className="hint">Com a saída, as peças do estoque ({order.items.filter(item => Number(item.fromStock) > 0)
           .map(item => quantity(item.fromStock) + ' ' + item.symbol + ' de ' + item.sku).join(', ')}) saem junto com as produzidas. Sem ela, a reserva delas acaba com a ordem.</p>}
       </Form>
     </div>
@@ -394,6 +403,8 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
   return <div className="stack">
     <dl className="dl">
       <div><dt>{order.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(order.slots.map(slot => slot.printer.name))].join(', ') || order.printer.name}</dd></div>
+      {order.linkedSale && <div><dt>Venda</dt><dd><RecordLink kind="sale" number={order.linkedSale.number} />
+        <span className="hint" style={{ display: 'block' }}>O preço e o resultado ficam na venda, com o custo desta ordem.</span></dd></div>}
       <div><dt>Criada por</dt><dd>{order.user.name}</dd></div>
       <div><dt>Início previsto</dt><dd>{dateTime(order.plannedStart)}</dd></div>
       <div><dt>Término previsto</dt><dd>{dateTime(order.expectedEnd)}</dd></div>

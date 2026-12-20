@@ -145,7 +145,7 @@ export function CorrectOrder({ order, view, seeCosts, done }: { order: Order; vi
         <div><dt>Parte já baixada (só registrada)</dt><dd>{brl(review.preview.costIssued)}</dd></div>
         {review.preview.averages?.map(row => <div key={row.productId}><dt>Custo médio de {row.sku}</dt><dd>{brl(row.before)} → <strong>{brl(row.after)}</strong></dd></div>)}
       </dl>}
-      {review.preview.shippedOut && <div className="info">Esta ordem teve saída direta. Peças a mais entram no estoque, e peças a menos precisam de saldo disponível.</div>}
+      {review.preview.shippedOut && <div className="info">Peças desta ordem já saíram do estoque. Peças a mais entram no estoque, e peças a menos precisam de saldo disponível.</div>}
       <Form label="Confirmar correção" extra={<button type="button" className="btn secondary" onClick={() => setReview(undefined)}>Voltar</button>} action={async () => {
         await api(path, { ...review.payload, expectedRevision: review.preview.revision, stock: review.preview.stock });
         await done('Ordem corrigida.');
