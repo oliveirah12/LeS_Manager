@@ -167,6 +167,43 @@ test('the customer quote shows the sale and never a cost, input, margin or inter
   assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
 });
 
+const { saleReceipt } = load('../web/sale-receipt.ts', __filename);
+const receiptSale = (values = {}) => ({
+  id: 's', number: 9, status: 'DONE', statusName: 'Concluída', customerName: 'Maria Cliente', customerContact: null, notes: 'Anotação interna', discountPercent: '10', paymentMethodId: 'm', paymentName: 'Pix',
+  feePercent: '3.77', customFee: false, concludedAt: '2026-12-19T01:30:00.000Z', order: { id: 'o', number: 4321, status: 'DONE' }, quote: { id: 'q', number: 8765 },
+  items: [{ productId: 'x', sku: 'EST-01', name: 'Estatueta', symbol: 'un', quantity: '2', salePrice: '40', unitCost: '7.77', short: '0' }],
+  kits: [{ kitId: 'k', sku: 'KIT-01', name: 'Kit festa', quantity: '1', salePrice: '20', unitCost: '6.66', components: [{ productId: 'y', sku: 'PARTE-SECRETA', symbol: 'un', quantity: '3' }] }],
+  gross: '100', discount: '10', total: '90', fee: '3.39', net: '86.61', cost: '22.2', result: { profit: '64.41', marginPercent: '71.57' },
+  installments: [
+    { id: '1', label: '1', number: 1, sub: 0, dueDate: '2026-12-18', amount: '45', state: 'RECEIVED', receivedAt: '2026-12-18', receivedAmount: '45', paymentName: 'Pix', receivedByName: 'Operador' },
+    { id: '2', label: '2', number: 2, sub: 0, dueDate: '2027-01-18', amount: '45', state: 'OPEN', receivedAt: null, receivedAmount: null, paymentName: null, receivedByName: null },
+  ], received: '45', ...values,
+});
+
+test('the receipt shows what was sold and paid, and never a cost, a fee or an internal note', async () => {
+  const report = saleReceipt(receiptSale(), letterhead, new Date('2026-12-19T12:00:00Z'));
+  const text = JSON.stringify(report);
+  for (const hidden of ['Custo', 'Lucro', 'Margem', 'Taxa', 'Líquido', '7,77', '6,66', '22,2', '64,41', '71,57', '3,39', '86,61', 'Anotação interna', '4321', '8765', 'PARTE-SECRETA', 'Operador']) {
+    assert.ok(!text.includes(hidden), 'O recibo mostrou ' + hidden);
+  }
+  const section = heading => report.sections.find(item => item.heading === heading);
+  assert.deepEqual([report.title, report.status], ['Comprovante da venda #9', 'Pago em parte']);
+  // 01:30 UTC is still the day before in Brazil.
+  assert.deepEqual(section('Cliente').fields.at(-1), ['Data da venda', '18/12/2026']);
+  assert.deepEqual(section('Produtos').table.rows.map(row => row.map(plain)), [['1', 'Estatueta', '2 un', 'R$ 40,00', 'R$ 80,00'], ['2', 'Kit festa', '1 kit', 'R$ 20,00', 'R$ 20,00']]);
+  assert.match(plain(section('Pagamentos recebidos').notes[0]), /Maria Cliente a quantia de R\$ 45,00/);
+  assert.equal(section('Parcelas em aberto').table.rows.length, 1);
+  assert.equal(Buffer.from((await renderPdf(report)).slice(0, 4)).toString(), '%PDF');
+});
+
+test('a paid sale gives a receipt, and an unpaid one only proves the sale', () => {
+  const [paid, open] = receiptSale().installments;
+  const full = saleReceipt(receiptSale({ installments: [paid], received: '90' }), letterhead);
+  assert.deepEqual([full.title, full.status, full.sections.some(row => row.heading === 'Parcelas em aberto')], ['Recibo da venda #9', 'Pago', false]);
+  const unpaid = saleReceipt(receiptSale({ installments: [open], received: '0' }), letterhead);
+  assert.deepEqual([unpaid.title, unpaid.status, unpaid.sections.some(row => row.heading === 'Pagamentos recebidos')], ['Comprovante da venda #9', 'Pagamento em aberto', false]);
+});
+
 test('a quote with several products lists each line, and no discount means no discount line', () => {
   const items = [
     { productId: 'a', sku: 'A', name: 'Vaso', symbol: 'un', imageFileId: null, colors: [], quantity: '2', salePrice: '10.5', total: '21' },

@@ -88,7 +88,7 @@ test('quote routes read with quotes:view, write with quotes:operate, and draftin
 test('sale routes read with sales:view and write with sales:operate, each with its own label', () => {
   const controller = require('../dist/api/sales/sales.js').SaleController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 7);
+  assert.equal(routes.length, 10);
   const labels = { deliver: 'Dar baixa da venda', create: 'Criar venda', update: 'Editar venda', conclude: 'Concluir venda', remove: 'Excluir venda', cancel: 'Cancelar venda' };
   for (const name of routes) {
     const handler = controller.prototype[name];

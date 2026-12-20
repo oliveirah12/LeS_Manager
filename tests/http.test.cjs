@@ -543,6 +543,16 @@ test('API REST com PostgreSQL', {
     expectStatus(await seller(`/sales/${draft.id}/conclude`, { method: 'POST' }), 409);
     expectStatus(await seller('/sales/' + draft.id, { method: 'DELETE' }), 409);
 
+    // The totals count concluded sales only, and the result needs stock:view.
+    expectStatus(await stranger('/sales/totals'), 403);
+    expectStatus(await reader('/sales/totals?from=2026-02-01&to=2026-01-01'), 400);
+    const totals = async (caller = admin, query = '') => expectStatus(await caller('/sales/totals' + query), 200);
+    const sold = await totals();
+    assert.equal('result' in await totals(reader), false);
+    assert.equal((await totals(admin, '?to=2000-01-01')).count, 0);
+    expectStatus(await stranger('/sales/letterhead'), 403);
+    assert.equal('notes' in expectStatus(await reader('/sales/letterhead'), 200), false);
+
     // Canceling needs its own permission and a reason, and brings the pieces back at the frozen cost without moving the average.
     expectStatus(await seller(`/sales/${draft.id}/cancel`, { method: 'POST', body: { reason: 'Cliente desistiu' } }), 403);
     expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: '' }), 400);
@@ -550,6 +560,8 @@ test('API REST com PostgreSQL', {
     const averageBefore = (await productRow(first.id)).currentCost.toString();
     const canceled = expectStatus(await post(`/sales/${draft.id}/cancel`, { reason: 'Cliente desistiu' }), 200);
     assert.deepEqual([canceled.status, canceled.cancelReason, canceled.actions], ['CANCELED', 'Cliente desistiu', []]);
+    const afterCancel = await totals();
+    assert.deepEqual([sold.count - afterCancel.count, Number((sold.total - afterCancel.total).toFixed(2)), Number((sold.result.cost - afterCancel.result.cost).toFixed(2))], [1, 67.5, 30]);
     const restored = await productRow(first.id);
     assert.deepEqual([restored.quantity.toString(), restored.currentCost.toString()], ['13', averageBefore]);
     const returns = await db.movement.findMany({ where: { saleId: draft.id, kind: 'SALE_RETURN' }, orderBy: { productId: 'asc' } });

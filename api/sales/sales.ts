@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
 } from '@nestjs/common';
 import { Prisma, SaleStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -7,15 +7,17 @@ import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { productInclude } from '../catalog/catalog';
+import { inlineImage } from '../files/files';
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { orderSale, saleFields, saleResult } from '../production/sale';
-import { optionalText } from '../registrations/company';
+import { CompanyService, optionalText } from '../registrations/company';
 import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { sumValues } from '../stock/cost';
 import { reservations } from '../stock/reservations';
 import { StockService } from '../stock/stock';
 import { repeatedProduct, saleActions, SaleAction, saleBlock, saleStatusNames } from './rules';
 import { brazilToday, centsField, dayField, dayOf, installmentLabel, planBlock, storedDay, titleState } from '../receivables/rules';
+import { costSelect, itemCost, kitLineCost, orderOpen, saleCost, saleFee, saleTotals, saleValues } from './cost';
 import { deliver } from './delivery';
 import { openTitles, reverseTitles } from '../receivables/titles';
 
@@ -53,6 +55,9 @@ const listFields = z.object({
   from: filterField(z.iso.date()), to: filterField(z.iso.date()), search: filterField(z.string().trim().max(120)),
 }).refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
 type SaleList = z.infer<typeof listFields>;
+/** The days the sales were concluded. Either end may stay open. */
+const periodFields = z.object({ from: filterField(z.iso.date()), to: filterField(z.iso.date()) })
+  .refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
 const salePageSize = 50;
 
 const saleProduct = { select: { id: true, sku: true, name: true, active: true, currentCost: true, ...productInclude } } as const;
@@ -71,36 +76,12 @@ const saleInclude = {
 } as const;
 type LoadedSale = Prisma.SaleGetPayload<{ include: typeof saleInclude }>;
 
-/** A draft follows the payment method; concluding freezes the fee in the sale. */
-const saleFee = (sale: LoadedSale) => sale.feePercent ?? sale.paymentMethod?.feePercent ?? new Prisma.Decimal(0);
-const orderOpen = (sale: LoadedSale) => sale.productionOrder?.status === 'PLANNED' || sale.productionOrder?.status === 'PRINTING';
 const progress = (sale: LoadedSale) => ({ orderOpen: orderOpen(sale), waiting: sale.status === 'DONE' && !sale.deliveredAt });
-/** What one piece cost the order that made it, its losses and the pieces it took from stock included. Null for other products. */
-function madeCost(sale: LoadedSale, productId: string) {
-  const row = sale.productionOrder?.status === 'DONE' ? sale.productionOrder.items.find(item => item.productId === productId) : undefined;
-  const pieces = row && (row.good ?? new Prisma.Decimal(0)).plus(row.fromStock);
-  if (!pieces?.gt(0)) return null;
-  return (row!.totalCost ?? new Prisma.Decimal(0)).plus(row!.fromStock.times(row!.stockUnitCost ?? 0)).div(pieces);
-}
-/**
- * A sale made to order costs what its order cost, so a correction of the order reaches it. The others are valued at today's
- * average until the pieces leave, and then at the average frozen at that moment.
- */
-const itemCost = (sale: LoadedSale, item: LoadedSale['items'][number]) =>
-  madeCost(sale, item.productId) ?? (sale.deliveredAt ? item.unitCost : item.product.currentCost) ?? new Prisma.Decimal(0);
-
-type LoadedKit = LoadedSale['kits'][number];
-/** What a kit line costs: the components' averages frozen at the conclusion, or today's averages while it is a draft. */
-const kitLineCost = (sale: LoadedSale, kit: LoadedKit) => sumValues(kit.components.map(part =>
-  part.quantity.times((sale.deliveredAt ? part.unitCost : part.product.currentCost) ?? 0))).toDecimalPlaces(12);
-
 function presentSale(sale: LoadedSale, viewsCosts: boolean) {
   // The cost of pieces still being made is only known when their order ends, and a sale canceled before delivering never had one.
   const seeCosts = viewsCosts && !orderOpen(sale) && (sale.status !== 'CANCELED' || sale.deliveredAt !== null);
-  const values = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!;
-  const cost = sumValues([
-    ...sale.items.map(item => item.quantity.times(itemCost(sale, item))), ...sale.kits.map(kit => kitLineCost(sale, kit)),
-  ]).toDecimalPlaces(12);
+  const values = saleValues(sale);
+  const cost = saleCost(sale);
   return {
     id: sale.id, number: sale.number, status: sale.status, statusName: saleStatusNames[sale.status],
     customerName: sale.customerName, customerContact: sale.customerContact, notes: sale.notes,
@@ -112,7 +93,7 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
     deliveredAt: sale.deliveredAt, waitingDelivery: progress(sale).waiting,
     items: sale.items.map(item => ({
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
-      quantity: item.quantity, short: item.short, salePrice: item.salePrice, ...(seeCosts ? { unitCost: itemCost(sale, item).toDecimalPlaces(12) } : {}),
+      quantity: item.quantity, short: item.short, salePrice: item.salePrice, ...(seeCosts ? { unitCost: (itemCost(sale, item) ?? new Prisma.Decimal(0)).toDecimalPlaces(12) } : {}),
     })),
     kits: sale.kits.map(kit => ({
       kitId: kit.kitId, sku: kit.kit.sku, name: kit.kit.name, quantity: kit.quantity, salePrice: kit.salePrice, ...(seeCosts ? { unitCost: kitLineCost(sale, kit).div(kit.quantity).toDecimalPlaces(12) } : {}),
@@ -162,7 +143,20 @@ const saleOrder = (sort: SaleList['sort']): Prisma.SaleOrderByWithRelationInput[
 
 @Injectable()
 export class SaleService {
-  constructor(@Inject(Database) private db: Database, @Inject(StockService) private stock: StockService) {}
+  constructor(@Inject(Database) private db: Database, @Inject(StockService) private stock: StockService, @Inject(CompanyService) private company: CompanyService) {}
+
+  /** What was sold in the period, by the day each sale was concluded. Drafts and canceled sales stay out. */
+  async totals({ from, to }: z.infer<typeof periodFields>, seeCosts: boolean) {
+    const concludedAt = dayRange(from, to);
+    return saleTotals(await this.db.sale.findMany({ where: { status: 'DONE', ...(concludedAt ? { concludedAt } : {}) }, select: costSelect }), seeCosts);
+  }
+
+  /** The letterhead for the customer's receipt. Reading it needs sales:view, not access to the company settings. */
+  async letterhead() {
+    const { name, tagline, contact, footer, logoFileId } = await this.company.get();
+    return { name, tagline, contact, footer, logoFileId };
+  }
+  logo() { return this.company.openLogo(); }
 
   async overview(filters: SaleList, seeCosts: boolean) {
     const { page, sort } = filters;
@@ -418,6 +412,19 @@ export class SaleController {
   @Require('sales:view')
   @Get()
   overview(@Req() request: Authenticated, @Query() query: unknown) { return this.sales.overview(parse(listFields, query), seesCosts(request)); }
+
+  @Require('sales:view')
+  @Get('totals')
+  totals(@Req() request: Authenticated, @Query() query: unknown) { return this.sales.totals(parse(periodFields, query), seesCosts(request)); }
+
+  @Require('sales:view')
+  @Get('letterhead')
+  letterhead() { return this.sales.letterhead(); }
+
+  @Require('sales:view')
+  @Get('letterhead/logo')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async logo() { return inlineImage(await this.sales.logo()); }
 
   @Require('sales:operate')
   @Audit('Criar venda')

@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, PackageCheck, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
-import { DateRangeField } from './date-range';
-import { productsSummary, saleEstimate, saleSummary, totalCents } from './format';
+import { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
+import { companyBrand, type Company } from './company';
+import { DateRangeField, RangeButton } from './date-range';
+import { percent, productsSummary, rangePresets, saleEstimate, saleSummary, totalCents } from './format';
 import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
+import { PdfViewer } from './pdf-viewer';
+import { saleReceipt } from './sale-receipt';
 import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
@@ -46,9 +49,13 @@ const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' | 'warn
 const statusOptions = (Object.keys(statuses) as SaleStatus[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'number', direction: 'desc' } as const;
 const filterFields = ['status', 'from', 'to'] as const;
+const rangeFields = ['from', 'to'] as const;
+type Range = Partial<Record<typeof rangeFields[number], string>>;
 /** A draft left alone this long gets a warning, since it keeps holding its pieces. */
 const staleDays = 7;
-type Dialog = { kind: 'new' } | { kind: 'details' | SaleAction; sale: Sale };
+type SaleView = 'details' | 'pdf' | SaleAction;
+type Dialog = { kind: 'new' } | { kind: SaleView; sale: Sale };
+type Totals = { count: number; total: string; net: string; average: string | null; result?: { cost: string; profit: string; marginPercent: string | null; unknown: number } };
 
 const summary = (sale: Sale) => productsSummary([
   ...sale.items.map(item => ({ sku: item.sku, symbol: item.symbol, planned: item.quantity })),
@@ -73,7 +80,7 @@ function pending(sale: Sale) {
 
 function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; cancel: boolean; open: (kind: Dialog['kind'], sale: Sale) => void }) {
   const can = (action: SaleAction) => (action === 'cancel' ? cancel : edit) && sale.actions.includes(action);
-  const side = (kind: 'details' | SaleAction, label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
+  const side = (kind: SaleView, label: string, Icon: typeof Eye) => <button type="button" className={'btn ghost small order-action ' + kind} title={label}
     aria-label={label + ' venda ' + sale.number} onClick={() => open(kind, sale)}><Icon size={16} aria-hidden="true" /><span className="order-action-label">{label}</span></button>;
   return <div className="order-actions">
     {can('conclude') && <button type="button" className="btn secondary small order-action-next" aria-label={'Concluir venda ' + sale.number} onClick={() => open('conclude', sale)}>
@@ -81,10 +88,29 @@ function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; 
     {can('deliver') && <button type="button" className="btn secondary small order-action-next" aria-label={'Dar baixa da venda ' + sale.number} onClick={() => open('deliver', sale)}>
       <PackageCheck size={15} aria-hidden="true" />Dar baixa</button>}
     {side('details', 'Ver', Eye)}
+    {sale.status === 'DONE' && side('pdf', 'Recibo', FileText)}
     {can('edit') && side('edit', 'Editar', Pencil)}
     {can('delete') && side('delete', 'Excluir', Trash2)}
     {can('cancel') && side('cancel', 'Cancelar', Undo2)}
   </div>;
+}
+
+const count = (value: number, one: string, many: string) => value + ' ' + (value === 1 ? one : many);
+/** What the period sold, by the day each sale was concluded. It has its own dates, apart from the filters of the list. */
+function SalesSummary({ totals, range, apply }: { totals: ReturnType<typeof useData<Totals>>; range: Range; apply: (range: Range) => void }) {
+  const { data, error } = totals;
+  const result = data?.result;
+  return <section className="stack" aria-label="Resumo do período">
+    <div className="toolbar"><strong>Vendas concluídas</strong><RangeButton label="Concluídas em" range={{ from: range.from ?? '', to: range.to ?? '' }} apply={apply} /></div>
+    {message(error)}
+    {data && <div className="kpis">
+      <div className="card kpi"><span>Vendido</span><strong>{brl(data.total)}</strong><small>{count(data.count, 'venda', 'vendas')}{data.count > 1 && ' · média de ' + brl(data.average)}</small></div>
+      <div className="card kpi"><span>Líquido da taxa</span><strong>{brl(data.net)}</strong><small>Depois da forma de pagamento</small></div>
+      {result && <div className="card kpi"><span>Lucro</span><strong>{result.unknown < data.count ? brl(result.profit) : '—'}</strong>
+        <small>{result.marginPercent !== null && 'Margem de ' + percent(Number(result.marginPercent))}{result.unknown > 0 &&
+          (result.marginPercent !== null ? ' · ' : '') + count(result.unknown, 'venda sem custo conhecido ficou', 'vendas sem custo conhecido ficaram') + ' de fora'}</small></div>}
+    </div>}
+  </section>;
 }
 
 export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; cancel: boolean; receive: boolean; seeCosts: boolean }) {
@@ -104,6 +130,8 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
   }, [typed, search]);
   const query = new URLSearchParams({ page: String(page), sort: sortParam(sort)!, ...filters, ...(search ? { search } : {}) });
   const { data, error, loading, reload } = useData<SalesView>('sales?' + query);
+  const [range, setRange] = useUrlState<Range>('resumo', record(rangeFields), rangePresets(today())[0].range);
+  const totals = useData<Totals>('sales/totals?' + new URLSearchParams(range));
   // The Home shortcut opens the new-sale form once; the address then forgets it, so a reload does not reopen it.
   const [opening, setOpening] = useUrlState('novo', text(), '');
   const [dialog, setDialog] = useState<Dialog | undefined>(() => edit && opening === '1' ? { kind: 'new' } : undefined);
@@ -114,7 +142,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
   };
   async function done(message: string) {
     notify(message);
-    await reload();
+    await Promise.all([reload(), totals.reload()]);
   }
   /** Returns to the default view, where the newest sale is on the first page. */
   async function created(message: string) {
@@ -132,6 +160,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
   const close = () => setDialog(undefined);
   return <>
     {edit && <PageActions><button type="button" className="btn" onClick={() => setDialog({ kind: 'new' })}><Plus size={16} aria-hidden="true" />Nova venda</button></PageActions>}
+    <SalesSummary totals={totals} range={range} apply={setRange} />
     <div className="toolbar"><SearchInput value={typed} onChange={setTyped} label="Buscar vendas" placeholder="Buscar por cliente, produto ou nº" /></div>
     <Filters key={filtersForm} active={Object.keys(filters).length} apply={applyFilters} clear={() => applyFilters({})}>
       <MultiSelect name="status" label="Situação" placeholder="Todas" options={statusOptions} defaultValue={filters.status} />
@@ -169,6 +198,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
       <SaleForm view={data} sale={dialog.sale} seeCosts={seeCosts} done={done} /></Modal>}
     {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
+    {dialog?.kind === 'pdf' && <ReceiptPdf sale={dialog.sale} close={close} />}
     {dialog?.kind === 'conclude' && <ConcludeSale sale={dialog.sale} receive={receive} close={close} done={done} />}
     {dialog?.kind === 'deliver' && <ModalForm title={'Dar baixa da venda #' + dialog.sale.number} label="Dar baixa" cancel="Voltar" close={close}
       action={async () => {
@@ -187,6 +217,16 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
       <p className="muted">O rascunho de {dialog.sale.customerName} será apagado e as peças que ele segurava ficam livres. A exclusão fica registrada na auditoria.</p>
     </ModalForm>}
   </>;
+}
+
+/** The letterhead comes through sales:view routes, so a seller never needs the registrations. */
+function ReceiptPdf({ sale, close }: { sale: Sale; close: () => void }) {
+  const build = useCallback(async () => {
+    const company = await api<Company>('sales/letterhead');
+    const brand = await companyBrand(company, company.logoFileId ? '/api/sales/letterhead/logo?v=' + company.logoFileId : null);
+    return saleReceipt(sale, { brand, footer: company.footer });
+  }, [sale]);
+  return <PdfViewer title={'Recibo da venda #' + sale.number} subtitle={sale.customerName} fileName={'venda-' + sale.number + '.pdf'} build={build} close={close} />;
 }
 
 type SaleDialog = { sale: Sale; receive: boolean; close: () => void; done: (message: string) => Promise<void> };

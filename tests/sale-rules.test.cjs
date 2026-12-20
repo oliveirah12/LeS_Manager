@@ -90,3 +90,25 @@ test('an edited order takes its quantities to the draft, and a concluded sale re
   assert.deepEqual(draft.writes[0].map(row => [row.quantity.toFixed(), row.salePrice.toFixed()]), [['12', '5']]);
   await assert.rejects(followOrder(ended('DONE', 0).tx, order(10)), /já foi concluída/);
 });
+
+const { saleTotals } = require('../dist/api/sales/cost.js');
+const soldFor = (price, unitCost, extra = {}) => ({
+  status: 'DONE', deliveredAt: new Date(), discountPercent: d(10), feePercent: d(5), paymentMethod: null, productionOrder: null, kits: [],
+  items: [{ productId: 'p', quantity: d(2), salePrice: d(price), unitCost: unitCost && d(unitCost), product: { currentCost: d(99) } }], ...extra,
+});
+
+test('the period adds up the sales, and the profit leaves out the ones without a known cost', () => {
+  const open = soldFor(50, null, { deliveredAt: null, productionOrder: { status: 'PRINTING', items: [] } });
+  const totals = saleTotals([soldFor(50, 10), open, soldFor(50, null)], true);
+  assert.deepEqual([totals.count, totals.total.toFixed(), totals.net.toFixed(), totals.average.toFixed()], [3, '270', '256.5', '90']);
+  // One sale: 90 sold, 85.5 after the fee, 20 of cost.
+  assert.deepEqual([totals.result.cost.toFixed(), totals.result.profit.toFixed(), totals.result.marginPercent.toFixed(), totals.result.unknown], ['20', '65.5', '72.78', 2]);
+  assert.equal('result' in saleTotals([soldFor(50, 10)], false), false);
+  const empty = saleTotals([], true);
+  assert.deepEqual([empty.average, empty.result.marginPercent, empty.total.toFixed()], [null, null, '0']);
+});
+
+test('a sale made to order costs what its order cost, with the losses and the pieces from stock', () => {
+  const order = { status: 'DONE', items: [{ productId: 'p', good: d(1), fromStock: d(1), totalCost: d(30), stockUnitCost: d(10) }] };
+  assert.equal(saleTotals([soldFor(50, 3, { productionOrder: order })], true).result.cost.toFixed(), '40');
+});

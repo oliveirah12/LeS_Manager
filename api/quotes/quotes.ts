@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req, StreamableFile,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Inject, Injectable, NotFoundException, Param, Patch, Post, Query, Req,
 } from '@nestjs/common';
 import { Prisma, QuoteStatus } from '@prisma/client';
 import { z } from 'zod';
@@ -9,8 +9,7 @@ import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { marginField, productInclude } from '../catalog/catalog';
 import { colorLabel, colorLabelSelect, colorLine, memberSelect } from '../catalog/colors';
 import { currentEnergyRate, pricingSelect } from '../catalog/pricing';
-import { FileService } from '../files/files';
-import { imageType } from '../files/rules';
+import { FileService, inlineImage } from '../files/files';
 import {
   brandBlock, brandsInUse, colorBrandsField, colorChoices, colorChoiceSelect, productColors, RankedBrands, rankedBrands, requireBrands,
 } from '../production/brands';
@@ -626,8 +625,6 @@ export class QuoteService {
 }
 
 const seesCosts = (request: Authenticated) => canAccess(request.identity.permissions, 'stock:view');
-// The type comes from the checked extension, never from what the browser declared.
-const image = (file: Awaited<ReturnType<FileService['open']>>) => new StreamableFile(file.content, { type: imageType(file.name), disposition: 'inline', length: file.size });
 
 @Controller('quotes')
 export class QuoteController {
@@ -649,12 +646,12 @@ export class QuoteController {
   @Require('quotes:view')
   @Get('letterhead/logo')
   @Header('X-Content-Type-Options', 'nosniff')
-  async logo() { return image(await this.quotes.logo()); }
+  async logo() { return inlineImage(await this.quotes.logo()); }
 
   @Require('quotes:view')
   @Get('products/:id/image')
   @Header('X-Content-Type-Options', 'nosniff')
-  async productImage(@Param('id') id: string) { return image(await this.quotes.productImage(parse(idField, id))); }
+  async productImage(@Param('id') id: string) { return inlineImage(await this.quotes.productImage(parse(idField, id))); }
 
   @Require('quotes:operate')
   @Audit('Criar orçamento')
