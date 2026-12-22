@@ -295,6 +295,14 @@ button.list-row:hover, a.list-row:hover { background: var(--hover); }
 .icon-tile.warn { background: var(--warn-soft); color: var(--warn); }
 .icon-tile.brand { background: var(--brand-soft); color: var(--brand-text); }
 .icon-tile.info { background: var(--info-soft); color: var(--info); }
+.summary-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 10px; }
+.summary-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
+.summary-tile > span:first-child { font-size: .78rem; color: var(--muted); font-weight: 500; }
+.summary-tile strong { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.summary-tile.highlight { background: var(--ok-soft); border-color: transparent; }
+.summary-tile.highlight strong { color: var(--ok); font-size: 1.2rem; }
+.progress { display: block; height: 6px; margin-top: 4px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.progress > span { display: block; height: 100%; border-radius: inherit; background: var(--brand); transition: width var(--medium) var(--ease); }
 .dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 16px; margin: 0; }
 .dl dt { font-size: .8rem; color: var(--muted); font-weight: 500; }
 .dl dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
