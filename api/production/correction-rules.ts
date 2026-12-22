@@ -2,7 +2,7 @@ import { MovementKind, Prisma } from '@prisma/client';
 
 const zero = new Prisma.Decimal(0);
 /** Entries that bring their own value, or a reversal that restores it: they do not scale what is already in the pool. */
-const valueKinds: MovementKind[] = ['INITIAL', 'PURCHASE', 'PRODUCTION_IN', 'PRODUCTION_ADJUST_IN', 'PURCHASE_REVERSAL'];
+const valueKinds: MovementKind[] = ['INITIAL', 'PURCHASE', 'PRODUCTION_IN', 'PRODUCTION_ADJUST_IN', 'PURCHASE_ADJUST_IN', 'PURCHASE_REVERSAL'];
 
 export type PoolMovement = { kind: MovementKind; quantity: Prisma.Decimal; own: boolean };
 
@@ -18,8 +18,9 @@ export function blendedCost(used: Prisma.Decimal, frozen: Prisma.Decimal | null,
 }
 
 /**
- * How many pieces of this order are still in the balance. The average pools all units, so each output
- * takes its proportional share of them. Replays the product's movements from the order's first entry.
+ * How many units of one source (an order or a purchase) are still in the balance. The average pools all units, so each
+ * foreign output takes its proportional share of them, and the source's own correction outputs take theirs straight away.
+ * Replays the product's movements from the source's first entry.
  */
 export function piecesInStock(opening: Prisma.Decimal, rows: PoolMovement[]) {
   let balance = opening;
@@ -27,7 +28,7 @@ export function piecesInStock(opening: Prisma.Decimal, rows: PoolMovement[]) {
   for (const row of rows) {
     const after = balance.plus(row.quantity);
     if (row.own && row.quantity.gt(0)) mine = mine.plus(row.quantity);
-    else if (row.own && row.kind === 'PRODUCTION_ADJUST_OUT') mine = Prisma.Decimal.max(0, mine.plus(row.quantity));
+    else if (row.own) mine = Prisma.Decimal.max(0, mine.plus(row.quantity));
     else if (!valueKinds.includes(row.kind)) mine = balance.gt(0) ? mine.times(Prisma.Decimal.max(0, after)).div(balance) : zero;
     balance = after;
   }

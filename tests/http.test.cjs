@@ -2688,6 +2688,71 @@ test('API REST com PostgreSQL', {
     await waitForAuditEvent({ action: 'Estornar compra' }, item => item.targetId === later.id && item.status === 201);
   });
 
+  await t.test('correção de compra: só com estorno bloqueado, troca o produto, devolve a média e não estorna depois', async () => {
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    const line = (product, quantity, totalCost) => ({ productId: product.id, unitId: unit.id, quantity, totalCost });
+    const operator = await session('CORRIGE-OPERA', ['purchases:operate', 'purchases:view']);
+    const onlyCorrect = await session('CORRIGE-SO', ['purchases:correct']);
+    const corrector = await session('CORRIGE-COMPRA', ['purchases:view', 'purchases:correct']);
+    const costly = await session('CORRIGE-CUSTO', ['purchases:view', 'purchases:correct', 'stock:view']);
+    const wrong = await createProduct('CORRIGE-ERRADO', unit.id);
+    const right = await createProduct('CORRIGE-CERTO', unit.id);
+    expectStatus(await operator('/purchases', { method: 'POST', body: { purchaseDate: '2026-01-10', items: [line(wrong, '10', '200')] } }), 201);
+    const posted = expectStatus(await operator('/purchases', { method: 'POST', body: { purchaseDate: day, documentNumber: 'NF-9', items: [line(wrong, '10', '100')] } }), 201);
+    assert.equal((await productRow(wrong.id)).currentCost.toString(), '15');
+    const fix = { purchaseDate: day, documentNumber: 'NF-9', reason: 'Filamento lançado errado', items: [line(right, '10', '100')] };
+
+    // While the reversal still works, it is the way: it leaves no difference behind.
+    expectStatus(await costly('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 409);
+    expectStatus(await movement(wrong.id, unit.id, 'OUT', '4'), 201);
+    expectStatus(await operator('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 403);
+    expectStatus(await onlyCorrect('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 403);
+    expectStatus(await corrector('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: { ...fix, reason: '' } }), 400);
+
+    // Averages and balances reveal stock values, so they only reach whoever sees stock.
+    const hidden = expectStatus(await corrector('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 200);
+    assert.equal(hidden.averages, undefined);
+    assert.equal(JSON.stringify(hidden.moves).includes('unitCost'), false);
+    const preview = expectStatus(await costly('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 200);
+    assert.deepEqual(preview.moves.map(row => [row.sku, row.kind, row.quantity]).sort(), [
+      [right.sku, 'PURCHASE_ADJUST_IN', '10'], [wrong.sku, 'PURCHASE_ADJUST_OUT', '-10'],
+    ].sort());
+    const averages = Object.fromEntries(preview.averages.map(row => [row.sku, row.after]));
+    assert.deepEqual([averages[wrong.sku], averages[right.sku]], ['20', '10']);
+    assert.equal((await productRow(wrong.id)).quantity.toString(), '16', 'a prévia não grava nada');
+
+    // A stale preview is refused, and the confirmed one moves stock, restores the first purchase's cost and rewrites the items.
+    expectStatus(await costly('/purchases/' + posted.id + '/correction', { method: 'POST', body: { ...fix, expectedRevision: 1, stock: preview.stock } }), 409);
+    expectStatus(await corrector('/purchases/' + posted.id + '/correction', { method: 'POST', body: { ...fix, expectedRevision: preview.revision, stock: preview.stock } }), 200);
+    let row = await productRow(wrong.id);
+    assert.deepEqual([row.quantity.toString(), row.currentCost.toString(), row.lastPurchaseCost.toString()], ['6', '20', '20']);
+    assert.equal(row.lastPurchaseAt.toISOString().slice(0, 10), '2026-01-10');
+    row = await productRow(right.id);
+    assert.deepEqual([row.quantity.toString(), row.currentCost.toString(), row.lastPurchaseCost.toString()], ['10', '10', '10']);
+    assert.equal((await productMovements(wrong.id, 'PURCHASE')).length, 2, 'a entrada original continua no histórico');
+    let details = expectStatus(await corrector('/purchases/' + posted.id), 200);
+    assert.deepEqual(details.items.map(item => item.sku), [right.sku]);
+    assert.equal(details.revision, 1);
+    assert.match(details.reversalBlock, /corrigida/);
+    expectStatus(await operator('/purchases/' + posted.id + '/reversal', { method: 'POST', body: { reason: 'Depois' } }), 409);
+
+    // A corrected purchase takes further corrections, and a new cost reaches the average for what is still in stock.
+    const second = { ...fix, reason: 'Valor da nota', items: [line(right, '10', '150')] };
+    const again = expectStatus(await costly('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: second }), 200);
+    assert.deepEqual([again.moves.length, again.costInStock, again.costIssued], [0, '50', '0']);
+    expectStatus(await costly('/purchases/' + posted.id + '/correction', { method: 'POST', body: { ...second, expectedRevision: again.revision, stock: again.stock } }), 200);
+    assert.equal((await productRow(right.id)).currentCost.toString(), '15');
+    expectStatus(await costly('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: second }), 400);
+
+    const revisions = expectStatus(await corrector('/purchases/' + posted.id + '/revisions'), 200);
+    assert.deepEqual(revisions.map(item => [item.number, item.reason]), [[2, 'Valor da nota'], [1, 'Filamento lançado errado']]);
+    assert.equal(revisions[0].costInStock, undefined);
+    assert.equal(expectStatus(await costly('/purchases/' + posted.id + '/revisions'), 200)[0].costInStock, '50');
+    details = expectStatus(await corrector('/purchases/' + posted.id), 200);
+    assert.equal(details.goodsTotal, '150');
+    await waitForAuditEvent({ action: 'Corrigir compra' }, item => item.targetId === posted.id && item.status === 200);
+  });
+
   await t.test('documentos de compra: permissões, limite, tipos, filtros e nenhum arquivo órfão', async () => {
     const fileRootFiles = () => readdirSync(process.env.FILE_STORAGE_DIR, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length;
     const pdf = Buffer.from('%PDF-1.7 nota');

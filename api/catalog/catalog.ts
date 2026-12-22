@@ -352,7 +352,7 @@ export class CatalogService {
     const [lastMovement, purchases, lastItem, consumption] = await Promise.all([
       seeStock ? this.db.movement.findFirst({ where: { productId: id }, orderBy: { createdAt: 'desc' }, select: { kind: true, quantity: true, createdAt: true } }) : null,
       seeStock ? this.db.movement.findMany({
-        where: { productId: id, kind: 'PURCHASE', purchaseItem: { purchase: { reversedAt: null } } }, orderBy: { createdAt: 'desc' }, take: 5, select: { quantity: true, unitCost: true, createdAt: true },
+        where: { productId: id, kind: { in: ['PURCHASE', 'PURCHASE_ADJUST_IN'] }, purchaseItem: { purchase: { reversedAt: null } } }, orderBy: { createdAt: 'desc' }, take: 5, select: { quantity: true, unitCost: true, createdAt: true },
       }) : [],
       seeStock ? this.db.purchaseItem.findFirst({
         where: { productId: id, purchase: { reversedAt: null } }, orderBy: { purchase: { number: 'desc' } },

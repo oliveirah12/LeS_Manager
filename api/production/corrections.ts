@@ -116,15 +116,8 @@ export class ProductionCorrectionService {
       orderBy: { createdAt: 'asc' },
     });
     if (!first) return new Prisma.Decimal(0);
-    const rows = await tx.movement.findMany({ where: { productId: product.id, createdAt: { gte: first.createdAt } }, orderBy: { createdAt: 'asc' } });
-    // Movements of one transaction can share a timestamp, and there the entry always comes before the shipment.
-    const ordered = rows.map((row, index) => ({ row, index })).sort((a, b) =>
-      a.row.createdAt.getTime() - b.row.createdAt.getTime() || Number(b.row.quantity.gt(0)) - Number(a.row.quantity.gt(0)) || a.index - b.index).map(({ row }) => row);
-    const opening = product.quantity.minus(sumValues(ordered.map(row => row.quantity)));
-    return piecesInStock(opening, ordered.map(row => ({
-      kind: row.kind, quantity: row.quantity,
-      own: row.productionOrderId === order.id && (row.kind === 'PRODUCTION_IN' || (!alsoInput && (row.kind === 'PRODUCTION_ADJUST_IN' || row.kind === 'PRODUCTION_ADJUST_OUT'))),
-    })));
+    return this.stock.ownInStock(tx, product, first.createdAt, row =>
+      row.productionOrderId === order.id && (row.kind === 'PRODUCTION_IN' || (!alsoInput && (row.kind === 'PRODUCTION_ADJUST_IN' || row.kind === 'PRODUCTION_ADJUST_OUT'))));
   }
 
   /** Everything a correction decides, shared by the preview and the confirmation so both show the same numbers. */

@@ -27,6 +27,7 @@ import { ProductionController, ProductionService } from './production/production
 import { ProductionSummaryController, ProductionSummaryService } from './production/summary';
 import { PurchaseDocumentController, PurchaseDocumentSearch, PurchaseDocumentSearchController, PurchaseDocumentService } from './purchases/documents';
 import { PurchaseController, PurchaseService } from './purchases/purchases';
+import { PurchaseCorrectionController, PurchaseCorrectionService } from './purchases/corrections';
 import { CompanyController, CompanyService } from './registrations/company';
 import { CustomerController, CustomerService } from './customers/customers';
 import { CostItemController, CostItemService } from './registrations/costs';
@@ -70,8 +71,8 @@ class FinanceModule {}
 class ProductionModule {}
 
 @Module({
-  imports: [StockModule, FilesModule], controllers: [PurchaseController, PurchaseDocumentController, PurchaseDocumentSearchController, SupplierController],
-  providers: [PurchaseService, PurchaseDocumentService, PurchaseDocumentSearch, SupplierService],
+  imports: [StockModule, FilesModule], controllers: [PurchaseController, PurchaseCorrectionController, PurchaseDocumentController, PurchaseDocumentSearchController, SupplierController],
+  providers: [PurchaseService, PurchaseCorrectionService, PurchaseDocumentService, PurchaseDocumentSearch, SupplierService],
 })
 class PurchasesModule {}
 

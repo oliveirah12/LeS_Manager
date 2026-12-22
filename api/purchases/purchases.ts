@@ -35,6 +35,27 @@ export const reversalFields = z.object({ reason: nameField });
 const listFields = z.object({ cursor: idField.optional() });
 
 const day = (value: Date | null) => value?.toISOString().slice(0, 10) ?? null;
+
+type Reversible = Prisma.PurchaseGetPayload<{ select: { reversedAt: true; converted: true; revision: true } }> & {
+  items: { productId: string; quantity: Prisma.Decimal; revisionAfter: number | null; product: { sku: string; revision: number; quantity: Prisma.Decimal } }[];
+};
+
+/**
+ * Why the purchase cannot be reversed right now, or null when it can. Shown before the person tries, and a correction
+ * is only offered while this blocks: a possible reversal undoes everything without leaving differences behind.
+ */
+export async function reversalBlock(tx: Prisma.TransactionClient, stock: StockService, purchase: Reversible) {
+  if (purchase.reversedAt) return 'Esta compra já foi estornada.';
+  if (purchase.converted) return 'Compra convertida do histórico antigo, sem o estado anterior guardado.';
+  if (purchase.revision > 0) return 'Compra corrigida: o estado anterior guardado deixou de valer. Use uma nova correção.';
+  const moved = purchase.items.filter(item => item.product.revision !== item.revisionAfter);
+  if (moved.length) return 'Houve movimentação ou alteração posterior de saldo, custo, unidade ou situação em: ' + moved.map(item => item.product.sku).join(', ') + '.';
+  for (const item of purchase.items) {
+    const reserved = await stock.reservedBalance(tx, item.productId);
+    if (item.product.quantity.minus(item.quantity).lt(reserved)) return 'O saldo de ' + item.product.sku + ' está reservado para uma impressão em andamento.';
+  }
+  return null;
+}
 const detailInclude = {
   supplier: { select: { id: true, name: true } }, user: { select: { name: true } }, reversedBy: { select: { name: true } },
   costs: { orderBy: { title: 'asc' } },
@@ -46,6 +67,36 @@ const detailInclude = {
     },
   },
 } satisfies Prisma.PurchaseInclude;
+
+type TypedItem = { productId: string; unitId: string; quantity: Prisma.Decimal; totalCost: Prisma.Decimal };
+
+/** Loads the typed products and units and merges them into one base-unit line per product, as stock sees them. */
+export async function purchaseLines(tx: Prisma.TransactionClient, items: TypedItem[]) {
+  const [products, units] = await Promise.all([
+    tx.product.findMany({
+      where: { id: { in: items.map(item => item.productId) } },
+      include: { type: true, unit: { include: { family: { include: { units: { where: { isBase: true } } } } } } },
+    }),
+    tx.unit.findMany({ where: { id: { in: items.map(item => item.unitId) } } }),
+  ]);
+  const lines = mergeLines(items.map(item => {
+    const product = products.find(row => row.id === item.productId);
+    const unit = units.find(row => row.id === item.unitId);
+    if (!product || !unit) throw new NotFoundException('Produto ou unidade não encontrado.');
+    return {
+      productId: product.id, familyId: product.unit.familyId, unit: unit.symbol, baseUnit: product.unit.family.units[0]?.symbol ?? product.unit.symbol,
+      declared: item.quantity, quantity: inBase(unit, product.unit.familyId, item.quantity), total: item.totalCost,
+    };
+  }));
+  return { products, lines };
+}
+
+/** A manual entry of a manufactured product adds pieces without taking their inputs from stock, so the person confirms it. */
+export function requireInputsAcknowledged(manufactured: string[], acknowledged?: boolean) {
+  if (!manufactured.length) return;
+  if (!acknowledged) throw new ConflictException('Esta entrada não baixa insumos de ' + manufactured.join(', ') + '. Confirme que está ciente ou use uma ordem de produção.');
+  auditContext({ 'Entrada sem baixa de insumos': 'Confirmada' });
+}
 
 @Injectable()
 export class PurchaseService {
@@ -93,24 +144,11 @@ export class PurchaseService {
     const items = purchase.items.map(({ product, revisionAfter: _revision, previousCost: _cost, previousLastCost: _last, previousLastAt: _at, previousLastExpense: _expense, previousSupplierId: _supplier, ...item }) => ({
       ...item, sku: product.sku, name: product.name, symbol: product.unit.family.units[0]?.symbol ?? item.declaredUnit,
     }));
-    return { ...purchase, items, reversalBlock: await this.reversalBlock(purchase) };
-  }
-
-  /** Why the purchase cannot be reversed right now, shown before the person tries. */
-  private async reversalBlock(purchase: Prisma.PurchaseGetPayload<{ include: typeof detailInclude }>) {
-    if (purchase.reversedAt) return 'Esta compra já foi estornada.';
-    if (purchase.converted) return 'Compra convertida do histórico antigo, sem o estado anterior guardado.';
-    const moved = purchase.items.filter(item => item.product.revision !== item.revisionAfter);
-    if (moved.length) return 'Houve movimentação ou alteração posterior de saldo, custo, unidade ou situação em: ' + moved.map(item => item.product.sku).join(', ') + '.';
-    for (const item of purchase.items) {
-      const reserved = await this.stock.reservedBalance(this.db, item.productId);
-      if (item.product.quantity.minus(item.quantity).lt(reserved)) return 'O saldo de ' + item.product.sku + ' está reservado para uma impressão em andamento.';
-    }
-    return null;
+    return { ...purchase, items, reversalBlock: await reversalBlock(this.db, this.stock, purchase) };
   }
 
   /** A registered cost only fills the form. The purchase keeps the typed copy, so only the reference is checked. */
-  private async assertCostItems(tx: Prisma.TransactionClient, ids: string[]) {
+  async assertCostItems(tx: Prisma.TransactionClient, ids: string[]) {
     if (!ids.length) return;
     const costs = await tx.costItem.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, active: true } });
     if (ids.some(id => !costs.some(cost => cost.id === id))) throw new NotFoundException('Custo cadastrado não encontrado.');
@@ -118,7 +156,7 @@ export class PurchaseService {
     if (inactive) throw new ConflictException('O custo ' + inactive.name + ' está inativo.');
   }
 
-  private async assertSupplier(tx: Prisma.TransactionClient, supplierId: string | null, current?: string | null) {
+  async assertSupplier(tx: Prisma.TransactionClient, supplierId: string | null, current?: string | null) {
     if (!supplierId || supplierId === current) return null;
     const supplier = await tx.supplier.findUnique({ where: { id: supplierId } });
     if (!supplier) throw new NotFoundException('Fornecedor não encontrado.');
@@ -131,28 +169,8 @@ export class PurchaseService {
     return serial(this.db, async tx => {
       const supplier = await this.assertSupplier(tx, data.supplierId);
       await this.assertCostItems(tx, data.costs.flatMap(cost => cost.costItemId ? [cost.costItemId] : []));
-      const [products, units] = await Promise.all([
-        tx.product.findMany({
-          where: { id: { in: data.items.map(item => item.productId) } },
-          include: { type: true, unit: { include: { family: { include: { units: { where: { isBase: true } } } } } } },
-        }),
-        tx.unit.findMany({ where: { id: { in: data.items.map(item => item.unitId) } } }),
-      ]);
-      const lines = mergeLines(data.items.map(item => {
-        const product = products.find(row => row.id === item.productId);
-        const unit = units.find(row => row.id === item.unitId);
-        if (!product || !unit) throw new NotFoundException('Produto ou unidade não encontrado.');
-        return {
-          productId: product.id, familyId: product.unit.familyId, unit: unit.symbol, baseUnit: product.unit.family.units[0]?.symbol ?? product.unit.symbol,
-          declared: item.quantity, quantity: inBase(unit, product.unit.familyId, item.quantity), total: item.totalCost,
-        };
-      }));
-      // A manual entry of a manufactured product adds pieces without taking their inputs from stock.
-      const manufactured = lines.flatMap(line => { const product = products.find(row => row.id === line.productId)!; return product.type.isManufactured ? [product.sku] : []; });
-      if (manufactured.length && !data.acknowledgeNoInputs) {
-        throw new ConflictException('Esta entrada não baixa insumos de ' + manufactured.join(', ') + '. Confirme que está ciente ou use uma ordem de produção.');
-      }
-      if (manufactured.length) auditContext({ 'Entrada sem baixa de insumos': 'Confirmada' });
+      const { products, lines } = await purchaseLines(tx, data.items);
+      requireInputsAcknowledged(products.filter(product => product.type.isManufactured).map(product => product.sku), data.acknowledgeNoInputs);
       // The last price typed for a product wins when it appears in more than one line.
       const prices = new Map(data.items.flatMap(item => item.salePrice ? [[item.productId, storedDecimal(item.salePrice)] as const] : []));
       const repriced: string[] = [];
@@ -174,7 +192,7 @@ export class PurchaseService {
         const quantity = storedDecimal(line.quantity);
         const unitCost = storedDecimal(costPerBaseUnit(line.total, quantity));
         const unitExpense = storedDecimal(costPerBaseUnit(split.expenses[index], quantity));
-        const movement = await this.stock.record(tx, product, quantity, 'PURCHASE', userId, 'Compra nº ' + purchase.number, unitCost);
+        const movement = await this.stock.record(tx, product, quantity, 'PURCHASE', userId, 'Compra nº ' + purchase.number, unitCost, undefined, undefined, undefined, purchase.id);
         const salePrice = prices.get(product.id);
         if (salePrice && !salePrice.equals(product.salePrice ?? -1)) {
           repriced.push(product.sku + ': ' + (product.salePrice?.toFixed() ?? 'sem preço') + ' → ' + salePrice.toFixed());
@@ -236,6 +254,7 @@ export class PurchaseService {
       if (!purchase) throw new NotFoundException('Compra não encontrada.');
       if (purchase.reversedAt) throw new ConflictException('Esta compra já foi estornada.');
       if (purchase.converted) throw new ConflictException('Compras convertidas do histórico antigo não têm o estado anterior guardado e não podem ser estornadas.');
+      if (purchase.revision > 0) throw new ConflictException('Uma compra corrigida não pode ser estornada. Use uma nova correção.');
       const moved = purchase.items.filter(item => item.product.revision !== item.revisionAfter);
       if (moved.length) throw new ConflictException('Houve movimentação ou alteração posterior de saldo, custo, unidade ou situação em: ' + moved.map(item => item.product.sku).join(', ') + '.');
       for (const item of purchase.items) {

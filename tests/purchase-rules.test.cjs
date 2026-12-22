@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { Prisma } = require('@prisma/client');
 require('../dist/api/shared.js');
-const { allocate, mergeLines, purchaseDateField, splitCosts, supplierDocumentField } = require('../dist/api/purchases/rules.js');
+const { allocate, lineChanges, mergeLines, purchaseDateField, purchaseExit, splitCosts, supplierDocumentField } = require('../dist/api/purchases/rules.js');
 
 const d = value => new Prisma.Decimal(value);
 const text = values => values.map(value => value.toFixed());
@@ -61,4 +61,24 @@ test('normalizes CPF and CNPJ, including the alphanumeric CNPJ', () => {
   assert.equal(supplierDocumentField.parse('123.456.789-09'), '12345678909');
   assert.equal(supplierDocumentField.parse('12.abc.345/01de-35'), '12ABC34501DE35');
   for (const value of ['123', '12.ABC.345/01DE-AB']) assert.equal(supplierDocumentField.safeParse(value).success, false, value);
+});
+
+test('a correction pairs each product of the purchase with its corrected line', () => {
+  const row = (productId, quantity, unitCost) => ({ productId, quantity: d(quantity), unitCost: d(unitCost) });
+  const changes = lineChanges([row('errado', 10, 10), row('mesmo', 5, 2)], [row('mesmo', 3, 4), row('certo', 10, 10)]);
+  assert.deepEqual(changes.map(change => [change.productId, change.difference.toFixed(), !!change.before, !!change.after]), [
+    ['errado', '-10', true, false], ['mesmo', '-2', true, true], ['certo', '10', false, true],
+  ]);
+});
+
+test('units taken out of a purchase take its value back out of the average', () => {
+  // 10 bought at 20, then the wrong 10 at 10 (average 15), then 4 used: 16 left at 15, 8 of them from the wrong purchase.
+  const exit = purchaseExit({ balance: d(16), average: d(15), removed: d(10), inStock: d(8), unitCost: d(10) });
+  // The 8 still here leave at 10 and the 2 already used leave at the average that results: the first purchase's 20 is back.
+  assert.deepEqual([exit.average.toFixed(), exit.unitCost.toFixed()], ['20', '12']);
+  assert.equal(d(16).times(15).minus(d(10).times(exit.unitCost)).div(6).toFixed(), '20');
+  // Without a known cost, or when nothing would stay, the exit keeps the average.
+  assert.equal(purchaseExit({ balance: d(16), average: d(15), removed: d(10), inStock: d(8), unitCost: null }).average.toFixed(), '15');
+  assert.equal(purchaseExit({ balance: d(8), average: d(15), removed: d(8), inStock: d(8), unitCost: d(10) }).unitCost.toFixed(), '15');
+  assert.equal(purchaseExit({ balance: d(16), average: d(15), removed: d(10), inStock: d(0), unitCost: d(10) }).average.toFixed(), '15');
 });

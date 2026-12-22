@@ -28,6 +28,8 @@ enum MovementKind {
   PRODUCTION_ADJUST_OUT
   SALE_OUT
   SALE_RETURN
+  PURCHASE_ADJUST_IN
+  PURCHASE_ADJUST_OUT
 }
 
 enum PurchaseCostMode {
@@ -111,6 +113,7 @@ model User {
   storedFiles       StoredFile[]
   purchases         Purchase[]       @relation("PurchaseAuthor")
   purchaseReversals Purchase[]       @relation("PurchaseReverser")
+  purchaseRevisions PurchaseRevision[]
   canceledSales     Sale[]           @relation("SaleCanceler")
   receipts          SaleInstallment[] @relation("InstallmentReceiver")
   productionRevisions ProductionRevision[]
@@ -847,10 +850,14 @@ model Movement {
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
   saleId    String?
   sale      Sale?        @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  /// The purchase whose entry or correction difference this is.
+  purchaseId String?
+  purchase   Purchase?   @relation(fields: [purchaseId], references: [id])
   purchaseItem      PurchaseItem?
   @@index([productId, createdAt])
   @@index([productionOrderId])
   @@index([saleId])
+  @@index([purchaseId])
 }
 
 /// Who a purchase came from. A supplier with history is inactivated instead of removed.
@@ -885,6 +892,10 @@ model Purchase {
   reversalReason String?
   reversedById   String?
   reversedBy     User?          @relation("PurchaseReverser", fields: [reversedById], references: [id])
+  /// Count of audited corrections. A corrected purchase no longer matches the undo state of its items, so it cannot be reversed.
+  revision       Int            @default(0)
+  revisions      PurchaseRevision[]
+  movements      Movement[]
   items          PurchaseItem[]
   costs          PurchaseCost[]
   documents      PurchaseDocument[]
@@ -940,6 +951,25 @@ model PurchaseItem {
   shares              PurchaseItemCost[]
   @@unique([purchaseId, productId])
   @@index([productId])
+}
+
+/// One audited correction of a purchase whose reversal was blocked. Original movements never change: differences become new movements.
+/// costInStock went into the current average, and costIssued belongs to units that had already left and stays here.
+model PurchaseRevision {
+  id          String   @id @default(uuid())
+  purchaseId  String
+  purchase    Purchase @relation(fields: [purchaseId], references: [id])
+  number      Int
+  reason      String
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  createdAt   DateTime @default(now())
+  before      Json
+  after       Json
+  costInStock Decimal  @db.Decimal(30, 12)
+  costIssued  Decimal  @db.Decimal(30, 12)
+  @@unique([purchaseId, number])
+  @@index([userId])
 }
 
 /// Extra cost of a purchase, such as freight. It never enters the moving average.

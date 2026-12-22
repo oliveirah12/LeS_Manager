@@ -14,7 +14,7 @@ type Totals = { credits: string; debits: string };
 const kindLabels: Record<string, string> = {
   PURCHASE: 'Compra', OUT: 'Saída', ADJUSTMENT: 'Ajuste', INITIAL: 'Carga inicial', KIT_OUT: 'Saída de kit', INVENTORY: 'Inventário',
   PRODUCTION_IN: 'Entrada de produção', PRODUCTION_OUT: 'Consumo de produção', PURCHASE_REVERSAL: 'Estorno de compra',
-  PRODUCTION_ADJUST_IN: 'Correção de produção (entrada)', PRODUCTION_ADJUST_OUT: 'Correção de produção (saída)', SALE_OUT: 'Venda', SALE_RETURN: 'Cancelamento de venda',
+  PRODUCTION_ADJUST_IN: 'Correção de produção (entrada)', PRODUCTION_ADJUST_OUT: 'Correção de produção (saída)', PURCHASE_ADJUST_IN: 'Correção de compra (entrada)', PURCHASE_ADJUST_OUT: 'Correção de compra (saída)', SALE_OUT: 'Venda', SALE_RETURN: 'Cancelamento de venda',
 };
 
 type Navigate = (page: Page, query?: string) => void;
