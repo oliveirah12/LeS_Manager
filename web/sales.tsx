@@ -3,6 +3,7 @@ import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, ReceiptText, T
 import { companyBrand, type Company } from './company';
 import { DateRangeField, RangeButton } from './date-range';
 import { CustomerChoice, CustomerPicker } from './customer-picker';
+import { ProductThumb } from './product-image';
 import { chargedTotalCents, formatDocument, lineTotal, percent, productsSummary, rangePresets, saleEstimate, saleSummary } from './format';
 import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
@@ -13,12 +14,12 @@ import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, dateTime, displayDate, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
-  SearchInput, sortParam, SortState, Table, today, type Tone, useClosePanel, useData,
+  SearchInput, sortParam, SortState, Table, Title, today, type Tone, useClosePanel, useData,
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
 type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel' | 'deliver';
-type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string;
+type SaleItem = { productId: string; sku: string; name: string; symbol: string; imageFileId?: string | null; quantity: string; salePrice: string; unitCost?: string;
   /** Quantity times price, exact from the API. */
   total?: string;
   /** Pieces missing in stock since the order of the sale ended or was canceled. */
@@ -346,7 +347,8 @@ function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boo
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
       ...(seeCosts ? [{ label: sale.status === 'DRAFT' && sale.order?.status !== 'DONE' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
       rows={sale.items.map(item => [
-        <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
+        <div className="product-cell"><ProductThumb product={{ id: item.productId, name: item.name, imageFileId: item.imageFileId }} source="sales/products" />
+          <Title name={item.name} code={item.sku} /></div>,
         quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(lineTotal(item)),
         ...(seeCosts ? [brl(item.unitCost)] : []),
       ]).concat(sale.kits.map(kit => [

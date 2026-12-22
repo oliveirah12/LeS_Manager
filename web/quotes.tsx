@@ -8,6 +8,7 @@ import { loadReportImage } from './pdf';
 import { PdfViewer } from './pdf-viewer';
 import { OrderForm } from './order-form';
 import type { OrdersView } from './orders';
+import { ProductThumb } from './product-image';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
@@ -321,12 +322,12 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       rows={quote.items.map(item => {
         const estimate = budget?.items.find(row => row.productId === item.productId);
         return [
-          by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
+          by(item.name, <div className="product-cell"><ProductThumb product={{ id: item.productId, name: item.name, imageFileId: item.imageFileId }} source="quotes/products" /><span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
             ...item.recipe.inputs.map(row => row.sku + (row.quantity ? ' ' + quantity(row.quantity) + ' ' + row.symbol : '')), ...item.recipe.colors.map(row => row.label + (row.quantity ? ' ' + quantity(row.quantity) : '')),
           ].join(' · ')} por peça</span>}
           {(item.extras.length > 0 || item.expenses.length > 0) && <span className="hint" style={{ display: 'block' }}>{[
             ...item.extras.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.expenses.map(row => row.title + ' ' + brl(row.value)),
-          ].join(' · ')}</span>}</span>),
+          ].join(' · ')}</span>}</span></div>),
           by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>),
           by(item.price, <span>{brl(item.price)}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>Produzidas {brl(item.salePrice)}{item.stockPrice ? ' · estoque ' + brl(item.stockPrice) : ''}</span>}</span>),
           by(item.total, brl(item.total)),

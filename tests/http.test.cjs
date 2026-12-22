@@ -598,6 +598,9 @@ test('API REST com PostgreSQL', {
     assert.deepEqual([draft.status, draft.gross, draft.discount, draft.total], ['DRAFT', '65', '6.5', '58.5']);
     assert.equal('cost' in draft, false);
     assert.equal(draft.items.some(item => 'unitCost' in item), false);
+    // The sale serves the picture of its own products only, and this one has none.
+    assert.equal(draft.items[0].imageFileId, null);
+    expectStatus(await seller('/sales/products/' + first.id + '/image'), 404);
     const held = () => admin('/stock').then(response => expectStatus(response, 200).products.find(row => row.id === first.id));
     const holding = await held();
     assert.deepEqual([holding.reserved, holding.available, holding.draftSales[0].number], ['6', '4', draft.number]);
@@ -1942,6 +1945,10 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(Buffer.from(await shown.arrayBuffer()), png);
     const listedImage = expectStatus(await viewer('/catalog'), 200).products.find(row => row.id === pictured.id);
     assert.equal(listedImage.imageFileId, first.id);
+    // The stock serves the same picture under its own permission, so its thumbnail does not need catalog:view.
+    assert.equal(expectStatus(await admin('/stock'), 200).products.find(row => row.id === pictured.id).imageFileId, first.id);
+    expectStatus(await viewer('/stock/products/' + pictured.id + '/image'), 403);
+    assert.equal((await fetch(baseUrl + '/api/stock/products/' + pictured.id + '/image', { headers: { cookie: none.cookie } })).status, 200);
     const second = expectStatus(await operator(imagePath, { method: 'POST', body: form(png, 'nova.png', 'image/png') }), 201);
     assert.equal(await db.storedFile.count({ where: { id: first.id } }), 0, 'a imagem trocada sai do banco');
     assert.equal(stored().length, 1, 'a imagem trocada sai do disco');
