@@ -512,9 +512,32 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
 .changes { display: flex; flex-direction: column; gap: 2px; font-size: .85rem; overflow-wrap: anywhere; }
 .changes del { color: var(--muted); }
 
+/* ---------- Touch screens: tablets and phones get targets of at least 40px ---------- */
+@media (pointer: coarse) {
+  .btn.small { height: 40px; padding: 0 12px; }
+  .segmented button { height: 38px; }
+  .section-nav button, .crumbs a { min-height: 40px; display: inline-flex; align-items: center; }
+}
+
+/* ---------- Tablets ---------- */
+@media (min-width: 761px) and (max-width: 1180px) {
+  .content { padding-inline: 24px; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+  .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  dialog.panel.page { width: 100vw; }
+}
+
 /* ---------- Phones ---------- */
 @media (max-width: 760px) {
   h1 { font-size: 1.4rem; }
+  .crumbs ol { margin-bottom: 2px; }
+  .section-nav { top: -16px; margin: -16px -20px 0; padding: 4px 20px 0; }
+  .week-bars { height: 130px; gap: 4px; }
+  .totals { width: 100%; }
+  .today-time { flex-direction: row; align-items: center; }
+  .list-row:has(.today-time) { flex-wrap: wrap; }
+  .list-row:has(.today-time) .today-time { width: 100%; justify-content: space-between; padding-left: 44px; }
   .sidebar { width: min(300px, 86vw); transform: translateX(-100%); box-shadow: none; z-index: 50; }
   .app.menu-open .sidebar { transform: none; box-shadow: var(--shadow-lg); }
   .app.collapsed .sidebar { width: min(300px, 86vw); }
