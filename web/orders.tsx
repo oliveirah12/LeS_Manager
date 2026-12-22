@@ -295,7 +295,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     </ModalForm>}
     {data && dialog?.kind === 'correct' && <Modal wide title={'Corrigir ordem #' + dialog.order.number} subtitle="Correção técnica auditada de uma ordem concluída." close={() => setDialog(undefined)}>
       <CorrectOrder order={dialog.order} view={data} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Ordem #' + dialog.order.number} subtitle={statuses[dialog.order.status].name} close={() => setDialog(undefined)}>
+    {dialog?.kind === 'details' && <Modal wide title={'Ordem #' + dialog.order.number} status={<Badge dot tone={statuses[dialog.order.status].tone}>{statuses[dialog.order.status].name}</Badge>} close={() => setDialog(undefined)}>
       <OrderDetails order={dialog.order} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <OrderPdf order={dialog.order} statusName={statuses[dialog.order.status].name} seeCosts={seeCosts} close={() => setDialog(undefined)} />}
   </>;

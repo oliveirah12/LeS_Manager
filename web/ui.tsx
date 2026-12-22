@@ -148,8 +148,8 @@ export function Badge({ tone, dot, children }: { tone?: Tone; dot?: boolean; chi
 /* ---------- Dialogs ---------- */
 
 /** A side panel on desktop and a bottom sheet on phones, closed only by its buttons. Plays an exit animation before closing. */
-export function Modal({ title, subtitle, close, wide = false, children }: {
-  title: string; subtitle?: string; close: () => void; wide?: boolean; children: ReactNode;
+export function Modal({ title, subtitle, status, close, wide = false, children }: {
+  title: string; subtitle?: string; status?: ReactNode; close: () => void; wide?: boolean; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -172,7 +172,7 @@ export function Modal({ title, subtitle, close, wide = false, children }: {
     onAnimationEnd={event => { if (closing && event.target === dialog.current) close(); }}>
     <div className="panel-grip" aria-hidden="true" />
     <div className="panel-head">
-      <div><h2 id={heading}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      <div><div className="panel-title"><h2 id={heading}>{title}</h2>{status}</div>{subtitle && <p>{subtitle}</p>}</div>
       <button type="button" className="icon-button" onClick={() => requestClose()} aria-label="Fechar"><X size={20} aria-hidden="true" /></button>
     </div>
     <div className="panel-body"><CloseContext.Provider value={() => requestClose(true)}>{children}</CloseContext.Provider></div>

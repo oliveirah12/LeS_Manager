@@ -35,7 +35,7 @@ export function ReleaseNotices({ read, save }: { read: (key: string) => string |
   }
 
   return <>
-    <button type="button" className="btn ghost small" aria-label={'Novidades da versão ' + currentVersion} onClick={() => setOpen(true)}>
+    <button type="button" className="btn ghost small version-chip" aria-label={'Novidades da versão ' + currentVersion} onClick={() => setOpen(true)}>
       <Sparkles size={15} aria-hidden="true" /><span>v{currentVersion}</span>
     </button>
     {served && <div className="update-banner" role="status">

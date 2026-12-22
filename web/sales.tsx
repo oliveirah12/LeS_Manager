@@ -213,7 +213,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
     {data && dialog?.kind === 'new' && <Modal wide title="Nova venda" close={close}><SaleForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar venda #' + dialog.sale.number} subtitle="Rascunho" close={close}>
       <SaleForm view={data} sale={dialog.sale} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
+    {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} status={<Badge dot tone={statuses[dialog.sale.status].tone}>{dialog.sale.statusName}</Badge>} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <ReceiptPdf sale={dialog.sale} close={close} />}
     {dialog?.kind === 'invoice' && <InvoicePdf sale={dialog.sale} close={close} />}

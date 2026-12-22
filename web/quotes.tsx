@@ -163,9 +163,9 @@ export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Crea
     {dialog?.kind === 'order' && <Modal wide title="Nova ordem de produção" subtitle={'Com ' + dialog.quotes.map(item => '#' + item.number).join(', ')} close={close}>
       <OrderFromQuotes ids={dialog.quotes.map(item => item.id)} seeCosts={seeCosts} done={async text => { setMarked([]); await done(text); }} /></Modal>}
     {data && dialog?.kind === 'new' && <Modal wide title="Novo orçamento" close={close}><QuoteForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
-    {data && dialog?.kind === 'edit' && <Modal wide title={'Editar orçamento #' + dialog.quote.number} subtitle={statuses[dialog.quote.status].name} close={close}>
+    {data && dialog?.kind === 'edit' && <Modal wide title={'Editar orçamento #' + dialog.quote.number} status={<Badge dot tone={statuses[dialog.quote.status].tone}>{statuses[dialog.quote.status].name}</Badge>} close={close}>
       <QuoteForm view={data} quote={dialog.quote} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Orçamento #' + dialog.quote.number} subtitle={statuses[dialog.quote.status].name} close={close}>
+    {dialog?.kind === 'details' && <Modal wide title={'Orçamento #' + dialog.quote.number} status={<Badge dot tone={statuses[dialog.quote.status].tone}>{statuses[dialog.quote.status].name}</Badge>} close={close}>
       <QuoteDetails quote={dialog.quote} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <QuotePdf quote={dialog.quote} close={close} />}
     {dialog?.kind === 'send' && <ModalForm title={'Enviar orçamento #' + dialog.quote.number} label="Marcar como enviado" close={close}
