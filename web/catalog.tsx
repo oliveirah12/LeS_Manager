@@ -130,7 +130,7 @@ export function Catalog({ page, edit, seeStock = false, editStock = false }: {
     </>}
     {details && <CatalogDetails target={details} close={() => setDetails(undefined)} />}
 
-    {data && edit && product !== undefined && <Modal wide title={product ? 'Editar produto' : 'Novo produto'} subtitle={product?.sku} close={() => setProduct(undefined)}>
+    {data && edit && product !== undefined && <Modal page title={product ? 'Produto: ' + product.name : 'Novo produto'} subtitle={product?.sku} close={() => setProduct(undefined)}>
       <ProductForm data={data} product={product} editStock={editStock} save={payload => save('products', payload, product?.id)} changed={reload} />
     </Modal>}
     {data && edit && kit !== undefined && <Modal wide title={kit ? 'Editar kit' : 'Novo kit'} subtitle={kit?.sku} close={() => setKit(undefined)}>

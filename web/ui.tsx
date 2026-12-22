@@ -153,8 +153,9 @@ export function InfoCard({ icon: Icon, title, children }: { icon: LucideIcon; ti
 /* ---------- Dialogs ---------- */
 
 /** A side panel on desktop and a bottom sheet on phones, closed only by its buttons. Plays an exit animation before closing. */
-export function Modal({ title, subtitle, status, close, wide = false, children }: {
-  title: string; subtitle?: string; status?: ReactNode; close: () => void; wide?: boolean; children: ReactNode;
+/** `page` opens a record as a near full-screen sheet, for long forms with a side column. */
+export function Modal({ title, subtitle, status, close, wide = false, page = false, children }: {
+  title: string; subtitle?: string; status?: ReactNode; close: () => void; wide?: boolean; page?: boolean; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -171,7 +172,7 @@ export function Modal({ title, subtitle, status, close, wide = false, children }
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { close(); return; }
     setClosing(true);
   }
-  return createPortal(<dialog ref={dialog} className={'panel' + (wide ? ' wide' : '') + (closing ? ' closing' : '')} aria-labelledby={heading}
+  return createPortal(<dialog ref={dialog} className={'panel' + (wide ? ' wide' : '') + (page ? ' page' : '') + (closing ? ' closing' : '')} aria-labelledby={heading}
     // Only the buttons close a panel: a stray click on the backdrop or Esc would throw away what was typed.
     onCancel={event => event.preventDefault()}
     onAnimationEnd={event => { if (closing && event.target === dialog.current) close(); }}>
@@ -238,9 +239,10 @@ export function Form({ children, action, label, reset = false, disabled = false,
 }
 
 /** Fields of one subject, under its own title. */
-export function FormBlock({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+/** `anchor` is the id a section menu scrolls to. */
+export function FormBlock({ title, hint, anchor, children }: { title: string; hint?: ReactNode; anchor?: string; children: ReactNode }) {
   const id = useId();
-  return <section className="form-block" aria-labelledby={id}>
+  return <section className="form-block" id={anchor} aria-labelledby={id}>
     <div><h3 id={id}>{title}</h3>{hint && <p className="hint">{hint}</p>}</div>
     {children}
   </section>;
@@ -251,8 +253,8 @@ export function FormBlock({ title, hint, children }: { title: string; hint?: Rea
  * The fields stay in the form while it is closed, so they are still sent. An invalid field opens its block, since the
  * browser cannot point at a hidden one. After a failed save, every filled block opens for the same reason.
  */
-export function FoldableBlock({ title, hint, summary, filled, children }: {
-  title: string; hint?: ReactNode; summary: string; filled: boolean; children: ReactNode;
+export function FoldableBlock({ title, hint, summary, filled, anchor, children }: {
+  title: string; hint?: ReactNode; summary: string; filled: boolean; anchor?: string; children: ReactNode;
 }) {
   const [open, setOpen] = useState(filled);
   const details = useRef<HTMLDetailsElement>(null);
@@ -265,7 +267,7 @@ export function FoldableBlock({ title, hint, summary, filled, children }: {
     return () => element.removeEventListener('invalid', reveal, true);
   }, []);
   useEffect(() => { if (failures && filled) setOpen(true); }, [failures]);
-  return <details ref={details} className="form-block" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+  return <details ref={details} id={anchor} className="form-block" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>
       <h3>{title}</h3>
       <span className="hint">{summary}</span>

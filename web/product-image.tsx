@@ -91,6 +91,7 @@ export function ProductImageField({ product, name, pending, choose, changed }: {
     <p className="hint">JPG, PNG ou WebP, até 5 MB. Aparece na lista do catálogo.{pending && ' A nova imagem é enviada ao salvar o produto.'}</p>
     {message(failure)}
     {preview ? <img className="product-image-preview" src={preview} alt={'Nova imagem de ' + (name || 'produto')} />
-      : product && fileId && <img className="product-image-preview" src={imageUrl(product.id, fileId)} alt={'Imagem de ' + name} />}
+      : product && fileId ? <img className="product-image-preview" src={imageUrl(product.id, fileId)} alt={'Imagem de ' + name} />
+        : <div className="product-image-empty"><ImageIcon size={48} aria-hidden="true" /></div>}
   </section>;
 }

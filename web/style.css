@@ -372,6 +372,22 @@ dialog.panel {
   animation: panel-in var(--medium) var(--ease) both;
 }
 dialog.panel.wide { width: min(920px, 100vw); }
+dialog.panel.page { width: min(1240px, calc(100vw - 48px)); }
+.section-nav { position: sticky; top: -20px; z-index: 2; display: flex; gap: 4px; margin: -20px -24px 0; padding: 8px 24px 0; overflow-x: auto; scrollbar-width: none; background: var(--surface); box-shadow: inset 0 -1px 0 var(--line); }
+.section-nav button { flex: none; height: 40px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font-weight: 500; }
+.section-nav button:hover { color: var(--text); border-bottom-color: var(--brand); }
+.record-page { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+.record-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.record-aside { position: sticky; top: 56px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.record-aside .preview-box { background: var(--surface); box-shadow: var(--shadow-card); }
+.record-aside .product-image-preview { width: 100%; max-height: 300px; background: var(--sunken); }
+.product-image-empty { display: grid; place-items: center; aspect-ratio: 1; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--sunken); color: var(--line-strong); }
+[id^='product-'] { scroll-margin-top: 56px; }
+@media (max-width: 960px) {
+  .record-page { grid-template-columns: minmax(0, 1fr); }
+  .record-aside { position: static; order: -1; }
+  .record-aside .product-image-preview, .record-aside .product-image-empty { max-height: 220px; width: auto; aspect-ratio: auto; min-height: 140px; }
+}
 dialog.panel:not([open]) { display: none; }
 dialog.panel::backdrop { background: var(--backdrop); animation: fade-in var(--medium) ease both; }
 dialog.panel.closing { animation: panel-out var(--fast) ease-in both; }
@@ -553,7 +569,7 @@ dialog.panel.closing::backdrop { animation: fade-out var(--fast) ease-in both; }
   .install { left: 16px; right: 16px; width: auto; bottom: calc(var(--bottom-nav) + 12px + env(safe-area-inset-bottom, 0px)); }
   .signin ~ .install { bottom: 16px; }
 
-  dialog.panel, dialog.panel.wide {
+  dialog.panel, dialog.panel.wide, dialog.panel.page {
     inset: auto 0 0 0; width: 100vw; height: auto; max-height: 92dvh; border-left: 0; border-top: 1px solid var(--line);
     border-radius: 20px 20px 0 0; animation-name: sheet-in;
   }

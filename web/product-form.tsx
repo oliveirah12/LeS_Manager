@@ -98,6 +98,14 @@ export function ProductForm({ data, product, editStock, save, changed }: {
   // A retry after a failed save reuses what already went up: the API keeps unlinked uploads pending for an hour.
   const sent = useRef(new Map<File, string>());
   const closePanel = useClosePanel();
+  const sections = ([['product-general', 'Dados gerais'], ...(data.productTypes.find(type => type.id === typeId)?.isManufactured ? [['product-recipe', 'Ficha técnica']] : []), ['product-technical', 'Medidas e links'],
+    ['product-files', 'Fotos e arquivos'], ...(editStock ? [['product-pricing', 'Formação de preço']] : [])]) as [string, string][];
+  /** Scrolls to a block, opening it when it is folded. */
+  function jump(anchor: string) {
+    const block = document.getElementById(anchor);
+    if (block instanceof HTMLDetailsElement) block.open = true;
+    block?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  }
   const manufactured = !!data.productTypes.find(type => type.id === typeId)?.isManufactured;
   const recipeView = useData<RecipeView>(manufactured ? recipePath(product?.id) : null);
   const pricingView = useData<PricingView | { options: LinkedCost[] }>(editStock ? (product ? 'stock/products/' + product.id + '/pricing' : 'stock/pricing-options') : null);
@@ -163,7 +171,12 @@ export function ProductForm({ data, product, editStock, save, changed }: {
     });
     closePanel?.();
   }}>
-    <FormBlock title="Identificação">
+    <nav className="section-nav" aria-label="Seções do produto">
+      {sections.map(([anchor, label]) => <button type="button" key={anchor} onClick={() => jump(anchor)}>{label}</button>)}
+    </nav>
+    <div className="record-page">
+    <div className="record-main">
+    <FormBlock title="Identificação" anchor="product-general">
       <div className="form-grid">
         <Field name="sku" label="SKU" placeholder="Ex.: CX-KRAFT-2020" defaultValue={product?.sku} />
         <Field name="name" label="Nome do produto" defaultValue={product?.name} />
@@ -181,29 +194,33 @@ export function ProductForm({ data, product, editStock, save, changed }: {
           defaultValue={product?.[kind.field] ?? undefined} options={data.references.filter(item => item.kind === kind.id)} />)}
       </div>
     </FormBlock>
-    {manufactured && <FormBlock title="Ficha técnica">
+    {manufactured && <FormBlock title="Ficha técnica" anchor="product-recipe">
       {message(recipeView.error)}
       {!recipeView.data || !recipe ? recipeView.loading && <Loading label="Carregando ficha técnica…" />
         : <RecipeFields view={recipeView.data} draft={recipe.draft} units={data.units} symbol={symbol} name={product?.name ?? ''}
           change={update => setRecipe(current => current && { draft: update(current.draft), changed: true })} />}
     </FormBlock>}
-    <FoldableBlock title="Medidas e links" filled={Boolean(technicalSummary(technical, measures.length, links.length))}
+    <FoldableBlock title="Medidas e links" anchor="product-technical" filled={Boolean(technicalSummary(technical, measures.length, links.length))}
       summary={technicalSummary(technical, measures.length, links.length) || 'Nada informado'}>
       <TechnicalFields technical={technical} change={values => setTechnical(current => ({ ...current, ...values }))} rows={measures} setRows={setMeasures} />
       <h3>Links</h3>
       <LinkFields rows={links} setRows={setLinks} />
     </FoldableBlock>
-    <FoldableBlock title="Imagens e arquivos" filled={Boolean(attachments)} summary={attachments || 'Nenhum anexo'}>
-      <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
+    <FoldableBlock title="Fotos e arquivos" anchor="product-files" filled={Boolean(attachments)} summary={attachments || 'Nenhum anexo'}>
       <ProductPhotos productId={product?.id} name={product?.name ?? ''} edit={{ photos, change: setPhotos, changed }} />
       <ProductFiles productId={product?.id} edit={{ files, change: setFiles, changed }} />
     </FoldableBlock>
 
-    {editStock && <FormBlock title="Formação de preço">
+    {editStock && <FormBlock title="Formação de preço" anchor="product-pricing">
       {message(pricingView.error)}
       {!pricingView.data || !pricing ? pricingView.loading && <Loading label="Carregando formação de preço…" />
         : <PricingFields base={base} options={pricingView.data.options} draft={pricing.draft}
           change={update => setPricing(current => current && { draft: update(current.draft), changed: true })} />}
     </FormBlock>}
+    </div>
+    <aside className="record-aside">
+      <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
+    </aside>
+    </div>
   </Form>;
 }
