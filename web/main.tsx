@@ -11,6 +11,7 @@ import { Audit } from './audit';
 import { Catalog } from './catalog';
 import { CompanySettings } from './company';
 import { Costs } from './costs';
+import { Customers } from './customers';
 import { Finance } from './finance';
 import { Home } from './home';
 import { pageFromHash } from './format';
@@ -56,7 +57,7 @@ const groups = [
   ] },
 ] as const;
 type Group = typeof groups[number];
-type TabId = RegistrationPage | 'register-products' | 'register-kits' | 'suppliers' | 'payment-methods' | 'costs' | 'company';
+type TabId = RegistrationPage | 'register-products' | 'register-kits' | 'customers' | 'suppliers' | 'payment-methods' | 'costs' | 'company';
 type SectionId = 'register-catalog' | 'register-classification' | 'register-commercial';
 type SectionTab = { id: TabId; label: string; path: string; permission?: string };
 export type Page = Group['pages'][number]['id'] | TabId | 'account';
@@ -72,6 +73,7 @@ const sections: Record<SectionId, { path: string; tabs: SectionTab[] }> = {
   ] },
   'register-classification': { path: 'cadastros/classificacao', tabs: referenceKinds.map(({ id, label }) => ({ id, label, path: label.toLowerCase() })) },
   'register-commercial': { path: 'cadastros/comercial', tabs: [
+    { id: 'customers', label: 'Clientes', path: 'clientes' },
     { id: 'suppliers', label: 'Fornecedores', path: 'fornecedores' },
     { id: 'payment-methods', label: 'Formas de pagamento', path: 'formas-de-pagamento' },
     { id: 'costs', label: 'Custos', path: 'custos' },
@@ -85,6 +87,7 @@ const pageDescriptions: Record<Page, string> = {
   home: '', products: 'Consulte os produtos do catálogo.', inputs: 'Materiais usados nas fichas técnicas e na produção.', kits: 'Consulte os kits e suas composições.',
   'register-catalog': '', 'register-classification': '', 'register-commercial': '',
   'register-products': 'Cadastre, edite e inative produtos.', 'register-kits': 'Monte e edite a composição dos kits.',
+  customers: 'Clientes que se repetem, com documento e endereço para a venda. Quem não está aqui entra como cliente avulso.',
   suppliers: 'Empresas e pessoas de quem você compra.',
   'payment-methods': 'Formas de pagamento e taxas usadas na venda das ordens.',
   costs: 'Custos reutilizáveis, como embalagem, frete e impostos, em valor ou percentual.',
@@ -333,6 +336,7 @@ function App() {
       <Catalog key={page} page={page === 'register-products' ? 'products' : 'kits'} edit={can('catalog:operate')} editStock={can('stock:operate')} />}
     {(page === 'product-types' || page === 'GRUPO' || page === 'MARCA' || page === 'COR' || page === 'DEPARTAMENTO' || page === 'families' || page === 'units') &&
       <Registrations key={page} page={page} edit={can('registrations:operate')} admin={admin} />}
+    {page === 'customers' && <Customers edit={can('registrations:operate')} />}
     {page === 'suppliers' && <Suppliers edit={can('registrations:operate')} />}
     {page === 'payment-methods' && <PaymentMethods edit={can('registrations:operate')} />}
     {page === 'costs' && <Costs edit={can('registrations:operate')} />}

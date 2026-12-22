@@ -51,3 +51,15 @@ export function averageAfterDifference(balance: Prisma.Decimal, current: Prisma.
   if (balance.lte(0) || difference.eq(0)) return current;
   return balance.times(current ?? 0).plus(difference).div(balance).toDecimalPlaces(12);
 }
+
+/**
+ * Why a correction cannot lower a loss, or null when it can. Lost pieces already reprinted by a new plate or reused in another
+ * product exist elsewhere, so the loss never drops below them, in a plate correction or in the correction of a finished order.
+ */
+export function lossChangeBlock({ sku, before, after, reprinted, reused }: {
+  sku: string; before: Prisma.Decimal; after: Prisma.Decimal; reprinted: Prisma.Decimal; reused: Prisma.Decimal;
+}) {
+  const floor = reprinted.plus(reused);
+  if (!after.lt(before) || !after.lt(floor)) return null;
+  return 'A perda de ' + sku + ' não pode ficar abaixo de ' + floor.toFixed() + ': essas peças já foram reimpressas em outra placa ou reaproveitadas em outro produto.';
+}

@@ -718,3 +718,6 @@ input.check:focus-visible { box-shadow: 0 0 0 3px var(--brand-soft); border-colo
 
 .recipe-editor { gap: 8px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
 .recipe-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.product-extras { display: grid; gap: 8px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); }
+.product-extras > summary { cursor: pointer; font-weight: 600; }
+.product-plates { display: grid; gap: 2px; margin: 0; padding-left: 18px; font-size: .9rem; }

@@ -31,6 +31,13 @@ export const subtractQuantities = (a: string, b: string) => {
   const units = toUnits(a) - toUnits(b);
   return units < 0n ? null : fromUnits(units);
 };
+/** Product of two non-negative decimals typed in the form, kept to the 12 places the database stores (rounded half up). */
+export const multiplyQuantities = (a: string, b: string) => {
+  if (!isQuantity(a) || !isQuantity(b)) return null;
+  const product = toUnits(a) * toUnits(b);
+  const unit = 10n ** BigInt(scale);
+  return fromUnits((product + unit / 2n) / unit);
+};
 /** Whether two typed decimals hold the same value, such as 1,50 and 1.5. */
 export const sameQuantity = (a: string, b: string) => toUnits(a) === toUnits(b);
 /** Adds decimal strings with BigInt on the 12 places the database keeps, so a total never picks up a floating-point residue. */
@@ -257,7 +264,8 @@ export function saleSummary({ total, payment, discount, notes }: { total?: numbe
   ].filter(Boolean).join(' · ') || 'Nada informado';
 }
 
-export function saleEstimate(rows: { quantity: string; salePrice: string }[], discountPercent: string, feePercent: string) {
+/** `charges` are expenses billed to the customer apart, added after the discount and before the fee. */
+export function saleEstimate(rows: { quantity: string; salePrice: string }[], discountPercent: string, feePercent: string, charges = 0) {
   const number = (value: string) => {
     const parsed = Number(value.trim().replace(',', '.'));
     return Number.isFinite(parsed) ? parsed : 0;
@@ -266,9 +274,9 @@ export function saleEstimate(rows: { quantity: string; salePrice: string }[], di
   if (!priced.length) return null;
   const gross = priced.reduce((total, row) => total + number(row.quantity) * number(row.salePrice), 0);
   const discount = gross * number(discountPercent) / 100;
-  const total = gross - discount;
+  const total = gross - discount + charges;
   const fee = total * number(feePercent) / 100;
-  return { gross, discount, total, fee, net: total - fee };
+  return { gross, discount, charges, total, fee, net: total - fee };
 }
 
 /** A period of whole days, as "YYYY-MM-DD". Either end may be empty in a filter. */
@@ -332,3 +340,27 @@ export function monthsLater(day: string, months: number) {
 export const splitInstallments = (total: number, count: number, firstDay: string) => Array.from({ length: count }, (_, index) => ({
   dueDate: monthsLater(firstDay, index), amount: fromCents(Math.floor(total / count) + (index < total % count ? 1 : 0)),
 }));
+
+/**
+ * What the customer pays for a sale with charges, in whole cents: the discount falls only on the items, and the charges,
+ * such as freight, are added after it. Rounded once at the end, as the API does, so the installments can match it.
+ */
+export function chargedTotalCents(rows: { quantity: string; salePrice: string }[], discountPercent: string, charges: { value: string }[]) {
+  const one = 10n ** BigInt(scale);
+  const gross = roundDiv(rows.filter(row => isQuantity(row.quantity) && isQuantity(row.salePrice))
+    .reduce((sum, row) => sum + toUnits(row.quantity) * toUnits(row.salePrice), 0n), one);
+  const discount = isQuantity(discountPercent) ? roundDiv(gross * toUnits(discountPercent), one * 100n) : 0n;
+  const charged = charges.filter(row => isQuantity(row.value)).reduce((sum, row) => sum + toUnits(row.value), 0n);
+  return Number(roundDiv(gross - discount + charged, centUnits));
+}
+
+/** A CPF as "123.456.789-09" and a CNPJ as "12.345.678/0001-95". Anything else is shown as it was stored. */
+export function formatDocument(value: string | null | undefined) {
+  if (!value) return '';
+  if (/^\d{11}$/.test(value)) return value.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+  if (/^[0-9A-Z]{14}$/.test(value)) return value.replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/, '$1.$2.$3/$4-$5');
+  return value;
+}
+
+/** What a line adds before the discount: the exact total the API sends, or quantity times price in whole cents, never in floating point. */
+export const lineTotal = (line: { quantity: string; salePrice: string; total?: string }) => line.total ?? fromCents(totalCents([line], ''));

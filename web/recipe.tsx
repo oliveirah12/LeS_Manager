@@ -9,8 +9,9 @@ type ColorKey = { typeId: string; groupId: string | null; colorId: string };
 /** A color offered by today's active inputs. Brands counts how many of them can fill it. */
 type ColorOption = ColorKey & { familyId: string; label: string; brands: number; averageCost?: string | null };
 export type RecipeView = {
-  wastePercent: string; inputs: { inputId: string; quantity: string }[]; candidates: Candidate[]; canSeeCost: boolean;
-  colorInputs: (ColorKey & { familyId: string; label: string; quantity: string })[]; colors: ColorOption[];
+  /** A null quantity means the line only says what the product uses: the plates give the consumption. */
+  wastePercent: string; inputs: { inputId: string; quantity: string | null }[]; candidates: Candidate[]; canSeeCost: boolean;
+  colorInputs: (ColorKey & { familyId: string; label: string; quantity: string | null })[]; colors: ColorOption[];
   printMinutes: string | null; printerId: string | null; printers: { id: string; name: string; active: boolean; hourCost?: string }[];
 };
 type Row = { key: number; inputId: string; unitId: string; quantity: string };
@@ -27,19 +28,22 @@ const number = (value: string) => Number(value.replace(',', '.'));
 export const recipePath = (productId?: string) => productId ? 'catalog/products/' + productId + '/recipe' : 'catalog/recipe-options';
 
 export const recipeDraft = (view: RecipeView, units: Unit[]): RecipeDraft => ({
-  colorRows: view.colorInputs.map((item, key) => ({ key, color: colorKey(item), unitId: baseOf(units, item.familyId)?.id ?? '', quantity: item.quantity })),
+  colorRows: view.colorInputs.map((item, key) => ({ key, color: colorKey(item), unitId: baseOf(units, item.familyId)?.id ?? '', quantity: item.quantity ?? '' })),
   waste: Number(view.wastePercent) ? view.wastePercent : '', minutes: view.printMinutes ?? '', printerId: view.printerId ?? '',
   rows: view.inputs.map((item, key) => {
     const input = view.candidates.find(row => row.id === item.inputId);
-    return { key, inputId: item.inputId, unitId: input ? baseUnit(input).id : '', quantity: item.quantity };
+    return { key, inputId: item.inputId, unitId: input ? baseUnit(input).id : '', quantity: item.quantity ?? '' };
   }),
 });
 
+/** A blank quantity goes as none: the line is only a suggestion, and the plates give the consumption. */
+const amountOf = (value: string) => value.trim().replace(',', '.') || null;
+
 export const recipePayload = (draft: RecipeDraft) => ({
-  wastePercent: draft.waste.trim() || '0', inputs: draft.rows.map(({ inputId, unitId, quantity: amount }) => ({ inputId, unitId, quantity: amount })),
+  wastePercent: draft.waste.trim() || '0', inputs: draft.rows.map(({ inputId, unitId, quantity: amount }) => ({ inputId, unitId, quantity: amountOf(amount) })),
   colorInputs: draft.colorRows.map(({ color, unitId, quantity: amount }) => {
     const [typeId, groupId, colorId] = color.split('|');
-    return { typeId, groupId: groupId || null, colorId, unitId, quantity: amount };
+    return { typeId, groupId: groupId || null, colorId, unitId, quantity: amountOf(amount) };
   }),
   printMinutes: draft.minutes.trim() || null, printerId: draft.printerId || null,
 });
@@ -66,8 +70,10 @@ export function recipeCost(view: RecipeView, draft: RecipeDraft, units: Unit[]) 
   });
   const all = [...lines, ...colorLines];
   const hourCost = view.printers.find(printer => printer.id === draft.printerId)?.hourCost;
+  // A chosen line without quantity leaves the product without an estimate, as the API does.
+  const missing = [...draft.rows.filter(row => row.inputId), ...draft.colorRows.filter(row => row.color)].some(row => !row.quantity.trim());
   return {
-    lines, colorLines, material: all.reduce((sum, line) => sum + (line?.cost ?? 0), 0), partial: all.some(line => line?.cost === null),
+    lines, colorLines, missing, material: all.reduce((sum, line) => sum + (line?.cost ?? 0), 0), partial: all.some(line => line?.cost === null),
     machine: hourCost && number(draft.minutes) > 0 ? Number(hourCost) * number(draft.minutes) / 60 : null,
   };
 }
@@ -111,7 +117,7 @@ export function RecipeFields({ view, draft, change, units, symbol, name }: {
   }));
   const cost = recipeCost(view, draft, units);
   return <>
-    <p className="hint">Informe o consumo para fabricar <strong>1 {symbol}</strong> {name ? 'de ' + name : 'deste produto'}.</p>
+    <p className="hint">Informe os insumos para fabricar <strong>1 {symbol}</strong> {name ? 'de ' + name : 'deste produto'}. A quantidade é opcional: ela só sugere o consumo das placas e calcula o custo estimado.</p>
     {!view.candidates.length && <div className="info">Nenhum produto ativo é de um tipo usado como insumo. Cadastre o filamento antes de montar a ficha.</div>}
     {rows.map((row, index) => {
       const input = view.candidates.find(item => item.id === row.inputId);
@@ -126,7 +132,7 @@ export function RecipeFields({ view, draft, change, units, symbol, name }: {
               const chosen = view.candidates.find(item => item.id === id);
               update(row.key, { inputId: id, unitId: chosen ? baseUnit(chosen).id : '' });
             }} />
-          <label>Quantidade<input name={'recipeQuantity' + row.key} inputMode="decimal" required value={row.quantity}
+          <label>Quantidade<input name={'recipeQuantity' + row.key} inputMode="decimal" placeholder="Opcional" value={row.quantity}
             onChange={event => update(row.key, { quantity: event.target.value })} /></label>
           <Select key={row.inputId} name={'recipeUnit' + row.key} label="Unidade" defaultValue={row.unitId}
             options={unitOptions(units.filter(unit => unit.familyId === input?.unit.familyId))} onChange={unitId => update(row.key, { unitId })} />
@@ -148,7 +154,7 @@ export function RecipeFields({ view, draft, change, units, symbol, name }: {
           <Select name={'recipeColor' + row.key} label={'Por cor ' + (index + 1)} defaultValue={row.color}
             options={options.map(item => ({ id: colorKey(item), name: item.label + ' · ' + (item.brands === 1 ? '1 marca' : item.brands + ' marcas') }))}
             onChange={color => updateColor(row.key, { color, unitId: baseOf(units, view.colors.find(item => colorKey(item) === color)?.familyId ?? '')?.id ?? '' })} />
-          <label>Quantidade<input name={'recipeColorQuantity' + row.key} inputMode="decimal" required value={row.quantity}
+          <label>Quantidade<input name={'recipeColorQuantity' + row.key} inputMode="decimal" placeholder="Opcional" value={row.quantity}
             onChange={event => updateColor(row.key, { quantity: event.target.value })} /></label>
           <Select key={row.color} name={'recipeColorUnit' + row.key} label="Unidade" defaultValue={row.unitId}
             options={unitOptions(units.filter(item => item.familyId === option?.familyId))} onChange={unitId => updateColor(row.key, { unitId })} />
@@ -180,7 +186,8 @@ export function RecipeFields({ view, draft, change, units, symbol, name }: {
         options={view.printers.map(printer => ({ id: printer.id, name: printer.name + (printer.active ? '' : ' (inativa)') }))}
         onChange={printerId => change(current => ({ ...current, printerId }))} />
     </div>
-    {view.canSeeCost && ([...cost.lines, ...cost.colorLines].some(Boolean) || cost.machine !== null) && <div className="info">
+    {cost.missing && <p className="hint" role="status">Sem estimativa: há insumo sem quantidade. O consumo será informado em cada placa.</p>}
+    {view.canSeeCost && !cost.missing && ([...cost.lines, ...cost.colorLines].some(Boolean) || cost.machine !== null) && <div className="info">
       Custo de insumos por {symbol}: <strong className="num">{brl(cost.material)}</strong>
       {cost.partial && ' (parcial, há insumo sem custo registrado)'}
       {cost.machine !== null && <> · máquina e energia: <strong className="num">{brl(cost.machine)}</strong> · total: <strong className="num">{brl(cost.material + cost.machine)}</strong></>}

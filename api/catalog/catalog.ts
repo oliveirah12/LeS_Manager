@@ -10,7 +10,7 @@ import { FileService } from '../files/files';
 import { Database, idField, nameField, parse, positive, serial, skuField, storedDecimal } from '../shared';
 import { colorLabel, colorLabelSelect, colorLine } from './colors';
 import { belowMinimum, kitCosting, recipeEstimate, saleMargin, stockValue, sumValues } from '../stock/cost';
-import { currentEnergyRate, pricingSelect, productPricing, recipeColors } from './pricing';
+import { currentEnergyRate, estimable, pricingSelect, productPricing, recipeColors } from './pricing';
 import { draftSales, partialOrders, reservations } from '../stock/reservations';
 
 export { marginField } from './pricing';
@@ -38,11 +38,17 @@ const measureField = z.object({ name: nameField, value: positive, unit: symbolFi
 export const maxMeasures = 30;
 export const repeatedMeasure = (rows: { name: string }[]) => new Set(rows.map(row => row.name.toLocaleLowerCase('pt-BR'))).size !== rows.length;
 export const measuresField = z.array(measureField).max(maxMeasures).refine(rows => !repeatedMeasure(rows), 'Não repita o nome de uma medida.');
+export const maxLinks = 20;
+/** Reference links of a product, kept in the order they were typed. The label is optional. */
+export const linksField = z.array(z.object({
+  label: z.preprocess(value => typeof value === 'string' && !value.trim() ? null : value, z.string().trim().max(80, 'Use até 80 caracteres no rótulo').nullable()).default(null),
+  url: purchaseUrlField,
+})).max(maxLinks, 'Informe até ' + maxLinks + ' links.');
 export const productFields = z.object({
   sku: skuField, name: nameField, unitId: idField, typeId: idField.optional(),
   groupId: idField.nullish(), brandId: idField.nullish(), colorId: idField.nullish(), departmentId: idField.nullish(),
   lengthMm: positive.nullish(), widthMm: positive.nullish(), heightMm: positive.nullish(), diameterMm: positive.nullish(),
-  purchaseUrl: purchaseUrlField.nullish(), measures: measuresField.optional(),
+  purchaseUrl: purchaseUrlField.nullish(), measures: measuresField.optional(), links: linksField.optional(),
 });
 export const productUpdate = productFields.partial({ sku: true, unitId: true });
 const productTypeFields = z.object({ name: nameField, isInput: z.boolean(), isManufactured: z.boolean() });
@@ -62,6 +68,7 @@ const catalogSummary = {
 const technicalProduct = {
   lengthMm: true, widthMm: true, heightMm: true, diameterMm: true, purchaseUrl: true,
   measures: { select: { name: true, value: true, unit: true }, orderBy: { name: 'asc' } },
+  links: { select: { label: true, url: true }, orderBy: { position: 'asc' } },
 } as const;
 export const catalogProduct = { ...catalogSummary, ...technicalProduct, imageFileId: true } as const;
 /** What stock:view may read. A new product column stays private until it is listed here. */
@@ -86,7 +93,10 @@ const productValues = (product: AuditedProduct) => ({
   'Comprimento (mm)': product.lengthMm?.toFixed() ?? null, 'Largura (mm)': product.widthMm?.toFixed() ?? null,
   'Altura (mm)': product.heightMm?.toFixed() ?? null, 'Diâmetro (mm)': product.diameterMm?.toFixed() ?? null,
   'URL de compra': product.purchaseUrl, Medidas: product.measures.map(row => row.name + ': ' + row.value.toFixed() + ' ' + row.unit),
+  Links: product.links.map(row => (row.label ? row.label + ': ' : '') + row.url),
 });
+/** The links as rows to create, numbered in the order they came. */
+const linkRows = (links: z.infer<typeof linksField>) => links.map((link, position) => ({ position, label: link.label, url: link.url }));
 type AuditedKit = { sku: string; name: string; components: { quantity: Prisma.Decimal; product: { sku: string } }[] };
 const kitValues = (kit: AuditedKit) => ({
   SKU: kit.sku, Nome: kit.name,
@@ -276,19 +286,23 @@ export class CatalogService {
   }
 
   async overview() {
-    const [registrations, products, kits] = await Promise.all([
+    const [registrations, products, kits, photos] = await Promise.all([
       this.registrations(),
       this.db.product.findMany({
-        select: { ...catalogProduct, _count: { select: { ...productUsage._count.select, files: { where: { file: { available: true } } } } } }, orderBy: { sku: 'asc' },
+        select: { ...catalogProduct, _count: { select: { ...productUsage._count.select, files: { where: { kind: 'FILE', file: { available: true } } } } } }, orderBy: { sku: 'asc' },
       }),
       this.db.kit.findMany({
         include: { components: { include: { product: { select: catalogSummary } } }, ...kitUsage },
         orderBy: { sku: 'asc' },
       }),
+      this.db.productFile.groupBy({ by: ['productId'], where: { kind: 'PHOTO', file: { available: true } }, _count: { _all: true } }),
     ]);
+    const photoCount = new Map(photos.map(row => [row.productId, row._count._all]));
     return {
       ...registrations,
-      products: products.map(({ _count, ...product }) => ({ ...product, hasRecipe: _count.recipe + _count.colorRecipe > 0, fileCount: _count.files, deleteBlock: productBlock(_count) })),
+      products: products.map(({ _count, ...product }) => ({
+        ...product, hasRecipe: _count.recipe + _count.colorRecipe > 0, fileCount: _count.files, photoCount: photoCount.get(product.id) ?? 0, deleteBlock: productBlock(_count),
+      })),
       kits: kits.map(({ _count, ...kit }) => ({ ...kit, deleteBlock: kitBlock(_count) })),
     };
   }
@@ -359,7 +373,7 @@ export class CatalogService {
       id: product.id, sku: product.sku, name: product.name, active: product.active, symbol: symbol(product), type: product.type,
       technical: {
         lengthMm: product.lengthMm, widthMm: product.widthMm, heightMm: product.heightMm, diameterMm: product.diameterMm,
-        purchaseUrl: product.purchaseUrl, measures: product.measures,
+        purchaseUrl: product.purchaseUrl, measures: product.measures, links: product.links,
       },
       kits: product.kitComponents.map(row => ({ ...row.kit, quantity: row.quantity })),
       recipe: seeRecipe ? {
@@ -382,12 +396,14 @@ export class CatalogService {
         salePrice: product.salePrice, margin: saleMargin(product.salePrice, product.currentCost), marginPercent: product.marginPercent,
         suggestedPrice: pricing!.suggestedPrice, belowTargetMargin: pricing!.belowTargetMargin, priceCost: pricing!.totalCost,
         linkedCosts: pricing!.costs.map(cost => ({ name: cost.name, active: cost.active })),
-        estimate: product.type.isManufactured && product.recipe.length + product.colorRecipe.length ? recipeEstimate(product.wastePercent, [
+        // A line without quantity only names what the product uses, so the sheet gives no estimate at all.
+        estimateMissing: product.type.isManufactured && !estimable(product) && product.recipe.length + product.colorRecipe.length > 0,
+        estimate: product.type.isManufactured && estimable(product) && product.recipe.length + product.colorRecipe.length ? recipeEstimate(product.wastePercent, [
           ...product.recipe.map(row => ({
-            sku: row.input.sku, quantity: row.quantity, active: row.input.active, balance: row.input.quantity,
+            sku: row.input.sku, quantity: row.quantity!, active: row.input.active, balance: row.input.quantity,
             reserved: reserved!(row.inputId), unitCost: row.input.currentCost,
           })),
-          ...product.colorRecipe.map(row => ({ sku: colorLabel(row.colorInput), quantity: row.quantity, ...colorLine(colors.get(row.colorInput.id) ?? [], reserved!) })),
+          ...product.colorRecipe.map(row => ({ sku: colorLabel(row.colorInput), quantity: row.quantity!, ...colorLine(colors.get(row.colorInput.id) ?? [], reserved!) })),
         ]) : null,
       } : null,
     };
@@ -461,9 +477,10 @@ export class CatalogService {
     printMinutes?: Prisma.Decimal; printerId?: string;
   }) {
     await this.assertReferences(tx, data);
-    const { measures, ...fields } = data;
+    const { measures, links, ...fields } = data;
     const product = await tx.product.create({
-      data: { ...fields, ...(measures?.length ? { measures: { create: measures } } : {}) }, include: productInclude,
+      data: { ...fields, ...(measures?.length ? { measures: { create: measures } } : {}), ...(links?.length ? { links: { create: linkRows(links) } } : {}) },
+      include: productInclude,
     });
     auditChange(null, productValues(await tx.product.findUniqueOrThrow({ where: { id: product.id }, select: productAudit })));
     return product;
@@ -494,11 +511,12 @@ export class CatalogService {
       if (unit.familyId !== before.unit.familyId && block) throw new ConflictException(block + ' Escolha uma unidade da mesma família.');
     }
     // The revision change invalidates inventory previews counted with the previous unit.
-    const { measures, ...fields } = data;
+    const { measures, links, ...fields } = data;
     await tx.product.update({
       where: { id },
       data: {
         ...fields, ...(measures ? { measures: { deleteMany: {}, create: measures } } : {}),
+        ...(links ? { links: { deleteMany: {}, create: linkRows(links) } } : {}),
         ...(newUnitId ? { revision: { increment: 1 } } : {}),
         ...(leavesManufacturing ? { printMinutes: null, printerId: null } : {}),
       },

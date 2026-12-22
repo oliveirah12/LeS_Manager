@@ -9,12 +9,15 @@ import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { Database, idField, nonnegative, parse, positive, serial, storedDecimal, symbolOf } from '../shared';
 import { allocate, averageCost, printerHourCost, productionCosting, sumValues } from '../stock/cost';
 import { StockService } from '../stock/stock';
-import { averageAfterDifference, blendedCost, pieceCostImpact, piecesInStock } from './correction-rules';
+import { averageAfterDifference, blendedCost, lossChangeBlock, pieceCostImpact, piecesInStock } from './correction-rules';
 import { suggestedExpense } from './expenses';
 import { shiftedCost } from './plates';
-import { LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, soldPieces } from './orders';
+import { productionPart, stockExpenses } from './extras';
+import {
+  expenseText, LoadedOrder, manualExpenses, minutesField, orderInclude, orderInputs, presentOrder, requireExpenseProducts, skuOf, soldPieces,
+} from './orders';
 import { releaseSale, settleSale } from '../sales/delivery';
-import { orderSale, saleFields } from './sale';
+import { chargedValue, orderSale, saleFields } from './sale';
 
 export const correctionFields = z.object({
   reason: z.string().trim().min(3, 'Informe o motivo da correção').max(500),
@@ -46,7 +49,7 @@ function snapshotOf(order: LoadedOrder): Snapshot {
       Impressora: order.printer.name, 'Tempo cobrado (min)': order.printMinutes, 'Perda nas peças boas': order.absorbLoss ? 'Sim' : 'Não',
       'Peças': order.items.map(item => item.product.sku + ': ' + text(item.good) + ' boas, ' + text(item.lost) + ' perdidas').sort(),
       Consumo: orderInputs(order).map(input => input.sku + ': ' + text(input.used)).sort(),
-      Despesas: order.expenses.filter(row => row.value.gt(0)).map(row => row.title + ': ' + row.value.toFixed()).sort(),
+      Despesas: order.expenses.filter(row => row.value.gt(0)).map(row => expenseText(row, productId => skuOf(order, productId))).sort(),
       'Preços': order.items.map(item => item.product.sku + ': ' + (text(item.salePrice) ?? 'sem preço')).sort(),
       'Desconto (%)': order.discountPercent.toFixed(), 'Forma de pagamento': order.paymentName, 'Taxa (%)': text(order.feePercent),
       'Venda total': text(order.saleTotal), 'Venda líquida': text(order.saleNet),
@@ -55,6 +58,7 @@ function snapshotOf(order: LoadedOrder): Snapshot {
       'Potência (W)': text(order.powerWatts), 'Tarifa (R$/kWh)': text(order.energyRate), 'Custo por hora': text(order.hourlyCost),
       'Custo da máquina': text(order.machineCost), 'Custo das despesas': text(order.expenseCost), 'Custo total': text(order.totalCost), 'Custo da perda': text(order.lossCost),
       'Custo por peça': order.items.map(item => item.product.sku + ': ' + (text(item.unitCost) ?? '—')).sort(),
+      'Custo das peças do estoque': order.items.filter(item => item.fromStock.gt(0)).map(item => item.product.sku + ': ' + (text(item.stockUnitCost) ?? '—')).sort(),
     },
   };
 }
@@ -63,15 +67,25 @@ function snapshotOf(order: LoadedOrder): Snapshot {
  * Each plate froze its own costs, which one costing of the whole order cannot rebuild. The order is rebuilt as it was stored
  * and only the difference the correction makes moves the frozen values, so an untouched order keeps them to the last decimal.
  */
+/** The pieces a finished order really printed: a plate may print more or fewer than planned, and a lost piece may be reprinted. */
+const madePieces = (item: { planned: Prisma.Decimal; good: Prisma.Decimal | null; lost: Prisma.Decimal | null }) =>
+  item.good !== null && item.lost !== null ? item.good.plus(item.lost) : item.planned;
+
+/** The order's expenses as the costing takes them: a product's own one carries only its produced pieces' part. */
+const orderExpenses = (order: LoadedOrder, rows: { source?: string; inputId?: string | null; productId?: string | null; value: Prisma.Decimal }[]) => rows.map(row => {
+  const item = row.productId ? order.items.find(line => line.productId === row.productId) : undefined;
+  return { inputId: row.source === 'INPUT' ? row.inputId ?? null : null, productId: item ? item.productId : null, value: item ? productionPart(row.value, item) : row.value };
+});
+
 function platesKept(
   order: LoadedOrder, inputs: ReturnType<typeof orderInputs>, recomputed: ReturnType<typeof productionCosting>,
   costingRows: (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => Parameters<typeof productionCosting>[0]['rows'],
 ) {
   const stored = productionCosting({
-    items: order.items.map(item => ({ productId: item.productId, planned: item.planned, lost: item.lost! })),
+    items: order.items.map(item => ({ productId: item.productId, planned: madePieces(item), lost: item.lost! })),
     used: new Map(inputs.map(input => [input.inputId, input.used ?? new Prisma.Decimal(0)])),
     machineCost: order.machineCost!, absorbLoss: order.absorbLoss, rows: costingRows(row => row.unitCost),
-    expenses: order.expenses.map(row => ({ inputId: row.source === 'INPUT' ? row.inputId : null, value: row.value })),
+    expenses: orderExpenses(order, order.expenses),
   });
   const shift = (key: 'totalCost' | 'lossCost' | 'expenseCost') => (order[key] ?? stored[key]).plus(recomputed[key]).minus(stored[key]).toDecimalPlaces(12);
   return {
@@ -195,20 +209,36 @@ export class ProductionCorrectionService {
         edited: typedExpenses.has(input.inputId) ? true : stored?.edited ?? false,
       };
     });
-    const manual = (data.manualExpenses ?? order.expenses.filter(row => row.source === 'MANUAL')).map(row => ({ title: row.title, value: storedDecimal(row.value) }));
+    const manual = (data.manualExpenses ?? order.expenses.filter(row => row.source === 'MANUAL'))
+      .map(row => ({ title: row.title, value: storedDecimal(row.value), charged: row.charged ?? false, productId: row.productId ?? null }));
+    requireExpenseProducts(manual, order.items.map(item => item.productId));
+    // The stock pieces' part of each product's own expenses moves their frozen cost, which only reaches the sale.
+    const stockBefore = stockExpenses(order.expenses, order.items);
+    const stockAfter = stockExpenses(manual, order.items);
+    const stockUnitCosts = new Map(order.items.filter(item => item.fromStock.gt(0)).map(item => {
+      const difference = (stockAfter.get(item.productId) ?? new Prisma.Decimal(0)).minus(stockBefore.get(item.productId) ?? 0);
+      return [item.productId, difference.eq(0) ? item.stockUnitCost : (item.stockUnitCost ?? new Prisma.Decimal(0)).plus(difference.div(item.fromStock)).toDecimalPlaces(12)];
+    }));
 
     const items = order.items.map(item => {
       const typed = data.items.find(row => row.productId === item.productId);
       const lost = typed?.lost === undefined ? item.lost! : storedDecimal(typed.lost);
-      if (lost.gt(item.planned)) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
-      return { productId: item.productId, planned: item.planned, lost };
+      if (lost.gt(madePieces(item))) throw new BadRequestException('A perda de ' + item.product.sku + ' passa da quantidade da ordem.');
+      const lines = order.slots.flatMap(slot => slot.items.filter(line => line.productId === item.productId).map(line => ({ slot, line })));
+      const block = lossChangeBlock({
+        sku: item.product.sku, before: item.lost!, after: lost,
+        reprinted: sumValues(lines.filter(({ slot }) => slot.replacesId).map(({ line }) => line.quantity)),
+        reused: sumValues(lines.filter(({ line }) => line.reuseProductId).map(({ line }) => line.lost ?? new Prisma.Decimal(0))),
+      });
+      if (block) throw new BadRequestException(block);
+      return { productId: item.productId, planned: madePieces(item), lost };
     });
     const costingRows = (cost: (row: LoadedOrder['items'][number]['consumption'][number]) => Prisma.Decimal | null) => order.items.flatMap(item => item.consumption.map(row => ({
       productId: row.productId, inputId: row.inputId, planned: row.planned, familyId: row.input.unit.familyId, unitCost: cost(row),
     })));
     const recomputed = productionCosting({
       items, used, machineCost, absorbLoss, rows: costingRows(row => unitCosts.get(row.inputId) ?? null),
-      expenses: [...inputExpenses.map(row => ({ inputId: row.inputId, value: row.value })), ...manual.map(row => ({ inputId: null, value: row.value }))],
+      expenses: [...inputExpenses.map(row => ({ inputId: row.inputId, value: row.value })), ...orderExpenses(order, manual)],
     });
     const costing = order.slots.length > 1 ? platesKept(order, inputs, recomputed, costingRows) : recomputed;
 
@@ -253,20 +283,21 @@ export class ProductionCorrectionService {
     const feePercent = data.feePercent ?? (data.feePercent === null || changedMethod ? method?.feePercent : order.feePercent) ?? new Prisma.Decimal(0);
     const sale = order.sale ? null : orderSale(costing.items.map(item => ({
       quantity: soldPieces(item.good, order.items.find(row => row.productId === item.productId)!), salePrice: salePrices.get(item.productId) ?? null,
-    })), discountPercent, feePercent);
+    })), discountPercent, feePercent, chargedValue(manual));
 
     const after: Snapshot = snapshotOf({
       ...order, printer: { ...order.printer, ...printer }, printerId: printer.id, printMinutes, absorbLoss, powerWatts, energyRate, hourlyCost, machineCost,
       expenseCost: costing.expenseCost, totalCost: costing.totalCost, lossCost: costing.lossCost, discountPercent, paymentName, feePercent,
       saleTotal: sale?.total ?? null, saleNet: sale?.net ?? null,
       expenses: [
-        ...inputExpenses.map(row => ({ ...row, id: '', orderId: order.id, source: 'INPUT' as const })),
+        ...inputExpenses.map(row => ({ ...row, id: '', orderId: order.id, source: 'INPUT' as const, charged: false, productId: null })),
         ...manual.map(row => ({ ...row, id: '', orderId: order.id, source: 'MANUAL' as const, inputId: null, edited: true })),
       ],
       items: order.items.map(item => {
         const costed = costing.items.find(row => row.productId === item.productId)!;
         return {
           ...item, good: costed.good, lost: costed.lost, unitCost: costed.unitCost, salePrice: salePrices.get(item.productId) ?? null,
+          stockUnitCost: stockUnitCosts.get(item.productId) ?? item.stockUnitCost,
           consumption: item.consumption.map(row => ({ ...row, used: shares.get(row.productId + '|' + row.inputId)! })),
         };
       }),
@@ -277,7 +308,7 @@ export class ProductionCorrectionService {
     const costIssued = sumValues([...impacts.values()].map(row => row.issued));
     return {
       inputs, products, state, moves, shares, unitCosts, printer, printMinutes, absorbLoss, powerWatts, hourlyCost, energyRate, machineCost, inputExpenses, manual,
-      costing, averages, salePrices, discountPercent, paymentMethodId, paymentName, feePercent, sale, before, after, costInStock, costIssued,
+      costing, averages, salePrices, stockUnitCosts, discountPercent, paymentMethodId, paymentName, feePercent, sale, before, after, costInStock, costIssued,
     };
   }
 
@@ -356,6 +387,7 @@ export class ProductionCorrectionService {
           data: {
             good: item.good, lost: item.lost, unitCost: item.unitCost, totalCost: item.totalCost, lossCost: item.lossCost, expenseCost: item.expenseCost,
             salePrice: plan.salePrices.get(item.productId) ?? null,
+            ...(plan.stockUnitCosts.has(item.productId) ? { stockUnitCost: plan.stockUnitCosts.get(item.productId) } : {}),
           },
         });
       }

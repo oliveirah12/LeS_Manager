@@ -6,6 +6,22 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.16.0',
+    date: '2026-12-22',
+    title: 'Fluxo completo do produto à venda, com clientes e placas por produto',
+    changes: [
+      'Novo cadastro de clientes em Cadastros, com CPF ou CNPJ e endereço. Em orçamentos, ordens e vendas, escolha um cliente cadastrado ou digite um cliente avulso na hora.',
+      'O produto ganhou vários links de referência e fotos adicionais além da imagem principal. Na ficha técnica, a quantidade de cada insumo agora é opcional e só serve de sugestão para as placas.',
+      'No orçamento, cada produto tem as suas placas, com impressora, tempo, percentual de perdas e consumo de filamento digitado. O sistema calcula o filamento, as perdas, a energia e a depreciação de cada placa.',
+      'As peças do estoque e as produzidas têm preços próprios no orçamento. Insumos extras, embalagens e despesas entram no custo de cada produto. O cliente vê só o produto, a quantidade, o preço unitário e o total.',
+      'As despesas gerais do pedido podem ser cobradas do cliente, como o frete, e o orçamento ganhou as condições de pagamento e o status Cancelado.',
+      'O calendário do orçamento só mostra as placas das ordens de produção, como apoio para estimar o prazo.',
+      'Na ordem, as placas chegam pendentes. Você agenda cada uma, digita a hora real de início e de término e informa as peças produzidas, aprovadas e perdidas.',
+      'As peças perdidas podem ser descartadas, registradas como reaproveitadas ou lançadas no estoque de outro produto. Quando faltam peças, a ordem já abre uma nova placa para refazê-las. Se não for preciso refazer, desmarque essa opção ou exclua a placa pendente.',
+      'A venda guarda os dados completos do cliente, as despesas cobradas e as condições de pagamento, e gera um documento com os dados para emitir a nota fiscal.',
+    ],
+  },
+  {
     version: '0.15.0',
     date: '2026-12-19',
     title: 'Vendas, contas a receber e conciliação com as parcelas',

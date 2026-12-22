@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { orderSale, saleResult } from '../production/sale';
+import { orderSale, SaleLine, saleResult } from '../production/sale';
 import { sumValues } from '../stock/cost';
 
 /** What the values and the cost of a sale need. The panel's full sale has all of it, and the period totals read only this. */
@@ -8,6 +8,7 @@ export const costSelect = {
   productionOrder: { select: { status: true, items: { select: { productId: true, good: true, fromStock: true, totalCost: true, stockUnitCost: true } } } },
   items: { select: { productId: true, quantity: true, salePrice: true, unitCost: true, product: { select: { currentCost: true } } } },
   kits: { select: { quantity: true, salePrice: true, components: { select: { quantity: true, unitCost: true, product: { select: { currentCost: true } } } } } },
+  charges: { select: { value: true } },
 } as const;
 export type CostedSale = Prisma.SaleGetPayload<{ select: typeof costSelect }>;
 const zero = new Prisma.Decimal(0);
@@ -15,7 +16,16 @@ const zero = new Prisma.Decimal(0);
 /** A draft follows the payment method; concluding freezes the fee in the sale. */
 export const saleFee = (sale: Pick<CostedSale, 'feePercent' | 'paymentMethod'>) => sale.feePercent ?? sale.paymentMethod?.feePercent ?? zero;
 export const orderOpen = (sale: { productionOrder: { status: string } | null }) => sale.productionOrder?.status === 'PLANNED' || sale.productionOrder?.status === 'PRINTING';
-export const saleValues = (sale: CostedSale) => orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!;
+/**
+ * Commercial values of a sale. The discount applies only to the items, the charges, such as freight, are added after it,
+ * and the fee of the payment method falls on the whole total. Charges never enter the cost.
+ */
+export function chargedSale(lines: SaleLine[], discountPercent: Prisma.Decimal, feePercent: Prisma.Decimal, charges: { value: Prisma.Decimal }[]) {
+  const { charges: chargesTotal, ...values } = orderSale(lines, discountPercent, feePercent, sumValues(charges.map(charge => charge.value)).toDecimalPlaces(12))!;
+  return { ...values, chargesTotal };
+}
+export const saleValues = (sale: Pick<CostedSale, 'items' | 'kits' | 'charges' | 'discountPercent' | 'feePercent' | 'paymentMethod'>) =>
+  chargedSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale), sale.charges);
 
 /** What one piece cost the order that made it, its losses and the pieces it took from stock included. Null for other products. */
 function madeCost(sale: CostedSale, productId: string) {

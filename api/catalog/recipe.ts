@@ -12,11 +12,14 @@ import { inBase, productInclude } from './catalog';
 import { colorKey, colorLabel, colorLabelSelect, colorMembers, colorOptions, ensureColorInput } from './colors';
 import { currentEnergyRate, printMinutesField } from './pricing';
 
+/** Blank or left out means no quantity. */
+const optionalAmount = z.preprocess(value => typeof value === 'string' && !value.trim() ? null : value, positive.nullable()).default(null);
 export const recipeFields = z.object({
   wastePercent: nonnegative.refine(value => value.lte(100) && value.decimalPlaces() <= 2, 'Informe a perda entre 0 e 100, com até 2 casas'),
-  inputs: z.array(z.object({ inputId: idField, unitId: idField, quantity: positive })).max(100),
+  /** The quantity per piece is optional: it only suggests the consumption typed on each plate. */
+  inputs: z.array(z.object({ inputId: idField, unitId: idField, quantity: optionalAmount })).max(100),
   /** Lines that accept any brand of a color. Clients that do not send them keep none. */
-  colorInputs: z.array(z.object({ typeId: idField, groupId: idField.nullable(), colorId: idField, unitId: idField, quantity: positive })).max(50).default([]),
+  colorInputs: z.array(z.object({ typeId: idField, groupId: idField.nullable(), colorId: idField, unitId: idField, quantity: optionalAmount })).max(50).default([]),
   printMinutes: printMinutesField.nullable().default(null),
   printerId: idField.nullable().default(null),
 });
@@ -26,10 +29,11 @@ const recipeAudit = {
   colorRecipe: { select: { quantity: true, colorInput: { select: colorLabelSelect } } },
 } as const;
 type AuditedRecipe = Prisma.ProductGetPayload<{ select: typeof recipeAudit }>;
+const amountLabel = (quantity: Prisma.Decimal | null) => quantity === null ? ' (sem quantidade)' : ' × ' + quantity.toFixed();
 const recipeValues = (product: AuditedRecipe) => ({
   'Perda (%)': product.wastePercent.toFixed(),
-  Insumos: product.recipe.map(item => item.input.sku + ' × ' + item.quantity.toFixed()).sort(),
-  'Insumos por cor': product.colorRecipe.map(item => colorLabel(item.colorInput) + ' × ' + item.quantity.toFixed()).sort(),
+  Insumos: product.recipe.map(item => item.input.sku + amountLabel(item.quantity)).sort(),
+  'Insumos por cor': product.colorRecipe.map(item => colorLabel(item.colorInput) + amountLabel(item.quantity)).sort(),
   'Tempo por peça (min)': product.printMinutes?.toFixed() ?? null, Impressora: product.printer?.name ?? null,
 });
 
@@ -124,7 +128,7 @@ export async function applyRecipe(tx: Prisma.TransactionClient, id: string, data
     if (!input || !unit) throw new NotFoundException('Insumo ou unidade não encontrado.');
     if (!input.type.isInput) throw new BadRequestException(input.sku + ' não é de um tipo usado como insumo.');
     if (!input.active) throw new BadRequestException('Insumo inativo: ' + input.sku + '.');
-    return { inputId: input.id, quantity: inBase(unit, input.unit.familyId, item.quantity) };
+    return { inputId: input.id, quantity: item.quantity && inBase(unit, input.unit.familyId, item.quantity) };
   });
   const colorRows = await colorLines(tx, data.colorInputs);
   // Today's brands of each color count as inputs, so a product can neither fill its own color nor reach itself through one.
@@ -163,7 +167,7 @@ async function colorLines(tx: Prisma.TransactionClient, lines: Recipe['colorInpu
     if (!type || !color || group === undefined || !unit) throw new NotFoundException('Tipo, grupo, cor ou unidade não encontrado.');
     if (!type.isInput) throw new BadRequestException('O tipo ' + type.name + ' não é usado como insumo.');
     const saved = await ensureColorInput(tx, { typeId: type.id, groupId: group?.id ?? null, colorId: color.id, familyId: unit.familyId });
-    rows.push({ color: saved, quantity: inBase(unit, saved.familyId, line.quantity) });
+    rows.push({ color: saved, quantity: line.quantity && inBase(unit, saved.familyId, line.quantity) });
   }
   return rows;
 }

@@ -93,7 +93,7 @@ test('an edited order takes its quantities to the draft, and a concluded sale re
 
 const { saleTotals } = require('../dist/api/sales/cost.js');
 const soldFor = (price, unitCost, extra = {}) => ({
-  status: 'DONE', deliveredAt: new Date(), discountPercent: d(10), feePercent: d(5), paymentMethod: null, productionOrder: null, kits: [],
+  status: 'DONE', deliveredAt: new Date(), discountPercent: d(10), feePercent: d(5), paymentMethod: null, productionOrder: null, kits: [], charges: [],
   items: [{ productId: 'p', quantity: d(2), salePrice: d(price), unitCost: unitCost && d(unitCost), product: { currentCost: d(99) } }], ...extra,
 });
 
@@ -106,6 +106,15 @@ test('the period adds up the sales, and the profit leaves out the ones without a
   assert.equal('result' in saleTotals([soldFor(50, 10)], false), false);
   const empty = saleTotals([], true);
   assert.deepEqual([empty.average, empty.result.marginPercent, empty.total.toFixed()], [null, null, '0']);
+});
+
+test('charges add to the total after the discount, pay the fee and never enter the cost', () => {
+  // 2 × 50 = 100, less 10% = 90, plus 15 of freight = 105. The fee of 5% falls on the whole 105.
+  const totals = saleTotals([soldFor(50, 10, { charges: [{ value: d(15) }] })], true);
+  assert.deepEqual([totals.total.toFixed(), totals.net.toFixed(), totals.result.cost.toFixed()], ['105', '99.75', '20']);
+  const { chargedSale } = require('../dist/api/sales/cost.js');
+  const sale = chargedSale([{ quantity: d(1), salePrice: d(10) }], d(50), d(0), [{ value: d(2.5) }, { value: d(0.5) }]);
+  assert.deepEqual([sale.gross, sale.discount, sale.chargesTotal, sale.total, sale.fee].map(value => value.toFixed()), ['10', '5', '3', '8', '0']);
 });
 
 test('a sale made to order costs what its order cost, with the losses and the pieces from stock', () => {

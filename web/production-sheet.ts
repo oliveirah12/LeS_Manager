@@ -28,7 +28,7 @@ export function productionSheet(order: SheetOrder, statusName: string, now = new
     heading: 'Impressora e horários',
     fields: [
       ['Impressora', order.printer.name], ['Tempo estimado', duration(order.estimatedMinutes)],
-      ['Início previsto', when(order.plannedStart)], ['Término previsto', when(order.expectedEnd)],
+      ['Início previsto', order.plannedStart ? when(order.plannedStart) : 'A agendar'], ['Término previsto', order.expectedEnd ? when(order.expectedEnd) : '—'],
       ...(order.startedAt ? [['Início real', when(order.startedAt)] as [string, string]] : []),
       ...(order.finishedAt ? [['Encerrada em', when(order.finishedAt)] as [string, string]] : []),
     ],

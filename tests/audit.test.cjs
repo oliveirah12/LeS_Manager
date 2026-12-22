@@ -24,6 +24,7 @@ const controllers = [
   require('../dist/api/purchases/documents.js').PurchaseDocumentSearchController,
   require('../dist/api/purchases/purchases.js').PurchaseController,
   require('../dist/api/purchases/suppliers.js').SupplierController,
+  require('../dist/api/customers/customers.js').CustomerController,
   require('../dist/api/quotes/quotes.js').QuoteController,
   require('../dist/api/sales/sales.js').SaleController,
   require('../dist/api/receivables/receivables.js').ReceivableController,
@@ -71,9 +72,9 @@ test('production routes require the production permission', () => {
 test('quote routes read with quotes:view, write with quotes:operate, and drafting an order also needs production:operate', () => {
   const controller = require('../dist/api/quotes/quotes.js').QuoteController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 12);
+  assert.equal(routes.length, 13);
   const labels = {
-    create: 'Criar orçamento', update: 'Editar orçamento', send: 'Enviar orçamento', reject: 'Recusar orçamento', approve: 'Aprovar orçamento', remove: 'Excluir orçamento',
+    create: 'Criar orçamento', update: 'Editar orçamento', send: 'Enviar orçamento', reject: 'Recusar orçamento', approve: 'Aprovar orçamento', remove: 'Excluir orçamento', cancel: 'Cancelar orçamento',
   };
   for (const name of routes) {
     const handler = controller.prototype[name];
@@ -134,7 +135,7 @@ test('correcting a finished order needs its own permission, which nothing else g
 test('product file routes read with catalog:view and write with catalog:operate', () => {
   const controller = require('../dist/api/files/files.js').ProductFilesController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);
-  assert.equal(routes.length, 4);
+  assert.equal(routes.length, 5);
   for (const name of routes) {
     const handler = controller.prototype[name];
     const reads = Reflect.getMetadata(METHOD_METADATA, handler) === RequestMethod.GET;
@@ -167,6 +168,24 @@ test('supplier routes read with registrations:view and write with registrations:
     assert.deepEqual(Reflect.getMetadata('permissions', handler), [reads ? 'registrations:view' : 'registrations:operate'], name);
     if (!reads) assert.equal(typeof Reflect.getMetadata(AUDIT, handler), 'string', name);
   }
+});
+
+test('customer routes write with registrations:operate, and the picker reads with any screen that fills a customer', () => {
+  const { CustomerController } = require('../dist/api/customers/customers.js');
+  for (const name of ['create', 'update', 'remove']) {
+    assert.deepEqual(Reflect.getMetadata('permissions', CustomerController.prototype[name]), ['registrations:operate'], name);
+    assert.equal(typeof Reflect.getMetadata(AUDIT, CustomerController.prototype[name]), 'string', name);
+  }
+  assert.deepEqual(Reflect.getMetadata('permissions', CustomerController.prototype.register), ['registrations:view']);
+  const controller = new CustomerController({ search: async search => ['found', search], get: async id => ['one', id] });
+  const as = (...permissions) => ({ identity: { permissions } });
+  const id = '00000000-0000-4000-8000-000000000001';
+  for (const permission of ['quotes:view', 'sales:view', 'production:view', 'registrations:view', 'sales:operate', 'admin']) {
+    assert.doesNotThrow(() => controller.search(as(permission), { search: 'Ana' }), permission);
+    assert.doesNotThrow(() => controller.get(as(permission), id), permission);
+  }
+  assert.throws(() => controller.search(as('stock:view', 'purchases:operate'), {}), { status: 403 });
+  assert.throws(() => controller.get(as('catalog:view'), id), { status: 403 });
 });
 
 test('payment method routes read with registrations:view and write with registrations:operate', () => {

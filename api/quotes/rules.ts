@@ -1,18 +1,26 @@
-export type QuoteStatus = 'DRAFT' | 'SENT' | 'APPROVED' | 'REJECTED';
-export const quoteStatusNames: Record<QuoteStatus, string> = { DRAFT: 'Rascunho', SENT: 'Enviado', APPROVED: 'Aprovado', REJECTED: 'Recusado' };
+import { Prisma } from '@prisma/client';
 
-/** Where each action is allowed. An approved quote is locked, and only a rejected one may be deleted. */
+export type QuoteStatus = 'DRAFT' | 'SENT' | 'APPROVED' | 'REJECTED' | 'CANCELED';
+export const quoteStatusNames: Record<QuoteStatus, string> = {
+  DRAFT: 'Em elaboração', SENT: 'Enviado', APPROVED: 'Aprovado', REJECTED: 'Recusado', CANCELED: 'Cancelado',
+};
+
+/**
+ * Where each action is allowed. An approved quote is locked: its order or sale is what gets canceled. Only a rejected or
+ * canceled quote may be deleted.
+ */
 const allowed = {
-  edit: ['DRAFT', 'SENT'], send: ['DRAFT'], approve: ['DRAFT', 'SENT'], reject: ['DRAFT', 'SENT'], delete: ['REJECTED'],
+  edit: ['DRAFT', 'SENT'], send: ['DRAFT'], approve: ['DRAFT', 'SENT'], reject: ['DRAFT', 'SENT'], cancel: ['DRAFT', 'SENT'], delete: ['REJECTED', 'CANCELED'],
 } as const satisfies Record<string, readonly QuoteStatus[]>;
 export type QuoteAction = keyof typeof allowed;
 
 const refusals: Record<QuoteAction, string> = {
-  edit: 'Só um orçamento em rascunho ou enviado pode ser editado.',
-  send: 'Só um orçamento em rascunho pode ser enviado.',
-  approve: 'Só um orçamento em rascunho ou enviado pode ser aprovado.',
-  reject: 'Só um orçamento em rascunho ou enviado pode ser recusado.',
-  delete: 'Só um orçamento recusado pode ser excluído.',
+  edit: 'Só um orçamento em elaboração ou enviado pode ser editado.',
+  send: 'Só um orçamento em elaboração pode ser enviado.',
+  approve: 'Só um orçamento em elaboração ou enviado pode ser aprovado.',
+  reject: 'Só um orçamento em elaboração ou enviado pode ser recusado.',
+  cancel: 'Só um orçamento em elaboração ou enviado pode ser cancelado. Um aprovado se cancela pela ordem ou pela venda.',
+  delete: 'Só um orçamento recusado ou cancelado pode ser excluído.',
 };
 
 /** Why the action is refused in this situation, or null when it is allowed. */
@@ -29,3 +37,12 @@ export function addDays(day: string, days: number) {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+
+type PricedLine = { quantity: Prisma.Decimal; fromStock: Prisma.Decimal; salePrice: Prisma.Decimal; stockPrice: Prisma.Decimal | null };
+
+/** What the customer pays for a line: the pieces from stock at their own price, empty following the price of the produced ones. */
+export const lineTotal = (item: PricedLine) =>
+  item.fromStock.times(item.stockPrice ?? item.salePrice).plus(item.quantity.minus(item.fromStock).times(item.salePrice)).toDecimalPlaces(12);
+
+/** The only price the customer sees: the line's total over its quantity. */
+export const consolidatedPrice = (item: PricedLine) => item.quantity.gt(0) ? lineTotal(item).div(item.quantity).toDecimalPlaces(12) : item.salePrice;

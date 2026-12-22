@@ -3,12 +3,17 @@ import { Plus, Trash2 } from 'lucide-react';
 import { type LinkedCost, PricingBase, PricingDraft, pricingBlock, pricingDraft, PricingFields, pricingPayload, PricingView } from './pricing';
 import { ProductFiles } from './product-files';
 import { ProductImageField } from './product-image';
+import { ProductPhotos } from './product-photos';
 import { recipeCost, RecipeDraft, recipeDraft, RecipeFields, recipePath, recipePayload, RecipeView } from './recipe';
 import { referenceKinds, RegistrationData } from './registrations';
-import { api, Field, fields, FoldableBlock, Form, FormBlock, Loading, message, Product, Select, unitOptions, useClosePanel, useData } from './ui';
+import { api, Field, fields, FoldableBlock, Form, FormBlock, Loading, message, Product, type ProductLink, Select, unitOptions, useClosePanel, useData } from './ui';
 
 export type MeasureRow = { key: number; name: string; value: string; unit: string };
 export const measureRows = (product?: Product | null): MeasureRow[] => (product?.measures ?? []).map((row, key) => ({ ...row, key }));
+export type LinkRow = { key: number; label: string; url: string };
+export const linkRows = (product?: Product | null): LinkRow[] => (product?.links ?? []).map((row, key) => ({ key, label: row.label ?? '', url: row.url }));
+/** The links to send, in the order shown. A blank label is stored as none. */
+export const linksPayload = (rows: LinkRow[]): ProductLink[] => rows.map(row => ({ label: row.label.trim() || null, url: row.url.trim() }));
 
 /** Technical part of the product payload. An empty field clears the stored value. */
 export function technicalPayload(input: Record<string, string>, rows: MeasureRow[]) {
@@ -28,9 +33,28 @@ export const technicalValues = (product?: Product | null): Technical => ({
 });
 
 /** What the folded block holds. Empty when there is nothing. */
-export function technicalSummary(technical: Technical, rows: number) {
+export function technicalSummary(technical: Technical, rows: number, links = 0) {
   const measures = dimensionNames.filter(name => technical[name].trim()).length + rows;
-  return [measures && (measures === 1 ? '1 medida' : measures + ' medidas'), technical.purchaseUrl.trim() && 'com link de compra'].filter(Boolean).join(' · ');
+  return [measures && (measures === 1 ? '1 medida' : measures + ' medidas'), technical.purchaseUrl.trim() && 'com link de compra',
+    links && (links === 1 ? '1 link' : links + ' links')].filter(Boolean).join(' · ');
+}
+
+/** Reference links, such as the model's page or a tutorial. Each one may have a label. */
+export function LinkFields({ rows, setRows }: { rows: LinkRow[]; setRows: (update: (rows: LinkRow[]) => LinkRow[]) => void }) {
+  const change = (key: number, values: Partial<LinkRow>) => setRows(items => items.map(item => item.key === key ? { ...item, ...values } : item));
+  return <>
+    {rows.map((row, index) => <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) auto' }} key={row.key}>
+      <label>Descrição<input aria-label={'Descrição do link ' + (index + 1)} maxLength={80} placeholder="Ex.: Modelo original" value={row.label}
+        onChange={event => change(row.key, { label: event.target.value })} /></label>
+      <label>Endereço<input aria-label={'Endereço do link ' + (index + 1)} type="url" required placeholder="https://" value={row.url}
+        onChange={event => change(row.key, { url: event.target.value })} /></label>
+      <button type="button" className="icon-button" aria-label={'Remover link ' + (index + 1)}
+        onClick={() => setRows(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
+    </div>)}
+    {rows.length < 20 && <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }}
+      onClick={() => setRows(items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, label: '', url: '' }])}>
+      <Plus size={16} aria-hidden="true" />Adicionar link</button>}
+  </>;
 }
 
 export function TechnicalFields({ technical, change, rows, setRows }: {
@@ -64,6 +88,8 @@ export function ProductForm({ data, product, editStock, save, changed }: {
   data: RegistrationData; product: Product | null; editStock: boolean; save: (body: unknown) => Promise<void>; changed: () => Promise<void>;
 }) {
   const [measures, setMeasures] = useState(() => measureRows(product));
+  const [links, setLinks] = useState(() => linkRows(product));
+  const [photos, setPhotos] = useState<File[]>([]);
   const [technical, setTechnical] = useState(() => technicalValues(product));
   const [typeId, setTypeId] = useState(product?.typeId ?? data.productTypes.find(type => type.isDefault)?.id ?? '');
   const [unitId, setUnitId] = useState(product?.unit.id ?? '');
@@ -95,14 +121,16 @@ export function ProductForm({ data, product, editStock, save, changed }: {
   const base: PricingBase = estimate && recipe && recipeView.data ? {
     symbol, source: 'RECIPE', materialCost: estimate.material.toFixed(6), partialCost: estimate.partial, machineCost: estimate.machine?.toFixed(6) ?? null,
     printMinutes: recipe.draft.minutes || null, printer: recipeView.data.printers.find(printer => printer.id === recipe.draft.printerId) ?? null,
-    baseCost: (estimate.material + (estimate.machine ?? 0)).toFixed(6),
+    baseCost: estimate.missing ? null : (estimate.material + (estimate.machine ?? 0)).toFixed(6), noEstimate: estimate.missing,
   } : {
     symbol, source: 'AVERAGE', materialCost: null, partialCost: false, machineCost: null, printMinutes: null, printer: null,
     baseCost: saved?.source === 'AVERAGE' ? saved.baseCost : null,
   };
 
   const fileCount = (product?.fileCount ?? 0) + files.length;
-  const attachments = [(image || product?.imageFileId) && 'Com imagem', fileCount && (fileCount === 1 ? '1 arquivo' : fileCount + ' arquivos')].filter(Boolean).join(' · ');
+  const photoCount = (product?.photoCount ?? 0) + photos.length;
+  const attachments = [(image || product?.imageFileId) && 'Com imagem', photoCount && (photoCount === 1 ? '1 foto' : photoCount + ' fotos'),
+    fileCount && (fileCount === 1 ? '1 arquivo' : fileCount + ' arquivos')].filter(Boolean).join(' · ');
 
   async function upload(kind: 'image' | 'file', file: File) {
     const known = sent.current.get(file);
@@ -122,11 +150,14 @@ export function ProductForm({ data, product, editStock, save, changed }: {
     const imageFileId = image ? await upload('image', image) : undefined;
     const fileIds: string[] = [];
     for (const file of files) fileIds.push(await upload('file', file));
+    // Photos go up as images, so they pass the same checks as the main one.
+    const photoIds: string[] = [];
+    for (const photo of photos) photoIds.push(await upload('image', photo));
     await save({
       sku: input.sku, name: input.name, typeId: input.typeId, unitId: input.unitId,
       ...Object.fromEntries(referenceKinds.map(kind => [kind.field, input[kind.field] || null])),
-      ...technicalPayload(input, measures),
-      ...(imageFileId ? { imageFileId } : {}), ...(fileIds.length ? { fileIds } : {}),
+      ...technicalPayload(input, measures), links: linksPayload(links),
+      ...(imageFileId ? { imageFileId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(photoIds.length ? { photoIds } : {}),
       ...(manufactured && recipe?.changed ? { recipe: recipePayload(recipe.draft) } : {}),
       ...(commercial ? { commercial: pricingPayload(commercial) } : {}),
     });
@@ -150,21 +181,23 @@ export function ProductForm({ data, product, editStock, save, changed }: {
           defaultValue={product?.[kind.field] ?? undefined} options={data.references.filter(item => item.kind === kind.id)} />)}
       </div>
     </FormBlock>
-    <FoldableBlock title="Medidas e link de compra" filled={Boolean(technicalSummary(technical, measures.length))}
-      summary={technicalSummary(technical, measures.length) || 'Nada informado'}>
-      <TechnicalFields technical={technical} change={values => setTechnical(current => ({ ...current, ...values }))} rows={measures} setRows={setMeasures} />
-    </FoldableBlock>
-    <FoldableBlock title="Imagem e arquivos" filled={Boolean(attachments)} summary={attachments || 'Nenhum anexo'}>
-      <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
-      <ProductFiles productId={product?.id} edit={{ files, change: setFiles, changed }} />
-    </FoldableBlock>
-
     {manufactured && <FormBlock title="Ficha técnica">
       {message(recipeView.error)}
       {!recipeView.data || !recipe ? recipeView.loading && <Loading label="Carregando ficha técnica…" />
         : <RecipeFields view={recipeView.data} draft={recipe.draft} units={data.units} symbol={symbol} name={product?.name ?? ''}
           change={update => setRecipe(current => current && { draft: update(current.draft), changed: true })} />}
     </FormBlock>}
+    <FoldableBlock title="Medidas e links" filled={Boolean(technicalSummary(technical, measures.length, links.length))}
+      summary={technicalSummary(technical, measures.length, links.length) || 'Nada informado'}>
+      <TechnicalFields technical={technical} change={values => setTechnical(current => ({ ...current, ...values }))} rows={measures} setRows={setMeasures} />
+      <h3>Links</h3>
+      <LinkFields rows={links} setRows={setLinks} />
+    </FoldableBlock>
+    <FoldableBlock title="Imagens e arquivos" filled={Boolean(attachments)} summary={attachments || 'Nenhum anexo'}>
+      <ProductImageField product={product ?? undefined} name={product?.name ?? ''} pending={image} choose={setImage} changed={changed} />
+      <ProductPhotos productId={product?.id} name={product?.name ?? ''} edit={{ photos, change: setPhotos, changed }} />
+      <ProductFiles productId={product?.id} edit={{ files, change: setFiles, changed }} />
+    </FoldableBlock>
 
     {editStock && <FormBlock title="Formação de preço">
       {message(pricingView.error)}

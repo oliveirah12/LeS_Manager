@@ -44,7 +44,7 @@ test('the stock view reads products through an explicit field list', async () =>
   const capture = (name, rows = []) => async args => { queries[name] = args; return rows; };
   const db = {
     product: { findMany: capture('product', [row]) }, kit: { findMany: capture('kit') },
-    productionConsumption: { groupBy: async () => [] }, productionSlotItem: { groupBy: async () => [], findMany: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
+    productionConsumption: { findMany: async () => [] }, productionSlotItem: { groupBy: async () => [], findMany: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] }, productionSettings: { findUniqueOrThrow: async () => ({ energyRate: d(0) }) },
   };
   const view = await new CatalogService(db).stockView();
   const componentQuery = queries.kit.include.components.include.product;
@@ -64,7 +64,7 @@ function service(usage, unitFamily = 'mass') {
   const calls = [];
   const record = name => async args => { calls.push(name); return args; };
   const stored = {
-    sku: 'P-1', name: 'Produto', type: { name: 'Produto normal' }, unitId: 'g', unit: { symbol: 'g', familyId: 'mass' }, group: null, brand: null, color: null, department: null, purchaseUrl: null, measures: [], _count: usage,
+    sku: 'P-1', name: 'Produto', type: { name: 'Produto normal' }, unitId: 'g', unit: { symbol: 'g', familyId: 'mass' }, group: null, brand: null, color: null, department: null, purchaseUrl: null, measures: [], links: [], _count: usage,
   };
   const tx = {
     reference: { findMany: async () => [] },

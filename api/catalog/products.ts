@@ -14,6 +14,8 @@ import { applyRecipe, recipeFields } from './recipe';
 const productParts = {
   imageFileId: idField.optional(),
   fileIds: z.array(idField).max(20).refine(ids => new Set(ids).size === ids.length, 'Envie cada arquivo apenas uma vez.').optional(),
+  /** Extra photos shown with the main image. They go up as pending images, like the main one. */
+  photoIds: z.array(idField).max(20).refine(ids => new Set(ids).size === ids.length, 'Envie cada foto apenas uma vez.').optional(),
   commercial: stockSettingsFields.optional(),
   recipe: recipeFields.optional(),
 };
@@ -27,19 +29,19 @@ export class ProductService {
 
   /** Registry, files, recipe and price share one transaction: if any part fails, nothing is saved. */
   create(data: z.infer<typeof productCreate>, authorId: string) {
-    const { imageFileId, fileIds, commercial, recipe, ...fields } = data;
+    const { imageFileId, fileIds, photoIds, commercial, recipe, ...fields } = data;
     return serial(this.db, async tx => {
       const { id } = await this.catalog.createProduct(tx, fields);
-      await this.saveParts(tx, id, { imageFileId, fileIds, commercial, recipe }, authorId, true);
+      await this.saveParts(tx, id, { imageFileId, fileIds, photoIds, commercial, recipe }, authorId, true);
       return tx.product.findUniqueOrThrow({ where: { id }, select: catalogProduct });
     });
   }
 
   async update(id: string, data: z.infer<typeof productChange>, authorId: string) {
-    const { imageFileId, fileIds, commercial, recipe, ...fields } = data;
+    const { imageFileId, fileIds, photoIds, commercial, recipe, ...fields } = data;
     const { product, replaced } = await serial(this.db, async tx => {
       await this.catalog.updateProduct(tx, id, fields);
-      const replaced = await this.saveParts(tx, id, { imageFileId, fileIds, commercial, recipe }, authorId, false);
+      const replaced = await this.saveParts(tx, id, { imageFileId, fileIds, photoIds, commercial, recipe }, authorId, false);
       return { product: await tx.product.findUniqueOrThrow({ where: { id }, select: catalogProduct }), replaced };
     });
     // The replaced image leaves the disk only after the commit, as in the image route.
@@ -59,6 +61,10 @@ export class ProductService {
     if (parts.fileIds?.length) {
       const files = await this.files.linkProductFiles(tx, id, parts.fileIds, authorId);
       audit({ Arquivos: files.before }, { Arquivos: files.after });
+    }
+    if (parts.photoIds?.length) {
+      const photos = await this.files.linkProductPhotos(tx, id, parts.photoIds, authorId);
+      audit({ Fotos: photos.before }, { Fotos: photos.after });
     }
     if (parts.recipe) {
       const recipe = await applyRecipe(tx, id, parts.recipe);
