@@ -6,6 +6,18 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.18.0',
+    date: '2026-12-22',
+    title: 'Correção de compras que não podem mais ser estornadas',
+    changes: [
+      'Quando o estorno de uma compra fica indisponível, por exemplo porque o produto já foi usado depois dela, aparece o botão Corrigir. Ele abre a compra preenchida para trocar o produto, a quantidade, os valores ou os custos adicionais.',
+      'Antes de confirmar, a prévia mostra o que muda na compra e as entradas e saídas que vão compensar o estoque. Quem vê o estoque também vê como fica o custo médio de cada produto.',
+      'Um produto lançado por engano sai do estoque e volta ao custo médio que tinha antes da compra, na parte que ainda está em saldo. O produto certo entra pelo custo da compra.',
+      'Cada correção pede um motivo e fica no histórico da compra e na auditoria. Uma compra corrigida não pode mais ser estornada: novos ajustes vão por outra correção.',
+      'Corrigir compras é uma permissão própria, que não vem junto com Operar compras. Só o administrador tem por padrão, e ela pode ser dada a outros perfis em Acessos.',
+    ],
+  },
+  {
     version: '0.17.0',
     date: '2026-12-22',
     title: 'Visual renovado e novo painel inicial',
