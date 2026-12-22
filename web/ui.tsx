@@ -1,6 +1,6 @@
 import { createContext, FormEvent, KeyboardEvent, ReactNode, RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, type LucideIcon, Search, SlidersHorizontal, X } from 'lucide-react';
 import { nextSort, sortRows, SortState, SortValue } from './format';
 
 /* ---------- Data ---------- */
@@ -143,6 +143,11 @@ export type Tone = 'ok' | 'warn' | 'brand' | 'danger' | 'info';
 /** Pill for a state. `dot` marks a status that changes over time, like an order or a sale. */
 export function Badge({ tone, dot, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
   return <span className={'badge' + (tone ? ' tone-' + tone : '')}>{dot && <span className="dot" aria-hidden="true" />}{children}</span>;
+}
+
+/** A titled card of related facts, such as the customer or the order of a record. Place several in `.info-cards`. */
+export function InfoCard({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
+  return <section className="info-card"><h3><Icon size={16} aria-hidden="true" />{title}</h3>{children}</section>;
 }
 
 /* ---------- Dialogs ---------- */

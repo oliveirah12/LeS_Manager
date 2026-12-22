@@ -295,6 +295,17 @@ button.list-row:hover, a.list-row:hover { background: var(--hover); }
 .icon-tile.warn { background: var(--warn-soft); color: var(--warn); }
 .icon-tile.brand { background: var(--brand-soft); color: var(--brand-text); }
 .icon-tile.info { background: var(--info-soft); color: var(--info); }
+.info-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 12px; }
+.info-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-card); min-width: 0; }
+.info-card h3 { display: flex; align-items: center; gap: 8px; }
+.info-card h3 svg { color: var(--brand-text); }
+.info-card .dl { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 10px 16px; }
+.totals { display: flex; flex-direction: column; gap: 6px; align-self: flex-end; width: min(100%, 22rem); margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--sunken); }
+.totals > div { display: flex; justify-content: space-between; gap: 16px; }
+.totals dt { color: var(--muted); }
+.totals dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+.totals .grand { margin: 4px -8px; padding: 8px; border-radius: var(--radius-sm); background: var(--ok-soft); color: var(--ok); font-weight: 700; font-size: 1.05rem; }
+.totals .grand dt { color: inherit; }
 .summary-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 10px; }
 .summary-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--sunken); min-width: 0; }
 .summary-tile > span:first-child { font-size: .78rem; color: var(--muted); font-weight: 500; }
