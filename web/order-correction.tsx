@@ -25,7 +25,7 @@ const plain = (value: string | null | undefined) => {
 };
 const changed = (value: string, current: string | null | undefined) => plain(value) !== plain(current);
 
-function Differences({ before, after }: { before: Values; after: Values }) {
+export function Differences({ before, after }: { before: Values; after: Values }) {
   return <Table responsive={false} empty="Nenhum valor visível mudou." columns={['Campo', 'Antes', 'Depois']}
     rows={revisionChanges(before, after).map(([key, old, next]) => [key, old, <strong>{next}</strong>])} />;
 }

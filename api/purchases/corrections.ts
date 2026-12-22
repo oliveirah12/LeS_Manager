@@ -274,6 +274,8 @@ export class PurchaseCorrectionService {
     return latest;
   }
 
+  options() { return this.purchases.options(false); }
+
   async revisions(id: string, seeCosts: boolean) {
     const purchase = await this.db.purchase.findUnique({ where: { id }, select: { id: true } });
     if (!purchase) throw new NotFoundException('Compra não encontrada.');
@@ -295,6 +297,11 @@ export class PurchaseCorrectionController {
   @Require('purchases:view')
   @Get(':id/revisions')
   revisions(@Req() request: Authenticated, @Param('id') id: string) { return this.corrections.revisions(parse(idField, id), seesCosts(request)); }
+
+  /** The purchase form without the prices, since correcting a purchase does not imply operating purchases. */
+  @Require('purchases:view', 'purchases:correct')
+  @Get(':id/correction/options')
+  options(@Param('id') id: string) { parse(idField, id); return this.corrections.options(); }
 
   @Require('purchases:view', 'purchases:correct')
   @Audit(false)

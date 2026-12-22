@@ -2707,6 +2707,10 @@ test('API REST com PostgreSQL', {
     expectStatus(await movement(wrong.id, unit.id, 'OUT', '4'), 201);
     expectStatus(await operator('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 403);
     expectStatus(await onlyCorrect('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: fix }), 403);
+    expectStatus(await operator('/purchases/' + posted.id + '/correction/options'), 403);
+    const correctionOptions = expectStatus(await corrector('/purchases/' + posted.id + '/correction/options'), 200);
+    assert.ok(correctionOptions.products.some(product => product.id === right.id));
+    assert.equal(JSON.stringify(correctionOptions.products).includes('salePrice'), false);
     expectStatus(await corrector('/purchases/' + posted.id + '/correction/preview', { method: 'POST', body: { ...fix, reason: '' } }), 400);
 
     // Averages and balances reveal stock values, so they only reach whoever sees stock.

@@ -136,7 +136,7 @@ test('correcting a purchase needs its own permission, which nothing else grants'
   const { canAccess, configurablePermissions } = require('../dist/api/access/security.js');
   const controller = require('../dist/api/purchases/corrections.js').PurchaseCorrectionController;
   assert.deepEqual(Reflect.getMetadata('permissions', controller.prototype.revisions), ['purchases:view']);
-  for (const name of ['preview', 'correct']) assert.deepEqual(Reflect.getMetadata('permissions', controller.prototype[name]), ['purchases:view', 'purchases:correct'], name);
+  for (const name of ['options', 'preview', 'correct']) assert.deepEqual(Reflect.getMetadata('permissions', controller.prototype[name]), ['purchases:view', 'purchases:correct'], name);
   assert.equal(Reflect.getMetadata(AUDIT, controller.prototype.preview), false);
   assert.equal(Reflect.getMetadata(AUDIT, controller.prototype.correct), 'Corrigir compra');
   assert.ok(configurablePermissions.includes('purchases:correct'));
