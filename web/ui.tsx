@@ -138,8 +138,11 @@ export function Section({ title, subtitle, actions, children }: { title?: string
   </section>;
 }
 
-export function Badge({ tone, children }: { tone?: 'ok' | 'warn' | 'brand' | 'danger'; children: ReactNode }) {
-  return <span className={'badge' + (tone ? ' tone-' + tone : '')}>{children}</span>;
+export type Tone = 'ok' | 'warn' | 'brand' | 'danger' | 'info';
+
+/** Pill for a state. `dot` marks a status that changes over time, like an order or a sale. */
+export function Badge({ tone, dot, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
+  return <span className={'badge' + (tone ? ' tone-' + tone : '')}>{dot && <span className="dot" aria-hidden="true" />}{children}</span>;
 }
 
 /* ---------- Dialogs ---------- */

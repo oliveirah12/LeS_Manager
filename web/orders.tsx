@@ -11,7 +11,7 @@ import { siblingsOf } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
+  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, type Tone, useClosePanel, useData,
 } from './ui';
 
 type Status = 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED';
@@ -105,8 +105,8 @@ type Preview = PreviewTotals & {
 type OrderDialog = 'edit' | 'schedule' | 'start' | 'finish' | 'correctPlate' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
-const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
-  PLANNED: { name: 'Planejada' }, PRINTING: { name: 'Em impressão', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
+const statuses: Record<Status, { name: string; tone?: Tone }> = {
+  PLANNED: { name: 'Planejada' }, PRINTING: { name: 'Em impressão', tone: 'info' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
 };
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
@@ -244,7 +244,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
       rows={data.orders.map(order => [
         <span className="cell-title">#{order.number}</span>,
         <OrderProducts key={order.id} order={order} />,
-        order.printer.name, <span><Badge tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>
+        order.printer.name, <span><Badge dot tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>
           {(order.status === 'PLANNED' || order.status === 'PRINTING') && order.slots.some(slot => slot.status === 'PENDING') && <span className="hint" style={{ display: 'block' }}>
             {order.slots.filter(slot => slot.status === 'PENDING').length === 1 ? '1 placa pendente' : order.slots.filter(slot => slot.status === 'PENDING').length + ' placas pendentes'}</span>}
           {order.linkedSale && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={order.linkedSale.number} /></span>}</span>,

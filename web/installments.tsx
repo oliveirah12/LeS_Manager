@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { fromCents, monthsLater, splitInstallments, toCents } from './format';
-import { Badge, brl, displayDate, FormBlock, Table, today } from './ui';
+import { Badge, brl, displayDate, FormBlock, Table, today, type Tone } from './ui';
 
 export type InstallmentState = 'OPEN' | 'OVERDUE' | 'RECEIVED';
 /** `state` is null while the sale is a draft, when the installments are only a plan, and after it is canceled. */
@@ -11,13 +11,13 @@ export type Installment = {
   /** The day of the bank entry that paid it, once reconciled. */
   bankDate: string | null;
 };
-const states: Record<InstallmentState, { name: string; tone?: 'ok' | 'warn' }> = {
+const states: Record<InstallmentState, { name: string; tone?: Tone }> = {
   OPEN: { name: 'Em aberto' }, OVERDUE: { name: 'Vencida', tone: 'warn' }, RECEIVED: { name: 'Recebida', tone: 'ok' },
 };
 
 export function InstallmentStatus({ row }: { row: Installment }) {
   if (!row.state) return <span className="muted">—</span>;
-  return <span><Badge tone={states[row.state].tone}>{states[row.state].name}</Badge>
+  return <span><Badge dot tone={states[row.state].tone}>{states[row.state].name}</Badge>
     {row.receivedAt && <span className="hint" style={{ display: 'block' }}>
       {brl(row.receivedAmount)} em {displayDate(row.receivedAt)}{row.paymentName && ' · ' + row.paymentName}{row.bankDate && ' · conciliada com o banco'}</span>}</span>;
 }

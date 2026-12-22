@@ -113,7 +113,7 @@ function ProductPanel({ id }: { id: string }) {
       <h3>Ordens em andamento</h3>
       <Table responsive={false} columns={['Ordem', 'Situação', { label: 'Previsto', end: true }]}
         rows={data.orders.map(row => [by(row.number, '#' + row.number),
-          by(orderNames[row.status], <Badge tone={row.status === 'PRINTING' ? 'brand' : undefined}>{orderNames[row.status]}</Badge>), by(row.planned, amount(row.planned))])} />
+          by(orderNames[row.status], <Badge dot tone={row.status === 'PRINTING' ? 'info' : undefined}>{orderNames[row.status]}</Badge>), by(row.planned, amount(row.planned))])} />
     </>}
     {!!stock?.purchases.length && <>
       <h3>Últimas compras</h3>

@@ -62,7 +62,7 @@ function StockSummary({ navigate }: { navigate: (page: Page) => void }) {
   const kits = view.data?.kits ?? [];
   return <section className="stack" aria-labelledby="home-stock">
     <div className="section-head">
-      <h2 id="home-stock" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Package size={18} aria-hidden="true" />Estoque</h2>
+      <h2 id="home-stock"><Package size={18} aria-hidden="true" />Estoque</h2>
       <button type="button" className="btn ghost small" onClick={() => navigate('stock')}>Abrir estoque<ChevronRight size={16} aria-hidden="true" /></button>
     </div>
     {message(view.error)}
@@ -126,7 +126,7 @@ function FinanceSummary({ navigate, edit }: { navigate: (page: Page) => void; ed
   const current = balance.data?.balance;
   return <section className="stack" aria-labelledby="home-finance">
     <div className="section-head">
-      <h2 id="home-finance" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Wallet size={18} aria-hidden="true" />Financeiro{provider ? ' · ' + provider.name : ''}</h2>
+      <h2 id="home-finance"><Wallet size={18} aria-hidden="true" />Financeiro{provider ? ' · ' + provider.name : ''}</h2>
       <button type="button" className="btn ghost small" onClick={() => navigate('statement')}>Ver extrato<ChevronRight size={16} aria-hidden="true" /></button>
     </div>
     {message(providers.error || balance.error || statement.error)}

@@ -15,11 +15,11 @@ import { MixedCostHelp } from './margin-help';
 import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, sortParam, SortState, Table, Title, type Tone, useData,
 } from './ui';
 
-const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
-  DRAFT: { name: 'Rascunho' }, SENT: { name: 'Enviado', tone: 'brand' }, APPROVED: { name: 'Aprovado', tone: 'ok' }, REJECTED: { name: 'Recusado', tone: 'warn' },
+const statuses: Record<QuoteStatus, { name: string; tone?: Tone }> = {
+  DRAFT: { name: 'Rascunho' }, SENT: { name: 'Enviado', tone: 'info' }, APPROVED: { name: 'Aprovado', tone: 'ok' }, REJECTED: { name: 'Recusado', tone: 'warn' },
   CANCELED: { name: 'Cancelado', tone: 'danger' },
 };
 const statusOptions = (Object.keys(statuses) as QuoteStatus[]).map(id => ({ id, name: statuses[id].name }));
@@ -150,7 +150,7 @@ export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Crea
           aria-label={'Marcar orçamento ' + quote.number + ' para uma ordem'} />#{quote.number}</label> : <span className="cell-title">#{quote.number}</span>,
         <span><strong>{quote.customerName}</strong><span className="hint" style={{ display: 'block' }}>{quote.title}</span></span>,
         <span className="muted">{summary(quote)}</span>,
-        <span><Badge tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
+        <span><Badge dot tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
           {quote.saleLink && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={quote.saleLink.number} /></span>}
           {quote.productionOrder && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={quote.productionOrder.number} /></span>}</span>,
         <span className="muted">{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') &&

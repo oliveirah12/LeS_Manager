@@ -67,7 +67,7 @@ export function Catalog({ page, edit, seeStock = false, editStock = false }: {
   const visible = <T extends { active: boolean; sku: string; name: string }>(rows: T[]) => rows.filter(row =>
     matches(query, row.sku, row.name) && (situation === 'all' || row.active === (situation === 'active')));
   const situationBadge = (row: { active: boolean }) => by(row.active ? 'Ativo' : 'Inativo', row.active
-    ? <Badge tone="ok"><span className="dot" />Ativo</Badge> : <Badge>Inativo</Badge>);
+    ? <Badge dot tone="ok">Ativo</Badge> : <Badge>Inativo</Badge>);
   const rowActions = (kind: Status['kind'], row: { id: string; sku: string; active: boolean; deleteBlock?: string | null; fileCount?: number }, open: () => void, extra?: ReactNode) => <div className="actions">
     <button type="button" className="btn secondary small" onClick={open}><Pencil size={14} aria-hidden="true" />Editar</button>
     {extra}

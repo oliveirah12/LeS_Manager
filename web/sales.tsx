@@ -13,7 +13,7 @@ import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, dateTime, displayDate, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
-  SearchInput, sortParam, SortState, Table, today, useClosePanel, useData,
+  SearchInput, sortParam, SortState, Table, today, type Tone, useClosePanel, useData,
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
@@ -56,7 +56,7 @@ type SalesView = {
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
 };
 
-const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' | 'warn' }> = {
+const statuses: Record<SaleStatus, { name: string; tone?: Tone }> = {
   DRAFT: { name: 'Rascunho', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
 };
 const statusOptions = (Object.keys(statuses) as SaleStatus[]).map(id => ({ id, name: statuses[id].name }));
@@ -199,7 +199,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
         <span className="cell-title">#{sale.number}</span>,
         <span><strong>{sale.customerName}</strong>{sale.customerContact && <span className="hint" style={{ display: 'block' }}>{sale.customerContact}</span>}</span>,
         <span className="muted">{summary(sale)}</span>,
-        <span><Badge tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
+        <span><Badge dot tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
           {sale.order && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={sale.order.number} />{sale.order.status === 'CANCELED' && ' cancelada'}</span>}
           {pending(sale) && <span className="hint" style={{ display: 'block' }}>{pending(sale)}</span>}
           {stale(sale) && <span className="hint" style={{ display: 'block' }} title="O rascunho continua segurando as peças no estoque.">Parado há mais de {staleDays} dias</span>}</span>,
