@@ -17,7 +17,7 @@ export const releases: Release[] = [
       'As despesas gerais do pedido podem ser cobradas do cliente, como o frete, e o orçamento ganhou as condições de pagamento e o status Cancelado.',
       'O calendário do orçamento só mostra as placas das ordens de produção, como apoio para estimar o prazo.',
       'Na ordem, as placas chegam pendentes. Você agenda cada uma, digita a hora real de início e de término e informa as peças produzidas, aprovadas e perdidas.',
-      'As peças perdidas podem ser descartadas, registradas como reaproveitadas ou lançadas no estoque de outro produto. Quando faltam peças, a ordem já abre uma nova placa para refazê-las. Se não for preciso refazer, desmarque essa opção ou exclua a placa pendente.,
+      'As peças perdidas podem ser descartadas, registradas como reaproveitadas ou lançadas no estoque de outro produto. Quando faltam peças, a ordem já abre uma nova placa para refazê-las. Se não for preciso refazer, desmarque essa opção ou exclua a placa pendente.',
       'A venda guarda os dados completos do cliente, as despesas cobradas e as condições de pagamento, e gera um documento com os dados para emitir a nota fiscal.',
     ],
   },
