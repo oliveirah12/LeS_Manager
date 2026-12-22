@@ -113,7 +113,7 @@ export function Administration({ onUserChanged }: { onUserChanged: (id: string) 
         rows={users.data.map(item => [
           by(item.name, <Title name={item.name} code={item.email} mono={false} />), profileName(item.profileId),
           by(!item.active ? 'Inativo' : item.pending ? 'Aguardando ativação' : 'Ativo',
-            !item.active ? <Badge>Inativo</Badge> : item.pending ? <Badge tone="warn">Aguardando ativação</Badge> : <Badge tone="ok"><span className="dot" />Ativo</Badge>),
+            !item.active ? <Badge>Inativo</Badge> : item.pending ? <Badge tone="warn">Aguardando ativação</Badge> : <Badge dot tone="ok">Ativo</Badge>),
           <div className="actions">
             <button type="button" className="btn secondary small" onClick={() => setUser(item)}><Pencil size={14} aria-hidden="true" />Editar</button>
             {item.active && item.pending && <button type="button" className="btn ghost small" onClick={() => setRenew(item)}><KeyRound size={14} aria-hidden="true" />Novo código</button>}

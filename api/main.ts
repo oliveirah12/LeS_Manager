@@ -24,6 +24,7 @@ import { PlateLifecycleController, PlateLifecycleService } from './production/pl
 import { ProductionOrderController, ProductionOrderService } from './production/orders';
 import { PaymentMethodController, PaymentMethodService } from './production/payments';
 import { ProductionController, ProductionService } from './production/production';
+import { ProductionSummaryController, ProductionSummaryService } from './production/summary';
 import { PurchaseDocumentController, PurchaseDocumentSearch, PurchaseDocumentSearchController, PurchaseDocumentService } from './purchases/documents';
 import { PurchaseController, PurchaseService } from './purchases/purchases';
 import { CompanyController, CompanyService } from './registrations/company';
@@ -55,15 +56,15 @@ class FilesModule {}
 @Module({ imports: [FilesModule], controllers: [CatalogController, ProductController, RecipeController], providers: [CatalogService, ProductService, RecipeService, PricingService], exports: [CatalogService, PricingService] })
 class CatalogModule {}
 
-@Module({ imports: [CatalogModule], controllers: [StockController], providers: [StockService, PreviewCleanup], exports: [StockService] })
+@Module({ imports: [CatalogModule, FilesModule], controllers: [StockController], providers: [StockService, PreviewCleanup], exports: [StockService] })
 class StockModule {}
 
 @Module({ controllers: [FinanceController], providers: [FinanceService, BankConnectionService] })
 class FinanceModule {}
 
 @Module({
-  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, PlateLifecycleController, ProductionOrderController, PaymentMethodController],
-  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PlateLifecycleService, PaymentMethodService],
+  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, PlateLifecycleController, ProductionOrderController, PaymentMethodController, ProductionSummaryController],
+  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PlateLifecycleService, PaymentMethodService, ProductionSummaryService],
   exports: [ProductionOrderService],
 })
 class ProductionModule {}
@@ -80,7 +81,7 @@ class RegistrationsModule {}
 @Module({ controllers: [CustomerController], providers: [CustomerService], exports: [CustomerService] })
 class CustomersModule {}
 
-@Module({ imports: [StockModule, RegistrationsModule], controllers: [SaleController, ReceivableController, BankMatchController], providers: [SaleService, ReceivableService, BankMatchService], exports: [SaleService] })
+@Module({ imports: [StockModule, RegistrationsModule, FilesModule], controllers: [SaleController, ReceivableController, BankMatchController], providers: [SaleService, ReceivableService, BankMatchService], exports: [SaleService] })
 class SalesModule {}
 
 @Module({ imports: [ProductionModule, SalesModule, RegistrationsModule, FilesModule], controllers: [QuoteController], providers: [QuoteService] })

@@ -3,6 +3,7 @@ import { ArrowLeftRight, ClipboardList, Download, Eye, FileSpreadsheet, PackageM
 import { costBaseLabel, CostItem, costTypeLabel, costValue } from './costs';
 import { DateRangeField } from './date-range';
 import { PricingSection } from './pricing';
+import { ProductThumb } from './product-image';
 import {
   api, Badge, baseUnit, brl, by, dateTime, Field, fields, FileField, Filters, Form, Kit, Loading, matches, message, Modal, ModalForm, PageActions,
   PartialOrder, Product, productOptions, quantity, SearchInput, Segmented, MultiSelect, Select, sortParam, SortState, StockKit, StockProduct, StockView, Table, Tabs, Title, unitOptions, useClosePanel,
@@ -100,7 +101,7 @@ function Balances({ data, edit, move, configure }: {
       columns={['Produto', { label: 'Saldo', end: true }, { label: 'Custo médio', end: true }, { label: 'Última compra', end: true },
         { label: 'Valor em estoque', end: true }, { label: 'Margem', end: true }, ...(edit ? [{ label: 'Ações', actions: true }] : [])]}
       rows={rows.map(product => [
-        by(product.name, <Title name={product.name} code={product.sku} />),
+        by(product.name, <div className="product-cell"><ProductThumb product={product} source="stock/products" /><Title name={product.name} code={product.sku} /></div>),
         by(product.quantity, Number(product.quantity) === 0 ? <Badge tone="warn">Sem saldo</Badge> :
           <span><strong>{quantity(product.quantity)}</strong> <span className="muted">{baseUnit(product).symbol}</span>
             {Number(product.reserved) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(product.reserved!)} reservado</span>}

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, ReceiptText, Trash2, Undo2 } from 'lucide-react';
+import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, ReceiptText, Trash2, Undo2, UserRound } from 'lucide-react';
 import { companyBrand, type Company } from './company';
 import { DateRangeField, RangeButton } from './date-range';
 import { CustomerChoice, CustomerPicker } from './customer-picker';
+import { ProductThumb } from './product-image';
 import { chargedTotalCents, formatDocument, lineTotal, percent, productsSummary, rangePresets, saleEstimate, saleSummary } from './format';
 import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
@@ -13,12 +14,12 @@ import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
   api, Badge, brl, dateTime, displayDate, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
-  SearchInput, sortParam, SortState, Table, today, useClosePanel, useData,
+  InfoCard, SearchInput, sortParam, SortState, Table, Title, today, type Tone, useClosePanel, useData,
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
 type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel' | 'deliver';
-type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string;
+type SaleItem = { productId: string; sku: string; name: string; symbol: string; imageFileId?: string | null; quantity: string; salePrice: string; unitCost?: string;
   /** Quantity times price, exact from the API. */
   total?: string;
   /** Pieces missing in stock since the order of the sale ended or was canceled. */
@@ -56,7 +57,7 @@ type SalesView = {
   paymentMethods: { id: string; name: string; feePercent: string | null }[];
 };
 
-const statuses: Record<SaleStatus, { name: string; tone?: 'ok' | 'brand' | 'warn' }> = {
+const statuses: Record<SaleStatus, { name: string; tone?: Tone }> = {
   DRAFT: { name: 'Rascunho', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
 };
 const statusOptions = (Object.keys(statuses) as SaleStatus[]).map(id => ({ id, name: statuses[id].name }));
@@ -199,7 +200,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
         <span className="cell-title">#{sale.number}</span>,
         <span><strong>{sale.customerName}</strong>{sale.customerContact && <span className="hint" style={{ display: 'block' }}>{sale.customerContact}</span>}</span>,
         <span className="muted">{summary(sale)}</span>,
-        <span><Badge tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
+        <span><Badge dot tone={statuses[sale.status].tone}>{statuses[sale.status].name}</Badge>
           {sale.order && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={sale.order.number} />{sale.order.status === 'CANCELED' && ' cancelada'}</span>}
           {pending(sale) && <span className="hint" style={{ display: 'block' }}>{pending(sale)}</span>}
           {stale(sale) && <span className="hint" style={{ display: 'block' }} title="O rascunho continua segurando as peças no estoque.">Parado há mais de {staleDays} dias</span>}</span>,
@@ -213,7 +214,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
     {data && dialog?.kind === 'new' && <Modal wide title="Nova venda" close={close}><SaleForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
     {data && dialog?.kind === 'edit' && <Modal wide title={'Editar venda #' + dialog.sale.number} subtitle="Rascunho" close={close}>
       <SaleForm view={data} sale={dialog.sale} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
+    {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} status={<Badge dot tone={statuses[dialog.sale.status].tone}>{dialog.sale.statusName}</Badge>} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <ReceiptPdf sale={dialog.sale} close={close} />}
     {dialog?.kind === 'invoice' && <InvoicePdf sale={dialog.sale} close={close} />}
@@ -328,17 +329,23 @@ function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boo
     {sale.status !== 'CANCELED' && sale.order?.status === 'CANCELED' && <div className="info">A ordem #{sale.order.number} foi cancelada. A venda agora usa só as peças do estoque{shortPieces(sale) && '. Em falta: ' + shortPieces(sale)}.</div>}
     {sale.status !== 'CANCELED' && sale.order?.status !== 'CANCELED' && pending(sale) && <div className="info">{orderOpen(sale)
       ? 'A ordem #' + sale.order!.number + ' está produzindo estas peças. O custo da venda aparece quando ela terminar.' : pending(sale) + '.'}</div>}
+    <div className="info-cards">
+      <InfoCard icon={FileText} title="Origem"><dl className="dl">
+        {sale.quote && <div><dt>Orçamento</dt><dd><RecordLink kind="quote" number={sale.quote.number} /></dd></div>}
+        {sale.order && <div><dt>Produção</dt><dd><RecordLink kind="order" number={sale.order.number} /></dd></div>}
+        <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
+        {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
+        {sale.canceledAt && <div><dt>Cancelada</dt><dd>{dateTime(sale.canceledAt)}{sale.canceledByName && ' por ' + sale.canceledByName} · {sale.cancelReason}</dd></div>}
+      </dl></InfoCard>
+      <InfoCard icon={UserRound} title="Cliente"><dl className="dl">
+        <div><dt>Nome</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}
+          <span className="hint" style={{ display: 'block' }}>{sale.customerId ? 'Cliente cadastrado' + (sale.customerActive === false ? ' (inativo)' : '') : 'Cliente avulso'}</span></dd></div>
+        {sale.customerDocument && <div><dt>CPF/CNPJ</dt><dd>{formatDocument(sale.customerDocument)}</dd></div>}
+        {sale.customerEmail && <div><dt>E-mail</dt><dd>{sale.customerEmail}</dd></div>}
+        {customerPlace(sale) && <div><dt>Endereço</dt><dd>{customerPlace(sale)}</dd></div>}
+      </dl></InfoCard>
+    </div>
     <dl className="dl">
-      <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}
-        <span className="hint" style={{ display: 'block' }}>{sale.customerId ? 'Cliente cadastrado' + (sale.customerActive === false ? ' (inativo)' : '') : 'Cliente avulso'}</span></dd></div>
-      {sale.customerDocument && <div><dt>CPF/CNPJ</dt><dd>{formatDocument(sale.customerDocument)}</dd></div>}
-      {sale.customerEmail && <div><dt>E-mail</dt><dd>{sale.customerEmail}</dd></div>}
-      {customerPlace(sale) && <div><dt>Endereço</dt><dd>{customerPlace(sale)}</dd></div>}
-      {sale.quote && <div><dt>Origem</dt><dd><RecordLink kind="quote" number={sale.quote.number} /></dd></div>}
-      {sale.order && <div><dt>Produção</dt><dd><RecordLink kind="order" number={sale.order.number} /></dd></div>}
-      <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
-      {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
-      {sale.canceledAt && <div><dt>Cancelada</dt><dd>{dateTime(sale.canceledAt)}{sale.canceledByName && ' por ' + sale.canceledByName} · {sale.cancelReason}</dd></div>}
       <div><dt>Pagamento</dt><dd>{sale.paymentName ?? 'Não informado'} · taxa de {sale.feePercent.replace('.', ',')}%</dd></div>
       {sale.paymentTerms && <div><dt>Condições</dt><dd>{sale.paymentTerms}</dd></div>}
       {sale.notes && <div><dt>Observação</dt><dd>{sale.notes}</dd></div>}
@@ -346,7 +353,8 @@ function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boo
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
       ...(seeCosts ? [{ label: sale.status === 'DRAFT' && sale.order?.status !== 'DONE' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
       rows={sale.items.map(item => [
-        <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
+        <div className="product-cell"><ProductThumb product={{ id: item.productId, name: item.name, imageFileId: item.imageFileId }} source="sales/products" />
+          <Title name={item.name} code={item.sku} /></div>,
         quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(lineTotal(item)),
         ...(seeCosts ? [brl(item.unitCost)] : []),
       ]).concat(sale.kits.map(kit => [
@@ -356,8 +364,18 @@ function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boo
       ]))} />
     {sale.charges.length > 0 && <Table responsive={false} columns={['Despesa cobrada do cliente', { label: 'Valor', end: true }]}
       rows={sale.charges.map(charge => [charge.title, brl(charge.value)])} />}
-    <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)}{sale.charges.length > 0 && <> · Despesas cobradas {brl(sale.chargesTotal)}</>} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
-      {seeCosts && sale.result && sale.status !== 'CANCELED' && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
+    <dl className="totals">
+      <div><dt>Bruto</dt><dd>{brl(sale.gross)}</dd></div>
+      <div><dt>Desconto</dt><dd>{brl(sale.discount)}</dd></div>
+      {sale.charges.length > 0 && <div><dt>Despesas cobradas</dt><dd>{brl(sale.chargesTotal)}</dd></div>}
+      <div className="grand"><dt>Total da venda</dt><dd>{brl(sale.total)}</dd></div>
+      <div><dt>Taxa</dt><dd>{brl(sale.fee)}</dd></div>
+      <div><dt>Líquido</dt><dd><strong>{brl(sale.net)}</strong></dd></div>
+      {seeCosts && sale.result && sale.status !== 'CANCELED' && <>
+        <div><dt>Custo</dt><dd>{brl(sale.cost)}</dd></div>
+        <div><dt>Lucro</dt><dd><strong>{brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></dd></div>
+      </>}
+    </dl>
     {sale.installments.length > 0 && <InstallmentTable rows={sale.installments} />}
   </div>;
 }

@@ -1,6 +1,6 @@
 import { createContext, FormEvent, KeyboardEvent, ReactNode, RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronsUpDown, Eye, EyeOff, Inbox, type LucideIcon, Search, SlidersHorizontal, X } from 'lucide-react';
 import { nextSort, sortRows, SortState, SortValue } from './format';
 
 /* ---------- Data ---------- */
@@ -138,15 +138,24 @@ export function Section({ title, subtitle, actions, children }: { title?: string
   </section>;
 }
 
-export function Badge({ tone, children }: { tone?: 'ok' | 'warn' | 'brand' | 'danger'; children: ReactNode }) {
-  return <span className={'badge' + (tone ? ' tone-' + tone : '')}>{children}</span>;
+export type Tone = 'ok' | 'warn' | 'brand' | 'danger' | 'info';
+
+/** Pill for a state. `dot` marks a status that changes over time, like an order or a sale. */
+export function Badge({ tone, dot, children }: { tone?: Tone; dot?: boolean; children: ReactNode }) {
+  return <span className={'badge' + (tone ? ' tone-' + tone : '')}>{dot && <span className="dot" aria-hidden="true" />}{children}</span>;
+}
+
+/** A titled card of related facts, such as the customer or the order of a record. Place several in `.info-cards`. */
+export function InfoCard({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
+  return <section className="info-card"><h3><Icon size={16} aria-hidden="true" />{title}</h3>{children}</section>;
 }
 
 /* ---------- Dialogs ---------- */
 
 /** A side panel on desktop and a bottom sheet on phones, closed only by its buttons. Plays an exit animation before closing. */
-export function Modal({ title, subtitle, close, wide = false, children }: {
-  title: string; subtitle?: string; close: () => void; wide?: boolean; children: ReactNode;
+/** `page` opens a record as a near full-screen sheet, for long forms with a side column. */
+export function Modal({ title, subtitle, status, close, wide = false, page = false, children }: {
+  title: string; subtitle?: string; status?: ReactNode; close: () => void; wide?: boolean; page?: boolean; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -163,13 +172,13 @@ export function Modal({ title, subtitle, close, wide = false, children }: {
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { close(); return; }
     setClosing(true);
   }
-  return createPortal(<dialog ref={dialog} className={'panel' + (wide ? ' wide' : '') + (closing ? ' closing' : '')} aria-labelledby={heading}
+  return createPortal(<dialog ref={dialog} className={'panel' + (wide ? ' wide' : '') + (page ? ' page' : '') + (closing ? ' closing' : '')} aria-labelledby={heading}
     // Only the buttons close a panel: a stray click on the backdrop or Esc would throw away what was typed.
     onCancel={event => event.preventDefault()}
     onAnimationEnd={event => { if (closing && event.target === dialog.current) close(); }}>
     <div className="panel-grip" aria-hidden="true" />
     <div className="panel-head">
-      <div><h2 id={heading}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      <div><div className="panel-title"><h2 id={heading}>{title}</h2>{status}</div>{subtitle && <p>{subtitle}</p>}</div>
       <button type="button" className="icon-button" onClick={() => requestClose()} aria-label="Fechar"><X size={20} aria-hidden="true" /></button>
     </div>
     <div className="panel-body"><CloseContext.Provider value={() => requestClose(true)}>{children}</CloseContext.Provider></div>
@@ -230,9 +239,10 @@ export function Form({ children, action, label, reset = false, disabled = false,
 }
 
 /** Fields of one subject, under its own title. */
-export function FormBlock({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+/** `anchor` is the id a section menu scrolls to. */
+export function FormBlock({ title, hint, anchor, children }: { title: string; hint?: ReactNode; anchor?: string; children: ReactNode }) {
   const id = useId();
-  return <section className="form-block" aria-labelledby={id}>
+  return <section className="form-block" id={anchor} aria-labelledby={id}>
     <div><h3 id={id}>{title}</h3>{hint && <p className="hint">{hint}</p>}</div>
     {children}
   </section>;
@@ -243,8 +253,8 @@ export function FormBlock({ title, hint, children }: { title: string; hint?: Rea
  * The fields stay in the form while it is closed, so they are still sent. An invalid field opens its block, since the
  * browser cannot point at a hidden one. After a failed save, every filled block opens for the same reason.
  */
-export function FoldableBlock({ title, hint, summary, filled, children }: {
-  title: string; hint?: ReactNode; summary: string; filled: boolean; children: ReactNode;
+export function FoldableBlock({ title, hint, summary, filled, anchor, children }: {
+  title: string; hint?: ReactNode; summary: string; filled: boolean; anchor?: string; children: ReactNode;
 }) {
   const [open, setOpen] = useState(filled);
   const details = useRef<HTMLDetailsElement>(null);
@@ -257,7 +267,7 @@ export function FoldableBlock({ title, hint, summary, filled, children }: {
     return () => element.removeEventListener('invalid', reveal, true);
   }, []);
   useEffect(() => { if (failures && filled) setOpen(true); }, [failures]);
-  return <details ref={details} className="form-block" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+  return <details ref={details} id={anchor} className="form-block" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>
       <h3>{title}</h3>
       <span className="hint">{summary}</span>

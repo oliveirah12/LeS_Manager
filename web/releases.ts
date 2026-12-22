@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; title: string; changes: s
  */
 export const releases: Release[] = [
   {
+    version: '0.17.0',
+    date: '2026-12-22',
+    title: 'Visual renovado e novo painel inicial',
+    changes: [
+      'O Início mostra as vendas, a margem média e as placas impressas dos últimos 30 dias, com a variação sobre os 30 dias anteriores. Também mostra as placas terminadas na semana, as ordens por situação e as impressões de hoje. Cada bloco aparece só para quem tem acesso ao módulo.',
+      'Os status ganharam cores próprias, com uma bolinha: em impressão e enviado em azul, agendada em amarelo, concluída em verde. Ordens, orçamentos e vendas mostram o status ao lado do título.',
+      'O topo das telas mostra o caminho, como Cadastros › Produtos, e dá para voltar ao grupo com um clique.',
+      'Estoque, vendas e orçamentos mostram a miniatura da foto de cada produto.',
+      'A ordem de produção abre com um resumo do início, do término, do tempo e do progresso das placas. O orçamento e a venda agrupam o cliente e o pedido em cartões, e o total da venda fica em destaque.',
+      'A ficha do produto abre quase em tela cheia, com um menu para pular entre as seções e a foto ao lado.',
+      'No tablet, o menu lateral começa recolhido e os botões ficam maiores para o toque. No celular, as telas novas se ajustam à largura.',
+    ],
+  },
+  {
     version: '0.16.0',
     date: '2026-12-22',
     title: 'Fluxo completo do produto à venda, com clientes e placas por produto',

@@ -74,7 +74,7 @@ export const catalogProduct = { ...catalogSummary, ...technicalProduct, imageFil
 /** What stock:view may read. A new product column stays private until it is listed here. */
 const stockProduct = {
   id: true, sku: true, name: true, active: true, quantity: true, currentCost: true, lastPurchaseCost: true, lastPurchaseAt: true, lastPurchaseExpense: true,
-  lastSupplier: { select: { name: true } }, minStock: true, salePrice: true, marginPercent: true,
+  lastSupplier: { select: { name: true } }, minStock: true, salePrice: true, marginPercent: true, imageFileId: true,
   ...productInclude,
 } as const;
 const references = [

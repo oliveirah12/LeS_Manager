@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Ban, CheckCircle2, ClipboardList, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { Ban, CheckCircle2, ClipboardList, Eye, FileText, Pencil, Plus, Send, Trash2, UserRound, X } from 'lucide-react';
 import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
 import { DateRangeField } from './date-range';
@@ -8,6 +8,7 @@ import { loadReportImage } from './pdf';
 import { PdfViewer } from './pdf-viewer';
 import { OrderForm } from './order-form';
 import type { OrdersView } from './orders';
+import { ProductThumb } from './product-image';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
@@ -15,11 +16,11 @@ import { MixedCostHelp } from './margin-help';
 import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, sortParam, SortState, Table, Title, type Tone, useData, InfoCard,
 } from './ui';
 
-const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
-  DRAFT: { name: 'Rascunho' }, SENT: { name: 'Enviado', tone: 'brand' }, APPROVED: { name: 'Aprovado', tone: 'ok' }, REJECTED: { name: 'Recusado', tone: 'warn' },
+const statuses: Record<QuoteStatus, { name: string; tone?: Tone }> = {
+  DRAFT: { name: 'Rascunho' }, SENT: { name: 'Enviado', tone: 'info' }, APPROVED: { name: 'Aprovado', tone: 'ok' }, REJECTED: { name: 'Recusado', tone: 'warn' },
   CANCELED: { name: 'Cancelado', tone: 'danger' },
 };
 const statusOptions = (Object.keys(statuses) as QuoteStatus[]).map(id => ({ id, name: statuses[id].name }));
@@ -150,7 +151,7 @@ export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Crea
           aria-label={'Marcar orçamento ' + quote.number + ' para uma ordem'} />#{quote.number}</label> : <span className="cell-title">#{quote.number}</span>,
         <span><strong>{quote.customerName}</strong><span className="hint" style={{ display: 'block' }}>{quote.title}</span></span>,
         <span className="muted">{summary(quote)}</span>,
-        <span><Badge tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
+        <span><Badge dot tone={statuses[quote.status].tone}>{statuses[quote.status].name}</Badge>
           {quote.saleLink && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={quote.saleLink.number} /></span>}
           {quote.productionOrder && <span className="hint" style={{ display: 'block' }}><RecordLink kind="order" number={quote.productionOrder.number} /></span>}</span>,
         <span className="muted">{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') &&
@@ -163,9 +164,9 @@ export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Crea
     {dialog?.kind === 'order' && <Modal wide title="Nova ordem de produção" subtitle={'Com ' + dialog.quotes.map(item => '#' + item.number).join(', ')} close={close}>
       <OrderFromQuotes ids={dialog.quotes.map(item => item.id)} seeCosts={seeCosts} done={async text => { setMarked([]); await done(text); }} /></Modal>}
     {data && dialog?.kind === 'new' && <Modal wide title="Novo orçamento" close={close}><QuoteForm view={data} seeCosts={seeCosts} done={created} /></Modal>}
-    {data && dialog?.kind === 'edit' && <Modal wide title={'Editar orçamento #' + dialog.quote.number} subtitle={statuses[dialog.quote.status].name} close={close}>
+    {data && dialog?.kind === 'edit' && <Modal wide title={'Editar orçamento #' + dialog.quote.number} status={<Badge dot tone={statuses[dialog.quote.status].tone}>{statuses[dialog.quote.status].name}</Badge>} close={close}>
       <QuoteForm view={data} quote={dialog.quote} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Orçamento #' + dialog.quote.number} subtitle={statuses[dialog.quote.status].name} close={close}>
+    {dialog?.kind === 'details' && <Modal wide title={'Orçamento #' + dialog.quote.number} status={<Badge dot tone={statuses[dialog.quote.status].tone}>{statuses[dialog.quote.status].name}</Badge>} close={close}>
       <QuoteDetails quote={dialog.quote} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <QuotePdf quote={dialog.quote} close={close} />}
     {dialog?.kind === 'send' && <ModalForm title={'Enviar orçamento #' + dialog.quote.number} label="Marcar como enviado" close={close}
@@ -283,20 +284,26 @@ function QuotePdf({ quote, close }: { quote: Quote; close: () => void }) {
 function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) {
   const budget = seeCosts ? quote.budget : null;
   return <div className="stack">
+    <div className="info-cards">
+      <InfoCard icon={UserRound} title="Cliente"><dl className="dl">
+        <div><dt>Nome</dt><dd>{quote.customerName}<span className="hint" style={{ display: 'block' }}>{quote.customerId ? 'Cliente cadastrado' + (quote.customerActive === false ? ' (inativo)' : '') : 'Cliente avulso'}</span></dd></div>
+        {quote.customerContact && <div><dt>Contato</dt><dd>{quote.customerContact}</dd></div>}
+      </dl></InfoCard>
+      <InfoCard icon={ClipboardList} title="Pedido"><dl className="dl">
+        <div><dt>Título</dt><dd>{quote.title}</dd></div>
+        {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
+        {quote.details.map((row, index) => <div key={index}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
+        {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
+        {quote.paymentTerms && <div><dt>Condições de pagamento</dt><dd>{quote.paymentTerms}</dd></div>}
+        <div><dt>Válido até</dt><dd>{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') ? ' (vencido)' : ''}</dd></div>
+      </dl></InfoCard>
+    </div>
     <dl className="dl">
-      <div><dt>Cliente</dt><dd>{quote.customerName}{quote.customerId ? ' (cadastrado' + (quote.customerActive === false ? ', inativo' : '') + ')' : ''}</dd></div>
-      {quote.customerContact && <div><dt>Contato</dt><dd>{quote.customerContact}</dd></div>}
-      <div><dt>Título</dt><dd>{quote.title}</dd></div>
-      {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
-      {quote.details.map((row, index) => <div key={index}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
       <div><dt>{quote.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(quote.slots.map(slot => slot.printer.name))].join(', ') || quote.printer.name}</dd></div>
       {quote.slots.length > 1 && <div><dt>Placas</dt><dd>{quote.slots.map(slot => 'Placa ' + slot.position + ': '
         + slot.items.map(item => quantity(item.quantity) + ' × ' + (quote.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(', ')
         + ' · ' + slot.printer.name + ' · ' + duration(slot.minutes) + (Number(slot.lossPercent) > 0 ? ' · perda ' + decimal(slot.lossPercent) + '%' : '')).join('; ')}</dd></div>}
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ')}{duration(quote.estimatedMinutes)}</dd></div>
-      {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
-      {quote.paymentTerms && <div><dt>Condições de pagamento</dt><dd>{quote.paymentTerms}</dd></div>}
-      <div><dt>Válido até</dt><dd>{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') ? ' (vencido)' : ''}</dd></div>
       <div><dt>Criado por</dt><dd>{quote.user.name} · {dateTime(quote.createdAt)}</dd></div>
       {quote.sentAt && <div><dt>Enviado em</dt><dd>{dateTime(quote.sentAt)}</dd></div>}
       {quote.decidedAt && <div><dt>{quote.status === 'APPROVED' ? 'Aprovado em' : quote.status === 'CANCELED' ? 'Cancelado em' : 'Recusado em'}</dt><dd>{dateTime(quote.decidedAt)}</dd></div>}
@@ -321,12 +328,12 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       rows={quote.items.map(item => {
         const estimate = budget?.items.find(row => row.productId === item.productId);
         return [
-          by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
+          by(item.name, <div className="product-cell"><ProductThumb product={{ id: item.productId, name: item.name, imageFileId: item.imageFileId }} source="quotes/products" /><span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
             ...item.recipe.inputs.map(row => row.sku + (row.quantity ? ' ' + quantity(row.quantity) + ' ' + row.symbol : '')), ...item.recipe.colors.map(row => row.label + (row.quantity ? ' ' + quantity(row.quantity) : '')),
           ].join(' · ')} por peça</span>}
           {(item.extras.length > 0 || item.expenses.length > 0) && <span className="hint" style={{ display: 'block' }}>{[
             ...item.extras.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.expenses.map(row => row.title + ' ' + brl(row.value)),
-          ].join(' · ')}</span>}</span>),
+          ].join(' · ')}</span>}</span></div>),
           by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>),
           by(item.price, <span>{brl(item.price)}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>Produzidas {brl(item.salePrice)}{item.stockPrice ? ' · estoque ' + brl(item.stockPrice) : ''}</span>}</span>),
           by(item.total, brl(item.total)),

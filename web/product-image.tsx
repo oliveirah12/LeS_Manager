@@ -4,15 +4,20 @@ import { api, message, notify } from './ui';
 
 export const maxImageBytes = 5 * 1024 * 1024;
 const imagePath = (productId: string) => 'catalog/products/' + productId + '/image';
+type ImageSource = 'catalog/products' | 'stock/products' | 'sales/products' | 'quotes/products';
 /** The file id in the address makes the browser ask again when the image is replaced. */
-const imageUrl = (productId: string, fileId: string) => '/api/' + imagePath(productId) + '?v=' + fileId;
+const imageUrl = (productId: string, fileId: string, source: ImageSource = 'catalog/products') => '/api/' + source + '/' + productId + '/image?v=' + fileId;
 
-export function ProductThumb({ product }: { product: { id: string; name: string; imageFileId?: string | null } }) {
+/**
+ * Each module serves the pictures of its own records, so a thumbnail never asks for catalog:view.
+ * `source` is that module's path, such as "stock/products".
+ */
+export function ProductThumb({ product, source }: { product: { id: string; name: string; imageFileId?: string | null }; source?: ImageSource }) {
   const [failed, setFailed] = useState<string>();
   const fileId = product.imageFileId;
   return <span className="product-thumb">
     {fileId && failed !== fileId
-      ? <img src={imageUrl(product.id, fileId)} alt={'Imagem de ' + product.name} loading="lazy" onError={() => setFailed(fileId)} />
+      ? <img src={imageUrl(product.id, fileId, source)} alt={'Imagem de ' + product.name} loading="lazy" onError={() => setFailed(fileId)} />
       : <ImageIcon size={18} aria-hidden="true" />}
   </span>;
 }
@@ -86,6 +91,7 @@ export function ProductImageField({ product, name, pending, choose, changed }: {
     <p className="hint">JPG, PNG ou WebP, até 5 MB. Aparece na lista do catálogo.{pending && ' A nova imagem é enviada ao salvar o produto.'}</p>
     {message(failure)}
     {preview ? <img className="product-image-preview" src={preview} alt={'Nova imagem de ' + (name || 'produto')} />
-      : product && fileId && <img className="product-image-preview" src={imageUrl(product.id, fileId)} alt={'Imagem de ' + name} />}
+      : product && fileId ? <img className="product-image-preview" src={imageUrl(product.id, fileId)} alt={'Imagem de ' + name} />
+        : <div className="product-image-empty"><ImageIcon size={48} aria-hidden="true" /></div>}
   </section>;
 }

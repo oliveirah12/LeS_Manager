@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Query, Req, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Header, Inject, Param, Patch, Post, Query, Req, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MovementKind, Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -6,6 +6,7 @@ import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit } from '../audit/recorder';
 import { CatalogService } from '../catalog/catalog';
+import { FileService, inlineImage } from '../files/files';
 import { PricingService, stockSettingsFields } from '../catalog/pricing';
 import { anyOf, Database, dayRange, idField, listFilter, parse, sortField } from '../shared';
 import { countFields, initialFields, kitOutFields, movementFields, StockService } from './stock';
@@ -39,7 +40,14 @@ export class StockController {
     @Inject(CatalogService) private catalog: CatalogService,
     @Inject(PricingService) private pricing: PricingService,
     @Inject(Database) private db: Database,
+    @Inject(FileService) private files: FileService,
   ) {}
+
+  /** The picture of a stocked product, for people who see the stock but not the catalog. */
+  @Require('stock:view')
+  @Get('products/:id/image')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async productImage(@Param('id') id: string) { return inlineImage(await this.files.openProductImage(parse(idField, id))); }
 
   @Require('stock:view')
   @Get()

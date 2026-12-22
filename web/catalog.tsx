@@ -67,7 +67,7 @@ export function Catalog({ page, edit, seeStock = false, editStock = false }: {
   const visible = <T extends { active: boolean; sku: string; name: string }>(rows: T[]) => rows.filter(row =>
     matches(query, row.sku, row.name) && (situation === 'all' || row.active === (situation === 'active')));
   const situationBadge = (row: { active: boolean }) => by(row.active ? 'Ativo' : 'Inativo', row.active
-    ? <Badge tone="ok"><span className="dot" />Ativo</Badge> : <Badge>Inativo</Badge>);
+    ? <Badge dot tone="ok">Ativo</Badge> : <Badge>Inativo</Badge>);
   const rowActions = (kind: Status['kind'], row: { id: string; sku: string; active: boolean; deleteBlock?: string | null; fileCount?: number }, open: () => void, extra?: ReactNode) => <div className="actions">
     <button type="button" className="btn secondary small" onClick={open}><Pencil size={14} aria-hidden="true" />Editar</button>
     {extra}
@@ -130,7 +130,7 @@ export function Catalog({ page, edit, seeStock = false, editStock = false }: {
     </>}
     {details && <CatalogDetails target={details} close={() => setDetails(undefined)} />}
 
-    {data && edit && product !== undefined && <Modal wide title={product ? 'Editar produto' : 'Novo produto'} subtitle={product?.sku} close={() => setProduct(undefined)}>
+    {data && edit && product !== undefined && <Modal page title={product ? 'Produto: ' + product.name : 'Novo produto'} subtitle={product?.sku} close={() => setProduct(undefined)}>
       <ProductForm data={data} product={product} editStock={editStock} save={payload => save('products', payload, product?.id)} changed={reload} />
     </Modal>}
     {data && edit && kit !== undefined && <Modal wide title={kit ? 'Editar kit' : 'Novo kit'} subtitle={kit?.sku} close={() => setKit(undefined)}>

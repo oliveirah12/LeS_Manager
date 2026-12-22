@@ -11,7 +11,7 @@ import { siblingsOf } from './slots';
 import { StartPicker } from './start-picker';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useClosePanel, useData,
+  api, Badge, brl, by, dateTime, Field, Filters, Form, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, type Tone, useClosePanel, useData,
 } from './ui';
 
 type Status = 'PLANNED' | 'PRINTING' | 'DONE' | 'CANCELED';
@@ -105,8 +105,8 @@ type Preview = PreviewTotals & {
 type OrderDialog = 'edit' | 'schedule' | 'start' | 'finish' | 'correctPlate' | 'cancel' | 'details' | 'correct' | 'pdf';
 type Dialog = { kind: 'new' } | { kind: OrderDialog; order: Order };
 
-const statuses: Record<Status, { name: string; tone?: 'ok' | 'warn' | 'brand' }> = {
-  PLANNED: { name: 'Planejada' }, PRINTING: { name: 'Em impressão', tone: 'brand' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
+const statuses: Record<Status, { name: string; tone?: Tone }> = {
+  PLANNED: { name: 'Planejada' }, PRINTING: { name: 'Em impressão', tone: 'info' }, DONE: { name: 'Concluída', tone: 'ok' }, CANCELED: { name: 'Cancelada', tone: 'warn' },
 };
 const statusOptions = (Object.keys(statuses) as Status[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'start', direction: 'desc' } as const;
@@ -148,6 +148,7 @@ const platePieces = (order: Order, slot: OrderSlot) => slot.items
   .map(item => quantity(item.quantity) + ' × ' + (order.items.find(row => row.productId === item.productId)?.name ?? item.productId)
     + (item.lost && Number(item.lost) > 0 ? ' (' + quantity(item.lost) + ' perdidas)' : '')).join(' · ');
 const plateStatuses: Record<PlateStatus, string> = { PENDING: 'Pendente', SCHEDULED: 'Agendada', PRINTING: 'Em impressão', DONE: 'Concluída' };
+const plateTones: Record<PlateStatus, Tone | undefined> = { PENDING: undefined, SCHEDULED: 'warn', PRINTING: 'info', DONE: 'ok' };
 /** How a plate stands, with its schedule when it has one. */
 const plateWhen = (slot: OrderSlot) => slot.status === 'PENDING' ? 'Pendente · sem horário'
   : slot.status === 'SCHEDULED' ? 'Agendada para ' + dateTime(slot.plannedStart!) : plateStatuses[slot.status] + ' · ' + dateTime(slot.finishedAt ?? slot.startedAt!);
@@ -244,7 +245,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
       rows={data.orders.map(order => [
         <span className="cell-title">#{order.number}</span>,
         <OrderProducts key={order.id} order={order} />,
-        order.printer.name, <span><Badge tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>
+        order.printer.name, <span><Badge dot tone={statuses[order.status].tone}>{statuses[order.status].name}</Badge>
           {(order.status === 'PLANNED' || order.status === 'PRINTING') && order.slots.some(slot => slot.status === 'PENDING') && <span className="hint" style={{ display: 'block' }}>
             {order.slots.filter(slot => slot.status === 'PENDING').length === 1 ? '1 placa pendente' : order.slots.filter(slot => slot.status === 'PENDING').length + ' placas pendentes'}</span>}
           {order.linkedSale && <span className="hint" style={{ display: 'block' }}><RecordLink kind="sale" number={order.linkedSale.number} /></span>}</span>,
@@ -295,7 +296,7 @@ export function ProductionOrders({ edit, correct, seeCosts, importQuotes }: { ed
     </ModalForm>}
     {data && dialog?.kind === 'correct' && <Modal wide title={'Corrigir ordem #' + dialog.order.number} subtitle="Correção técnica auditada de uma ordem concluída." close={() => setDialog(undefined)}>
       <CorrectOrder order={dialog.order} view={data} seeCosts={seeCosts} done={done} /></Modal>}
-    {dialog?.kind === 'details' && <Modal wide title={'Ordem #' + dialog.order.number} subtitle={statuses[dialog.order.status].name} close={() => setDialog(undefined)}>
+    {dialog?.kind === 'details' && <Modal wide title={'Ordem #' + dialog.order.number} status={<Badge dot tone={statuses[dialog.order.status].tone}>{statuses[dialog.order.status].name}</Badge>} close={() => setDialog(undefined)}>
       <OrderDetails order={dialog.order} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <OrderPdf order={dialog.order} statusName={statuses[dialog.order.status].name} seeCosts={seeCosts} close={() => setDialog(undefined)} />}
   </>;
@@ -517,21 +518,33 @@ function PiecesTable({ items, seeCosts, printMinutes, machineCost, expenseCost, 
       <span>Custo total: <strong>{brl(totalCost)}</strong></span></> : <span>Tempo cobrado: {duration(printMinutes)}</span>} />;
 }
 
+/** The strip at the top of an order: when it starts and ends, how long it takes and how many plates are done. */
+function OrderSummary({ order }: { order: Order }) {
+  const done = order.slots.filter(slot => slot.status === 'DONE').length;
+  const progress = order.slots.length ? Math.round(done / order.slots.length * 100) : 0;
+  return <div className="summary-strip">
+    <div className="summary-tile"><span>Início previsto</span><strong>{order.plannedStart ? dateTime(order.plannedStart) : 'A agendar'}</strong></div>
+    <div className="summary-tile"><span>Término previsto</span><strong>{order.expectedEnd ? dateTime(order.expectedEnd) : '—'}</strong></div>
+    <div className="summary-tile"><span>Tempo estimado</span><strong>{duration(order.estimatedMinutes)}</strong></div>
+    <div className="summary-tile"><span>Progresso</span><strong>{done} de {order.slots.length} {order.slots.length === 1 ? 'placa' : 'placas'}</strong>
+      <span className="progress" role="progressbar" aria-label="Placas concluídas" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+        <span style={{ width: progress + '%' }} /></span></div>
+  </div>;
+}
+
 function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) {
   const finished = order.items.some(item => item.good !== null);
   const short = order.items.filter(item => Number(item.short ?? 0) > 0);
   return <div className="stack">
     {short.length > 0 && <div className="info" role="status"><strong>Produção complementar.</strong> A ordem foi concluída sem {short
       .map(item => quantity(item.short!) + ' ' + item.symbol + ' de ' + item.sku).join(', ')}. Crie outra ordem para essas peças.</div>}
+    <OrderSummary order={order} />
     <dl className="dl">
       <div><dt>{order.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(order.slots.map(slot => slot.printer.name))].join(', ') || order.printer.name}</dd></div>
       {order.customerName && <div><dt>Cliente</dt><dd>{order.customerName}{order.customerId ? ' (cadastrado)' : ''}{order.customerContact ? ' · ' + order.customerContact : ''}</dd></div>}
       {order.linkedSale && <div><dt>Venda</dt><dd><RecordLink kind="sale" number={order.linkedSale.number} />
         <span className="hint" style={{ display: 'block' }}>O preço e o resultado ficam na venda, com o custo desta ordem.</span></dd></div>}
       <div><dt>Criada por</dt><dd>{order.user.name}</dd></div>
-      <div><dt>Início previsto</dt><dd>{order.plannedStart ? dateTime(order.plannedStart) : 'A agendar'}</dd></div>
-      <div><dt>Término previsto</dt><dd>{order.expectedEnd ? dateTime(order.expectedEnd) : '—'}</dd></div>
-      <div><dt>Tempo estimado</dt><dd>{duration(order.estimatedMinutes)}</dd></div>
       {order.startedAt && <div><dt>Início real</dt><dd>{dateTime(order.startedAt)}</dd></div>}
       {order.finishedAt && <div><dt>Encerrada em</dt><dd>{dateTime(order.finishedAt)}</dd></div>}
       {order.printMinutes !== null && <div><dt>Tempo cobrado</dt><dd>{duration(order.printMinutes)}</dd></div>}
@@ -553,7 +566,7 @@ function OrderDetails({ order, seeCosts }: { order: Order; seeCosts: boolean }) 
         by(slot.printer.name, slot.printer.name + (Number(slot.lossPercent) > 0 ? ' · perda ' + decimal(slot.lossPercent) + '%' : '')),
         by(slot.startedAt ?? slot.plannedStart, slot.startedAt ?? slot.plannedStart ? dateTime(slot.startedAt ?? slot.plannedStart!) + (slot.startedAt ? '' : ' (agendado)') : '—'),
         by(slot.printMinutes ?? slot.minutes, duration(slot.printMinutes ?? slot.minutes)),
-        by(slot.status, plateStatuses[slot.status]),
+        by(slot.status, <Badge dot tone={plateTones[slot.status]}>{plateStatuses[slot.status]}</Badge>),
       ])} />
     {order.budget && <BudgetSummary budget={order.budget} minutes={order.estimatedMinutes} />}
     {order.sale.values && <SaleSummary sale={order.sale.values} paymentName={order.sale.paymentName} feePercent={order.sale.feePercent} seeCosts={seeCosts} />}

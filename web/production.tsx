@@ -30,7 +30,7 @@ export function Printers({ edit }: { edit: boolean }) {
         rows={data.printers.map(row => [
           by(row.name, <span className="cell-title">{row.name}</span>), by(row.powerWatts, decimal(row.powerWatts) + ' W'), by(row.hourlyCost, brl(row.hourlyCost)),
           by(row.hourCost, <strong>{brl(row.hourCost)}</strong>),
-          by(row.active ? 'Ativa' : 'Inativa', row.active ? <Badge tone="ok"><span className="dot" />Ativa</Badge> : <Badge>Inativa</Badge>),
+          by(row.active ? 'Ativa' : 'Inativa', row.active ? <Badge dot tone="ok">Ativa</Badge> : <Badge>Inativa</Badge>),
           ...(edit ? [<div className="actions">
             <button type="button" className="btn secondary small" onClick={() => setPrinter(row)}><Pencil size={14} aria-hidden="true" />Editar</button>
             <button type="button" className="btn ghost small" onClick={() => setStatus(row)}>

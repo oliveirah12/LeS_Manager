@@ -7,7 +7,7 @@ import { Authenticated, Require } from '../access/access';
 import { canAccess } from '../access/security';
 import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { productInclude } from '../catalog/catalog';
-import { inlineImage } from '../files/files';
+import { FileService, inlineImage } from '../files/files';
 import { matchingProductIds, orderSearch } from '../production/order-search';
 import { saleFields, saleResult } from '../production/sale';
 import { CompanyService, blankToNull, optionalText } from '../registrations/company';
@@ -75,7 +75,7 @@ const periodFields = z.object({ from: filterField(z.iso.date()), to: filterField
   .refine(({ from, to }) => !from || !to || from <= to, 'O início do período não pode ser depois do fim');
 const salePageSize = 50;
 
-const saleProduct = { select: { id: true, sku: true, name: true, active: true, currentCost: true, ...productInclude } } as const;
+const saleProduct = { select: { id: true, sku: true, name: true, active: true, currentCost: true, imageFileId: true, ...productInclude } } as const;
 const saleInclude = {
   paymentMethod: true, user: { select: { name: true } }, canceledBy: { select: { name: true } },
   installments: { orderBy: [{ number: 'asc' }, { sub: 'asc' }] as Prisma.SaleInstallmentOrderByWithRelationInput[], include: { paymentMethod: { select: { name: true } }, receivedBy: { select: { name: true } } } },
@@ -115,7 +115,7 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
     quote: sale.quote, order: sale.productionOrder && { id: sale.productionOrder.id, number: sale.productionOrder.number, status: sale.productionOrder.status },
     deliveredAt: sale.deliveredAt, waitingDelivery: progress(sale).waiting,
     items: sale.items.map(item => ({
-      productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
+      productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product), imageFileId: item.product.imageFileId,
       quantity: item.quantity, short: item.short, salePrice: item.salePrice, total: lineTotal(item), ...(seeCosts ? { unitCost: (itemCost(sale, item) ?? new Prisma.Decimal(0)).toDecimalPlaces(12) } : {}),
     })),
     kits: sale.kits.map(kit => ({
@@ -171,7 +171,16 @@ const saleOrder = (sort: SaleList['sort']): Prisma.SaleOrderByWithRelationInput[
 
 @Injectable()
 export class SaleService {
-  constructor(@Inject(Database) private db: Database, @Inject(StockService) private stock: StockService, @Inject(CompanyService) private company: CompanyService) {}
+  constructor(
+    @Inject(Database) private db: Database, @Inject(StockService) private stock: StockService, @Inject(CompanyService) private company: CompanyService,
+    @Inject(FileService) private files: FileService,
+  ) {}
+
+  /** Only the picture of a product some sale carries, so sales:view does not open the whole catalog. */
+  async productImage(productId: string) {
+    if (!await this.db.saleItem.count({ where: { productId } })) throw new NotFoundException('Imagem não encontrada.');
+    return this.files.openProductImage(productId);
+  }
 
   /** What was sold in the period, by the day each sale was concluded. Drafts and canceled sales stay out. */
   async totals({ from, to }: z.infer<typeof periodFields>, seeCosts: boolean) {
@@ -479,6 +488,11 @@ export class SaleController {
   @Get('letterhead/logo')
   @Header('X-Content-Type-Options', 'nosniff')
   async logo() { return inlineImage(await this.sales.logo()); }
+
+  @Require('sales:view')
+  @Get('products/:id/image')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async productImage(@Param('id') id: string) { return inlineImage(await this.sales.productImage(parse(idField, id))); }
 
   @Require('sales:operate')
   @Audit('Criar venda')

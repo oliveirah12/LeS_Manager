@@ -204,7 +204,11 @@ function App() {
   const [theme, setTheme] = useState(() => readPreference('theme') ??
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   const mobile = useMediaQuery('(max-width: 760px)');
-  const [collapsed, setCollapsed] = useState(() => readPreference('sidebar.desktop') === 'closed');
+  // A tablet starts with the menu as a rail, so the content keeps the width; each size remembers its own choice.
+  const tablet = useMediaQuery('(min-width: 761px) and (max-width: 1180px)');
+  const [collapsedDesktop, setCollapsedDesktop] = useState(() => readPreference('sidebar.desktop') === 'closed');
+  const [collapsedTablet, setCollapsedTablet] = useState(() => readPreference('sidebar.tablet') !== 'open');
+  const collapsed = tablet ? collapsedTablet : collapsedDesktop;
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
@@ -287,7 +291,8 @@ function App() {
     setTheme(next); savePreference('theme', next);
   }
   function toggleCollapsed() {
-    setCollapsed(!collapsed); savePreference('sidebar.desktop', collapsed ? 'open' : 'closed');
+    if (tablet) { setCollapsedTablet(!collapsed); savePreference('sidebar.tablet', collapsed ? 'open' : 'closed'); return; }
+    setCollapsedDesktop(!collapsed); savePreference('sidebar.desktop', collapsed ? 'open' : 'closed');
   }
   function closeMenu() { setMenuOpen(false); menuButton.current?.focus(); }
 
@@ -390,7 +395,10 @@ function App() {
         {screen && <div className="page" key={screen.id}>
           <div className="page-head">
             <div>
-              {currentGroup && currentGroup.label !== screen.label && <span className="eyebrow">{currentGroup.label}</span>}
+              {currentGroup && currentGroup.label !== screen.label && <nav className="crumbs" aria-label="Trilha"><ol>
+                <li><a href={hashOf(currentGroup.pages[0].id)} onClick={event => { event.preventDefault(); navigate(currentGroup.pages[0].id); }}>{currentGroup.label}</a></li>
+                <li aria-current="page">{screen.label}</li>
+              </ol></nav>}
               <h1 ref={heading} tabIndex={-1}>{screen.id === 'home' ? greeting(identity.name) : screen.label}</h1>
               {page && pageDescriptions[page] && <p>{pageDescriptions[page]}</p>}
             </div>
