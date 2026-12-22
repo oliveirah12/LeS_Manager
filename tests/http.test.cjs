@@ -286,7 +286,9 @@ test('API REST com PostgreSQL', {
       method: 'POST', headers: { 'x-forwarded-for': '198.51.100.' + ++sessions }, body: { email, code: user.code, password, confirmation: password },
     });
     expectStatus(activation, 200);
-    return (path, options = {}) => request(path, { ...options, cookie: activation.cookie });
+    const call = (path, options = {}) => request(path, { ...options, cookie: activation.cookie });
+    call.cookie = activation.cookie;
+    return call;
   }
 
   await t.test('mínimo, margem e preço exigem as permissões de estoque', async () => {
@@ -2149,7 +2151,8 @@ test('API REST com PostgreSQL', {
     const edit = inputs => admin('/production/orders/' + order.id, { method: 'PATCH', body: { ...plan, slots: [plate('2027-03-01T10:00:00.000Z', inputs)] } });
     const colorLine = (inputId, quantity, color = colorInputId) => ({ productId: piece.id, colorInputId: color, inputId, quantity });
     expectStatus(await edit([colorLine(piece.id, '10')]), 409);
-    expectStatus(await edit([colorLine(brandAProduct.id, '10', brandAProduct.id)]), 404);
+    // A color outside the recipe, an unknown id included, is refused by the plate consumption rule.
+    expectStatus(await edit([colorLine(brandAProduct.id, '10', brandAProduct.id)]), 400);
     const split = expectStatus(await edit([colorLine(brandAProduct.id, '100'), colorLine(brandBProduct.id, '150')]), 200);
     assert.deepEqual(split.inputs.map(input => [input.inputId, input.planned]).sort(), [[brandAProduct.id, '100'], [brandBProduct.id, '150']].sort());
     // Starting reserves each brand, and finishing takes each brand at its own cost: 100 × 0.10 + 150 × 0.14 = 31.
