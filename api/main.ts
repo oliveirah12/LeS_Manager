@@ -24,6 +24,7 @@ import { PlateLifecycleController, PlateLifecycleService } from './production/pl
 import { ProductionOrderController, ProductionOrderService } from './production/orders';
 import { PaymentMethodController, PaymentMethodService } from './production/payments';
 import { ProductionController, ProductionService } from './production/production';
+import { ProductionSummaryController, ProductionSummaryService } from './production/summary';
 import { PurchaseDocumentController, PurchaseDocumentSearch, PurchaseDocumentSearchController, PurchaseDocumentService } from './purchases/documents';
 import { PurchaseController, PurchaseService } from './purchases/purchases';
 import { CompanyController, CompanyService } from './registrations/company';
@@ -62,8 +63,8 @@ class StockModule {}
 class FinanceModule {}
 
 @Module({
-  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, PlateLifecycleController, ProductionOrderController, PaymentMethodController],
-  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PlateLifecycleService, PaymentMethodService],
+  imports: [StockModule], controllers: [ProductionController, ProductionCorrectionController, PlateCorrectionController, PlateLifecycleController, ProductionOrderController, PaymentMethodController, ProductionSummaryController],
+  providers: [ProductionService, ProductionOrderService, ProductionCorrectionService, PlateCorrectionService, PlateLifecycleService, PaymentMethodService, ProductionSummaryService],
   exports: [ProductionOrderService],
 })
 class ProductionModule {}

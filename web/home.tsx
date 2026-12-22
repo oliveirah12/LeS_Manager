@@ -1,7 +1,9 @@
-import { ArrowDownRight, ArrowUpRight, Boxes, ChevronRight, Package, PackageX, Plus, RefreshCw, Tag, Wallet } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Boxes, CalendarClock, ChartColumn, ChevronRight, Package, PackageX, Plus, Printer, RefreshCw, Tag, Wallet } from 'lucide-react';
+import { decimal, displayDate } from './format';
 import type { Page } from './main';
+import { RecordLink } from './record-link';
 import {
-  baseUnit, brl, dateTime, Empty, Identity, Loading, message, PageActions, Product, quantity, relativeTime, StockView, today, useData,
+  Badge, baseUnit, brl, dateTime, Empty, Identity, Loading, message, PageActions, Product, quantity, relativeTime, StockView, today, type Tone, useData,
 } from './ui';
 
 type Movement = { id: string; kind: string; quantity: string; createdAt: string; product: Pick<Product, 'sku' | 'name' | 'unit'>; user: { name: string } };
@@ -24,6 +26,8 @@ export function Home({ identity, can, navigate }: { identity: Identity; can: (pe
   const quoting = can('quotes:operate');
   const selling = can('sales:operate');
   const stocking = stock && can('stock:operate');
+  const sales = can('sales:view');
+  const production = can('production:view');
   return <>
     {(quoting || selling || stocking) && <PageActions>
       {stocking && <button type="button" className={'btn' + (quoting || selling ? ' ghost' : '')} onClick={() => navigate('stock')}>
@@ -33,9 +37,10 @@ export function Home({ identity, can, navigate }: { identity: Identity; can: (pe
       {selling && <button type="button" className="btn" onClick={() => navigate('sales', 'novo=1')}>
         <Plus size={16} aria-hidden="true" />Nova venda</button>}
     </PageActions>}
+    <Overview sales={sales} costs={stock} production={production} />
     {stock && <StockSummary navigate={navigate} />}
     {finance && <FinanceSummary navigate={navigate} edit={can('finance:operate')} />}
-    {!stock && !finance && <section className="section">
+    {!stock && !finance && !sales && !production && <section className="section">
       <div className="section-head"><div><h2>Atalhos</h2><p>Áreas disponíveis para o perfil {identity.profileName}.</p></div></div>
       <div className="list card">
         {catalog && <button type="button" className="list-row" onClick={() => navigate('products')}>
@@ -143,3 +148,101 @@ function FinanceSummary({ navigate, edit }: { navigate: (page: Page) => void; ed
       <RefreshCw size={14} aria-hidden="true" />Última sincronização em {dateTime(current.updatedAt)}. Atualize pelo Extrato.</p>}
   </section>;
 }
+
+type Trend = { current: number; previous: number };
+type SaleTotals = { count: number; total: string; result?: { marginPercent: string | null; unknown: number } };
+type TodayPlate = { orderId: string; orderNumber: number; position: number; printer: string; status: 'PENDING' | 'SCHEDULED' | 'PRINTING' | 'DONE'; start: string; pieces: string };
+type ProductionSummary = {
+  plates: { last30: number; previous30: number }; week: { day: string; plates: number }[];
+  orders: { planned: number; printing: number; done: number }; today: TodayPlate[];
+};
+const plateNames: Record<TodayPlate['status'], [string, Tone | undefined]> = {
+  PENDING: ['Pendente', undefined], SCHEDULED: ['Agendada', 'warn'], PRINTING: ['Em impressão', 'info'], DONE: ['Concluída', 'ok'],
+};
+
+/** Change against the previous period, with an arrow and a word so it never relies on color. Up is good for every figure here. */
+function Delta({ current, previous }: Trend) {
+  if (!previous) return <small>Sem base nos 30 dias anteriores</small>;
+  const change = (current - previous) / previous * 100;
+  const up = change >= 0;
+  return <small className={'delta ' + (up ? 'up' : 'down')}>
+    {up ? <ArrowUpRight size={14} aria-hidden="true" /> : <ArrowDownRight size={14} aria-hidden="true" />}
+    {(up ? '+' : '') + change.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% <span className="muted">sobre os 30 dias anteriores</span>
+  </small>;
+}
+
+/** The last 30 days next to the 30 before them: sales, margin and finished plates, each shown only with its permission. */
+function Overview({ sales, costs, production }: { sales: boolean; costs: boolean; production: boolean }) {
+  const to = today();
+  const shift = (days: number) => new Date(Date.parse(to + 'T12:00:00Z') - days * 86400000).toISOString().slice(0, 10);
+  const recent = useData<SaleTotals>(sales ? 'sales/totals?' + new URLSearchParams({ from: shift(29), to }) : null);
+  const before = useData<SaleTotals>(sales ? 'sales/totals?' + new URLSearchParams({ from: shift(59), to: shift(30) }) : null);
+  const plates = useData<ProductionSummary>(production ? 'production/summary' : null);
+  if (!sales && !production) return null;
+  const margin = recent.data?.result;
+  return <section className="stack" aria-labelledby="home-overview">
+    <h2 id="home-overview" className="sr-only">Últimos 30 dias</h2>
+    {message(recent.error || before.error || plates.error)}
+    <div className="kpis">
+      {sales && <div className="card kpi"><span>Vendas · 30 dias</span><strong>{brl(recent.data?.total ?? null)}</strong>
+        {recent.data && before.data ? <Delta current={Number(recent.data.total)} previous={Number(before.data.total)} />
+          : <small>{recent.loading ? 'Carregando…' : ''}</small>}</div>}
+      {sales && <div className="card kpi"><span>Vendas concluídas · 30 dias</span><strong>{recent.data?.count ?? '—'}</strong>
+        {recent.data && before.data ? <Delta current={recent.data.count} previous={before.data.count} /> : <small />}</div>}
+      {sales && costs && <div className="card kpi"><span>Margem média · 30 dias</span>
+        <strong className={margin?.marginPercent ? 'accent' : undefined}>{margin?.marginPercent ? decimal(margin.marginPercent) + '%' : '—'}</strong>
+        <small>{margin?.unknown ? margin.unknown + (margin.unknown === 1 ? ' venda aguarda' : ' vendas aguardam') + ' o custo da ordem' : 'Sobre o total vendido'}</small></div>}
+      {production && <div className="card kpi"><span>Placas impressas · 30 dias</span><strong>{plates.data?.plates.last30 ?? '—'}</strong>
+        {plates.data ? <Delta current={plates.data.plates.last30} previous={plates.data.plates.previous30} /> : <small />}</div>}
+    </div>
+    {production && plates.data && <ProductionOverview summary={plates.data} />}
+  </section>;
+}
+
+const weekday = (day: string) => new Date(day + 'T12:00:00Z').toLocaleDateString('pt-BR', { weekday: 'short', timeZone: 'UTC' }).replace('.', '');
+
+function ProductionOverview({ summary }: { summary: ProductionSummary }) {
+  const now = today();
+  const top = Math.max(1, ...summary.week.map(row => row.plates));
+  const { planned, printing, done } = summary.orders;
+  const total = planned + printing + done;
+  const parts = [
+    { key: 'printing', name: 'Em impressão', value: printing }, { key: 'planned', name: 'Planejadas', value: planned }, { key: 'done', name: 'Concluídas em 30 dias', value: done },
+  ];
+  return <div className="dashboard-grid">
+    <section className="card chart-card" aria-labelledby="home-week">
+      <div className="section-head"><h3 id="home-week"><ChartColumn size={16} aria-hidden="true" />Placas da semana</h3>
+        <span className="muted">{summary.week.reduce((sum, row) => sum + row.plates, 0)} no total</span></div>
+      <div className="week-bars" aria-hidden="true">
+        {summary.week.map(row => <div key={row.day} className={'week-bar' + (row.day === now ? ' current' : '')} title={weekday(row.day) + ': ' + row.plates + (row.plates === 1 ? ' placa' : ' placas')}>
+          <span className="value">{row.day === now || row.plates === top && row.plates > 0 ? row.plates : ''}</span>
+          <span className="bar" style={{ height: row.plates ? Math.max(4, row.plates / top * 100) + '%' : 0 }} />
+          <span className="day">{weekday(row.day)}</span>
+        </div>)}
+      </div>
+      <table className="sr-only"><caption>Placas terminadas por dia nesta semana</caption>
+        <tbody>{summary.week.map(row => <tr key={row.day}><th scope="row">{displayDate(row.day)}</th><td>{row.plates}</td></tr>)}</tbody></table>
+    </section>
+    <section className="card chart-card" aria-labelledby="home-orders">
+      <div className="section-head"><h3 id="home-orders"><Printer size={16} aria-hidden="true" />Ordens de produção</h3><span className="muted">{total} no total</span></div>
+      {total ? <div className="segmented-bar" role="img" aria-label={parts.map(part => part.name + ': ' + part.value).join(', ')}>
+        {parts.filter(part => part.value).map(part => <span key={part.key} className={'part ' + part.key} style={{ flexGrow: part.value }}
+          title={part.name + ': ' + part.value + ' (' + Math.round(part.value / total * 100) + '%)'}>{part.value / total >= .12 ? part.value : ''}</span>)}
+      </div> : <Empty>Nenhuma ordem aberta ou concluída nos últimos 30 dias.</Empty>}
+      <ul className="legend">{parts.map(part => <li key={part.key}><span className={'swatch ' + part.key} aria-hidden="true" />{part.name}<strong>{part.value}</strong></li>)}</ul>
+    </section>
+    <section className="card" aria-labelledby="home-today">
+      <div className="section-head" style={{ padding: '14px 16px', borderBottom: '1px solid var(--line)' }}>
+        <h3 id="home-today"><CalendarClock size={16} aria-hidden="true" />Impressões de hoje</h3>
+        {summary.today.length > 0 && <span className="badge">{summary.today.length}</span>}</div>
+      {summary.today.length ? <div className="list">{summary.today.map(plate => <div className="list-row" key={plate.orderId + plate.position}>
+        <span className={'icon-tile' + (plate.status === 'PRINTING' ? ' info' : plate.status === 'DONE' ? ' ok' : '')}><Printer size={16} aria-hidden="true" /></span>
+        <span className="grow"><span className="title">Placa {plate.position} · <RecordLink kind="order" number={plate.orderNumber} /></span>
+          <span className="sub">{plate.pieces || 'Sem peças'} · {plate.printer}</span></span>
+        <span className="today-time"><strong className="num">{timeOf(plate.start)}</strong><Badge dot tone={plateNames[plate.status][1]}>{plateNames[plate.status][0]}</Badge></span>
+      </div>)}</div> : <Empty>Nenhuma placa agendada para hoje.</Empty>}
+    </section>
+  </div>;
+}
+
+const timeOf = (value: string) => new Date(value).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });

@@ -2321,6 +2321,11 @@ test('API REST com PostgreSQL', {
     assert.ok(expectStatus(await viewer('/quotes?search=' + draft.number), 200).quotes.some(row => row.id === draft.id));
     assert.equal(expectStatus(await viewer('/quotes/letterhead'), 200).notes, company.notes);
     expectStatus(await viewer('/quotes/products/' + statue.id + '/image'), 404);
+    // The home page summary of production follows production:view, which this quote reader lacks.
+    expectStatus(await viewer('/production/summary'), 403);
+    const production = expectStatus(await admin('/production/summary'), 200);
+    assert.deepEqual(Object.keys(production), ['plates', 'week', 'orders', 'today']);
+    assert.equal(production.week.length, 7);
     const full = expectStatus(await admin('/quotes?status=DRAFT'), 200).quotes.find(row => row.id === draft.id);
     assert.ok(full.budget.totalCost);
     assert.equal(full.items[0].marginPercent, '40');
