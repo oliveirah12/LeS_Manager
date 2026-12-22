@@ -66,7 +66,7 @@ export async function brandPicker(tx: Prisma.TransactionClient, products: Colore
     for (const line of picked) free.set(line.inputId, free.get(line.inputId)!.minus(line.planned));
     return picked.map(line => ({ inputId: line.inputId, planned: storedDecimal(line.planned) }));
   };
-  return { pick, members };
+  return { pick, members, colors };
 }
 
 /** What the forms need from each product to offer its colors. */
@@ -79,7 +79,7 @@ type ChoiceProduct = Prisma.ProductGetPayload<{ select: typeof colorChoiceSelect
 export const productColors = (product: ChoiceProduct, seeStock: boolean) => ({
   exactInputIds: product.recipe.map(row => row.inputId),
   colors: product.colorRecipe.map(row => ({
-    id: row.colorInput.id, ...(seeStock ? { needed: row.quantity.times(product.wastePercent.div(100).plus(1)).toDecimalPlaces(12) } : {}),
+    id: row.colorInput.id, ...(seeStock && row.quantity ? { needed: row.quantity.times(product.wastePercent.div(100).plus(1)).toDecimalPlaces(12) } : {}),
   })),
 });
 

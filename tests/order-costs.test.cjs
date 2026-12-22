@@ -3,6 +3,7 @@ const { test } = require('node:test');
 require('reflect-metadata');
 const { Prisma } = require('@prisma/client');
 const { presentOrder, ProductionOrderService } = require('../dist/api/production/orders.js');
+const { PlateLifecycleService } = require('../dist/api/production/plate-lifecycle.js');
 const { pickBrands, planExpenses, setInputTotals, splitColor, substituteInputs } = require('../dist/api/production/plan.js');
 
 const { brandPicker, brandsInUse, colorChoices, productColors } = require('../dist/api/production/brands.js');
@@ -39,6 +40,7 @@ function service(stored) {
   };
   return new ProductionOrderService(db, {});
 }
+const plates = stored => new PlateLifecycleService(service(stored).db, {}, service(stored));
 
 test('an order only carries costs for a profile with stock:view', () => {
   assert.doesNotMatch(JSON.stringify(presentOrder(order(), false)), sensitive);
@@ -61,10 +63,10 @@ test('the finish preview keeps pieces and time but drops values without stock:vi
     finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false,
     items: [{ productId: 'piece', lost: d(1) }], inputs: [{ inputId: 'pla', used: d(10) }],
   };
-  const hidden = await service(order()).preview('order', null, data, false);
+  const hidden = await plates(order()).preview('order', null, data, false);
   assert.doesNotMatch(JSON.stringify(hidden), sensitive);
   assert.deepEqual([hidden.printMinutes, hidden.items[0].good.toFixed(), hidden.items[0].lost.toFixed()], [60, '1', '1']);
-  assert.ok((await service(order()).preview('order', null, data, true)).totalCost.gt(0));
+  assert.ok((await plates(order()).preview('order', null, data, true)).totalCost.gt(0));
 });
 
 test('the sale stays visible but profit and margin need stock:view', () => {
@@ -79,8 +81,9 @@ test('pieces from stock enter the sale and its result at the average, never the 
   const stored = order('PLANNED');
   stored.items[0] = { ...stored.items[0], fromStock: d(1), product: { ...stored.items[0].product, currentCost: d(3) } };
   const { sale, items } = presentOrder(stored, true, d(4));
-  // 3 pieces at 10 with 10% off and a 5% fee: net 25.65. Cost: 4 produced + 1 piece at 3.
-  assert.deepEqual([sale.values.gross.toFixed(), sale.values.net.toFixed(), sale.values.profit.toFixed()], ['30', '25.65', '18.65']);
+  // 3 pieces at 10 with 10% off and a 5% fee: net 25.65. Cost: 4 produced + 1 piece at 3. The plate typed nothing, so the
+  // 10 g of PLA are extras of all 3 pieces: the stock piece keeps its third, 3.333 g at 0.1, out of the production cost.
+  assert.deepEqual([sale.values.gross.toFixed(), sale.values.net.toFixed(), sale.values.profit.toFixed()], ['30', '25.65', '18.316666666667']);
   assert.equal(items[0].stockUnitCost.toFixed(), '3');
   const done = { ...stored, status: 'DONE', saleGross: d(30), saleDiscount: d(3), saleTotal: d(27), saleFee: d('1.35'), saleNet: d('25.65'), feePercent: d(5), paymentName: 'Pix' };
   done.items = [{ ...stored.items[0], stockUnitCost: d(2) }];
@@ -96,13 +99,14 @@ test('a finished order shows the frozen sale, even if the payment method changes
   assert.deepEqual([sale.paymentName, sale.feePercent.toFixed(), sale.values.net.toFixed()], ['Pix', '5', '17.1']);
 });
 
-test('the finish preview sells only the good pieces', async () => {
-  const data = {
-    finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false,
-    items: [{ productId: 'piece', lost: d(1) }], inputs: [{ inputId: 'pla', used: d(10) }],
-  };
-  const { sale } = await service(order()).preview('order', null, data, false);
-  assert.deepEqual([sale.gross.toFixed(), sale.total.toFixed(), sale.net.toFixed()], ['10', '9', '8.55']);
+test('the finish preview sells only the good pieces, and a shortfall goes to a new plate instead', async () => {
+  const data = { finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false, inputs: [{ inputId: 'pla', used: d(10) }] };
+  const short = await plates(order()).preview('order', null, { ...data, items: [{ productId: 'piece', lost: d(1) }] }, false);
+  assert.deepEqual([short.last, short.sale, short.missing.map(row => row.sku + ' × ' + row.quantity.toFixed())], [false, null, ['PECA × 1']]);
+  // Three came off the plate and one was lost: the two ordered pieces are there, so the order ends and sells them.
+  const { last, sale, items } = await plates(order()).preview('order', null, { ...data, items: [{ productId: 'piece', produced: d(3), approved: d(2) }] }, false);
+  assert.deepEqual([last, items[0].good.toFixed(), items[0].lost.toFixed()], [true, '2', '1']);
+  assert.deepEqual([sale.gross.toFixed(), sale.total.toFixed(), sale.net.toFixed()], ['20', '18', '17.1']);
   assert.equal(sale.profit, undefined);
 });
 
@@ -118,7 +122,7 @@ test('the finish preview charges the input expense on the real consumption', asy
   const data = {
     finishedAt: new Date('2026-11-21T11:00:00.000Z'), absorbLoss: false, shipOut: false, items: [], inputs: [{ inputId: 'pla', used: d(5) }],
   };
-  const preview = await service(order()).preview('order', null, data, true);
+  const preview = await plates(order()).preview('order', null, data, true);
   assert.equal(preview.expenseCost.toFixed(), '0.1');
   assert.equal(preview.totalCost.toFixed(), '2.8');
 });
@@ -179,7 +183,7 @@ const colored = (sku, exact = []) => ({ sku, wastePercent: d(10), recipe: exact.
 const brandDb = {
   product: { findMany: async () => [roll('a', 100), roll('b', 90)] },
   // Brand a has more balance, but a running print holds 30 of it.
-  productionConsumption: { groupBy: async () => [{ inputId: 'a', _sum: { planned: d(30), released: d(0) } }] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] },
+  productionConsumption: { findMany: async () => [{ orderId: 'o', productId: 'p', inputId: 'a', planned: d(30), released: d(0) }] }, productionSlot: { findMany: async () => [] }, productionSlotItem: { groupBy: async () => [] }, productionItem: { groupBy: async () => [], findMany: async () => [] }, saleItem: { groupBy: async () => [], findMany: async () => [] }, saleKitComponent: { groupBy: async () => [], findMany: async () => [] },
 };
 
 test('a chosen brand takes the whole color, and without a choice the free balance decides', async () => {
@@ -211,20 +215,22 @@ test('the forms get the most available brand first, and balances only with stock
   assert.doesNotMatch(JSON.stringify(hidden), /free|needed|cost/i);
 });
 
-const { allocateExtras, mergeExtras } = require('../dist/api/production/extras.js');
+const { mergeExtras, requireExtras } = require('../dist/api/production/extras.js');
 
-test('an extra input is shared by value, in equal parts, and by value again for the total', () => {
-  const items = [{ productId: 'a', planned: d(2), salePrice: d(30) }, { productId: 'b', planned: d(1), salePrice: d(40) }];
-  const shares = allocation => allocateExtras(items, [{ inputId: 'bag', quantity: d(5), allocation }]).map(row => [row.productId, row.planned.toFixed()]);
-  assert.deepEqual(shares('VALUE'), [['a', '3'], ['b', '2']]);
-  assert.deepEqual(shares('EQUAL'), [['a', '2.5'], ['b', '2.5']]);
-  // The stock needs a product to issue from, so a quote's TOTAL extra follows the value in the order.
-  assert.deepEqual(shares('TOTAL'), [['a', '3'], ['b', '2']]);
-  // Without prices, a split by value falls back to equal parts, and the sum stays exact.
-  const free = allocateExtras(items.map(item => ({ ...item, salePrice: null })), [{ inputId: 'bag', quantity: d(1), allocation: 'VALUE' }]);
-  assert.deepEqual(free.map(row => row.planned.toFixed()), ['0.5', '0.5']);
-  const thirds = allocateExtras([...items, { productId: 'c', planned: d(1), salePrice: d(60) }], [{ inputId: 'bag', quantity: d(1), allocation: 'EQUAL' }]);
-  assert.equal(thirds.reduce((sum, row) => sum.plus(row.planned), d(0)).toFixed(), '1');
+test('an extra belongs to one product: an active input, once per product, never a product of the same document', async () => {
+  const inputs = [
+    { id: 'bag', sku: 'SACO', active: true, type: { isInput: true } }, { id: 'old', sku: 'VELHO', active: false, type: { isInput: true } },
+    { id: 'a', sku: 'PECA', active: true, type: { isInput: true } },
+  ];
+  const tx = { product: { findMany: async ({ where }) => inputs.filter(row => where.id.in.includes(row.id)) } };
+  const line = (productId, ...ids) => ({ productId, extras: ids.map(inputId => ({ inputId, quantity: d(1) })) });
+  // The same input may go with two products.
+  assert.deepEqual((await requireExtras(tx, [line('a', 'bag'), line('b', 'bag')], ['a', 'b'])).map(row => row.sku), ['SACO']);
+  await assert.rejects(requireExtras(tx, [line('a', 'bag', 'bag')], ['a']), /uma vez por produto/);
+  await assert.rejects(requireExtras(tx, [line('b', 'a')], ['a', 'b']), /produto deste documento/);
+  await assert.rejects(requireExtras(tx, [line('a', 'old')], ['a']), /não é um insumo ativo/);
+  // An inactive input stays where the document already had it.
+  assert.equal((await requireExtras(tx, [line('a', 'old')], ['a'], ['old'])).length, 1);
 });
 
 test('an extra adds to the line the product already has for that input, an exact one first', () => {

@@ -32,7 +32,7 @@ function Differences({ before, after }: { before: Values; after: Values }) {
 
 export function CorrectOrder({ order, view, seeCosts, done }: { order: Order; view: OrdersView; seeCosts: boolean; done: (text: string) => Promise<void> }) {
   const [review, setReview] = useState<{ payload: Values; preview: Preview }>();
-  const [manual, setManual] = useState(() => order.expenses.filter(row => row.source === 'MANUAL').map((row, key) => ({ key, title: row.title, value: row.value })));
+  const [manual, setManual] = useState(() => order.expenses.filter(row => row.source === 'MANUAL').map((row, key) => ({ key, title: row.title, value: row.value, charged: Boolean(row.charged), productId: row.productId ?? '' })));
   const closePanel = useClosePanel();
   const path = 'production/orders/' + order.id + '/correction';
   const inputExpense = (inputId: string) => order.expenses.find(row => row.source === 'INPUT' && row.inputId === inputId)?.value ?? '0';
@@ -70,9 +70,9 @@ export function CorrectOrder({ order, view, seeCosts, done }: { order: Order; vi
       const value = typed(values.get('expense' + input.inputId)) || '0';
       return changed(value, inputExpense(input.inputId)) ? [{ inputId: input.inputId, value }] : [];
     });
-    const current = order.expenses.filter(row => row.source === 'MANUAL').map(row => row.title + '|' + plain(row.value));
-    const next = manual.map(row => ({ title: row.title.trim(), value: typed(row.value) }));
-    if (JSON.stringify(current) !== JSON.stringify(next.map(row => row.title + '|' + plain(row.value)))) body.manualExpenses = next;
+    const current = order.expenses.filter(row => row.source === 'MANUAL').map(row => row.title + '|' + plain(row.value) + '|' + Boolean(row.charged) + '|' + (row.productId ?? ''));
+    const next = manual.map(row => ({ title: row.title.trim(), value: typed(row.value), charged: row.charged, productId: row.productId || null }));
+    if (JSON.stringify(current) !== JSON.stringify(next.map(row => row.title + '|' + plain(row.value) + '|' + row.charged + '|' + (row.productId ?? '')))) body.manualExpenses = next;
     const discount = typed(values.get('discountPercent')) || '0';
     if (changed(discount, order.sale.discountPercent)) body.discountPercent = discount;
     const paymentId = String(values.get('paymentMethodId') ?? '');
@@ -116,11 +116,17 @@ export function CorrectOrder({ order, view, seeCosts, done }: { order: Order; vi
         {manual.map(row => <div className="form-grid" key={row.key}>
           <label>Título<input required value={row.title} onChange={event => setManual(rows => rows.map(line => line.key === row.key ? { ...line, title: event.target.value } : line))} /></label>
           <label>Valor<input required inputMode="decimal" value={row.value} onChange={event => setManual(rows => rows.map(line => line.key === row.key ? { ...line, value: event.target.value } : line))} /></label>
+          <label>Produto<select value={row.productId} onChange={event => setManual(rows => rows.map(line => line.key === row.key ? { ...line, productId: event.target.value } : line))}>
+            <option value="">Todos os produtos</option>
+            {order.items.map(item => <option key={item.productId} value={item.productId}>{item.sku + ' · ' + item.name}</option>)}
+          </select></label>
+          <label className="check"><input type="checkbox" checked={row.charged} onChange={event => setManual(rows => rows.map(line => line.key === row.key ? { ...line, charged: event.target.checked } : line))} />
+            Cobrada do cliente</label>
           <button type="button" className="btn ghost small" style={{ alignSelf: 'end' }} onClick={() => setManual(rows => rows.filter(line => line.key !== row.key))}>
             <Trash2 size={14} aria-hidden="true" />Remover</button>
         </div>)}
         <button type="button" className="btn secondary small" style={{ alignSelf: 'flex-start' }}
-          onClick={() => setManual(rows => [...rows, { key: Math.max(-1, ...rows.map(line => line.key)) + 1, title: '', value: '' }])}>
+          onClick={() => setManual(rows => [...rows, { key: Math.max(-1, ...rows.map(line => line.key)) + 1, title: '', value: '', charged: false, productId: '' }])}>
           <Plus size={14} aria-hidden="true" />Adicionar despesa</button>
         <h3>Venda</h3>
         <div className="form-grid">
@@ -209,7 +215,7 @@ export function CorrectPlate({ order, seeCosts, done }: { order: Order; seeCosts
         <div className="form-grid">{slot.items.map(item => {
           const product = order.items.find(row => row.productId === item.productId);
           return <Field key={item.productId} name={'lost' + item.productId} label={(product?.sku ?? '') + ' perdidas (' + symbol(item.productId) + ')'} inputMode="decimal"
-            required={false} defaultValue={item.lost ?? '0'} hint={'De ' + quantity(item.quantity) + ' nesta placa'} />;
+            required={false} defaultValue={item.lost ?? '0'} hint={'De ' + quantity(item.produced ?? item.quantity) + ' produzidas nesta placa'} />;
         })}</div>
         <h3>Consumo real</h3>
         <div className="form-grid">{inputs.map(input => <Field key={input.inputId} name={'used' + input.inputId} label={input.sku + ' (' + symbol(input.inputId) + ')'}

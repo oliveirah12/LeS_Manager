@@ -38,27 +38,33 @@ export function machineCost(hourCost: Prisma.Decimal | null, printMinutes: Prism
 export const recipeColors = (db: Prisma.TransactionClient, products: { colorRecipe: { colorInput: Prisma.ColorInputGetPayload<{ select: typeof colorLabelSelect }> }[] }[]) =>
   colorMembersById(db, products.flatMap(product => product.colorRecipe.map(row => row.colorInput)));
 
+/** True when every line of the recipe says how much it uses. The quantity is optional, and without it there is no estimate. */
+export const estimable = (product: { recipe: { quantity: Prisma.Decimal | null }[]; colorRecipe: { quantity: Prisma.Decimal | null }[] }) =>
+  [...product.recipe, ...product.colorRecipe].every(row => row.quantity !== null);
+
 /**
  * Price formation of a product. A manufactured product with a recipe costs its inputs with waste plus the machine time,
  * each color at the average of its brands. Any other product costs its moving average. Inactive costs stay linked but stop pricing the product.
+ * A recipe with a line without quantity has no estimate: the base cost stays unknown and `noEstimate` says why.
  */
 export function productPricing(product: PricedProduct, energyRate: Prisma.Decimal, colors = new Map<string, ColorMember[]>()) {
   const fromRecipe = product.type.isManufactured && product.recipe.length + product.colorRecipe.length > 0;
-  const material = fromRecipe ? recipeEstimate(product.wastePercent, [
+  const noEstimate = fromRecipe && !estimable(product);
+  const material = fromRecipe && !noEstimate ? recipeEstimate(product.wastePercent, [
     ...product.recipe.map(row => ({
-      sku: row.input.sku, quantity: row.quantity, active: row.input.active, balance: row.input.quantity, reserved: new Prisma.Decimal(0), unitCost: row.input.currentCost,
+      sku: row.input.sku, quantity: row.quantity!, active: row.input.active, balance: row.input.quantity, reserved: new Prisma.Decimal(0), unitCost: row.input.currentCost,
     })),
-    ...product.colorRecipe.map(row => ({ sku: colorLabel(row.colorInput), quantity: row.quantity, ...colorLine(colors.get(row.colorInput.id) ?? []) })),
+    ...product.colorRecipe.map(row => ({ sku: colorLabel(row.colorInput), quantity: row.quantity!, ...colorLine(colors.get(row.colorInput.id) ?? []) })),
   ]) : null;
   const hourCost = product.printer ? printerHourCost(product.printer.powerWatts, energyRate, product.printer.hourlyCost) : null;
   const machine = fromRecipe ? machineCost(hourCost, product.printMinutes) : null;
   const costs = product.costs.map(row => row.costItem);
   return {
-    source: fromRecipe ? 'RECIPE' as const : 'AVERAGE' as const,
+    source: fromRecipe ? 'RECIPE' as const : 'AVERAGE' as const, noEstimate,
     materialCost: material?.unitCost ?? null, partialCost: material?.partialCost ?? false, machineCost: machine,
     printMinutes: product.printMinutes, printer: product.printer && { id: product.printer.id, name: product.printer.name, hourCost },
     marginPercent: product.marginPercent, salePrice: product.salePrice, costs,
-    ...pricingBreakdown(material ? material.unitCost.plus(machine ?? 0) : product.currentCost, costs.filter(cost => cost.active), product.marginPercent, product.salePrice),
+    ...pricingBreakdown(material ? material.unitCost.plus(machine ?? 0) : noEstimate ? null : product.currentCost, costs.filter(cost => cost.active), product.marginPercent, product.salePrice),
   };
 }
 

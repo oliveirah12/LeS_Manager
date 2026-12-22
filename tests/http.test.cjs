@@ -486,6 +486,91 @@ test('API REST com PostgreSQL', {
     assert.equal((await productMovements(product.id, 'OUT')).length, 1);
   });
 
+  await t.test('clientes: cadastro, busca para quem preenche documentos, cópia na venda e despesas cobradas', async () => {
+    const registrar = await session('CLIENTE-CADASTRO', ['registrations:operate']);
+    const seller = await session('CLIENTE-VENDA', ['sales:operate']);
+    const quoter = await session('CLIENTE-ORCAMENTO', ['quotes:view']);
+    const stranger = await session('CLIENTE-SEM', ['stock:operate']);
+    const name = sku('Cliente Cadastrado');
+    const body = { name, document: '529.982.247-25', contact: '11 99999-0000', email: 'Cliente@Exemplo.com', address: 'Rua A, 1', district: 'Centro', zipCode: '01310100', city: 'São Paulo', state: 'sp' };
+
+    expectStatus(await seller('/customers', { method: 'POST', body }), 403);
+    expectStatus(await registrar('/customers', { method: 'POST', body: { ...body, document: '111.111.111-11' } }), 400);
+    const customer = expectStatus(await registrar('/customers', { method: 'POST', body }), 201);
+    assert.deepEqual([customer.document, customer.zipCode, customer.state, customer.email], ['52998224725', '01310-100', 'SP', 'cliente@exemplo.com']);
+    expectStatus(await registrar('/customers', { method: 'POST', body: { ...body, name: sku('Outro'), document: '52998224725' } }), 409);
+    const created = await waitForAuditEvent({ action: 'Cadastrar cliente' }, event => event.targetId === customer.id);
+    assert.equal(created.details.after['CPF/CNPJ'], '529.982.247-25');
+
+    // Whoever fills a customer in a quote, an order or a sale searches the active ones; nobody else does.
+    expectStatus(await stranger('/customers'), 403);
+    expectStatus(await stranger('/customers/' + customer.id), 403);
+    expectStatus(await seller('/customers/register'), 403);
+    assert.deepEqual(expectStatus(await quoter('/customers?search=' + encodeURIComponent('529.982')), 200).map(row => row.id), [customer.id]);
+    assert.equal(expectStatus(await seller('/customers/' + customer.id), 200).city, 'São Paulo');
+
+    // A sale with the customer's id copies the register; what is typed wins. Charges add after the discount and never enter the cost.
+    const product = await createProduct('VENDA-CLIENTE', unit.id);
+    expectStatus(await movement(product.id, unit.id, 'PURCHASE', '5', '4'), 201);
+    const line = { productId: product.id, quantity: '2', salePrice: '50' };
+    expectStatus(await seller('/sales', { method: 'POST', body: { items: [line] } }), 400);
+    expectStatus(await seller('/sales', { method: 'POST', body: { customerId: randomUUID(), items: [line] } }), 404);
+    const sale = expectStatus(await seller('/sales', { method: 'POST', body: {
+      customerId: customer.id, customerAddress: 'Rua B, 2', discountPercent: '10', paymentTerms: 'Metade no pedido', items: [line],
+      charges: [{ title: 'Frete', value: '15' }], installments: [{ dueDate: '2099-01-10', amount: '105' }],
+    } }), 201);
+    assert.deepEqual([sale.customerId, sale.customerName, sale.customerDocument, sale.customerAddress, sale.customerCity, sale.paymentTerms],
+      [customer.id, name, '52998224725', 'Rua B, 2', 'São Paulo', 'Metade no pedido']);
+    assert.deepEqual([sale.gross, sale.discount, sale.chargesTotal, sale.total, sale.charges.map(row => [row.title, row.value])], ['100', '10', '15', '105', [['Frete', '15']]]);
+    // The installments must add up to the total with the charges.
+    expectStatus(await seller('/sales/' + sale.id, { method: 'PATCH', body: { customerId: customer.id, items: [line], installments: [{ dueDate: '2099-01-10', amount: '90' }], updatedAt: sale.updatedAt } }), 400);
+    // A walk-in customer drops the link and keeps only what was typed.
+    const walkIn = expectStatus(await seller('/sales/' + sale.id, { method: 'PATCH', body: {
+      customerId: null, customerName: 'Balcão', customerDocument: '', items: [line], charges: [], installments: [], updatedAt: sale.updatedAt,
+    } }), 200);
+    assert.deepEqual([walkIn.customerId, walkIn.customerName, walkIn.customerDocument, walkIn.chargesTotal, walkIn.total], [null, 'Balcão', null, '0', '90']);
+
+    // A customer in a sale is inactivated instead of deleted, and an inactive one cannot start a new sale.
+    expectStatus(await seller('/sales/' + sale.id, { method: 'PATCH', body: { customerId: customer.id, items: [line], updatedAt: walkIn.updatedAt } }), 200);
+    expectStatus(await registrar('/customers/' + customer.id, { method: 'DELETE' }), 409);
+    expectStatus(await registrar('/customers/' + customer.id, { method: 'PATCH', body: { ...body, active: false } }), 200);
+    assert.deepEqual(expectStatus(await seller('/customers?search=' + encodeURIComponent(name)), 200), []);
+    expectStatus(await seller('/sales', { method: 'POST', body: { customerId: customer.id, items: [{ ...line, quantity: '1' }] } }), 409);
+    const unused = expectStatus(await registrar('/customers', { method: 'POST', body: { name: sku('Sem uso') } }), 201);
+    expectStatus(await registrar('/customers/' + unused.id, { method: 'DELETE' }), 200);
+    expectStatus(await admin('/sales/' + sale.id, { method: 'DELETE' }), 200);
+    // Without the sale nothing holds it back, and the document is free for the next run on this database.
+    expectStatus(await registrar('/customers/' + customer.id, { method: 'DELETE' }), 200);
+  });
+
+  await t.test('clientes: o orçamento de um cliente inativado ainda é aprovado, e só uma escolha nova recebe 409', async () => {
+    const customer = expectStatus(await post('/customers', { name: sku('Cliente que sai'), contact: '11 98888-0000', city: 'Campinas' }), 201);
+    // A quote prices printed pieces: a manufactured product with a recipe, here with ready pieces in stock.
+    const typedProduct = async (name, typeId) => {
+      const created = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + created.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return created;
+    };
+    const filament = await typedProduct('APROVA-INATIVO-FIO', '00000000-0000-4000-8000-000000000002');
+    const product = await typedProduct('APROVA-INATIVO', '00000000-0000-4000-8000-000000000003');
+    expectStatus(await admin('/catalog/products/' + product.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity: '10' }] } }), 200);
+    expectStatus(await post('/stock/movements', { productId: product.id, unitId: unit.id, kind: 'ADJUSTMENT', quantity: '5', reason: 'Peças prontas', acknowledgeNoInputs: true }), 201);
+    const printer = expectStatus(await post('/production/printers', { name: sku('INATIVO-IMPRESSORA'), powerWatts: '100', hourlyCost: '0' }), 201);
+    const quote = expectStatus(await post('/quotes', {
+      customerId: customer.id, customerName: customer.name, title: 'Peças prontas', slots: [{ printerId: printer.id, minutes: 60 }],
+      items: [{ productId: product.id, quantity: '2', fromStock: '1', salePrice: '20' }],
+    }), 201);
+    expectStatus(await admin('/customers/' + customer.id, { method: 'PATCH', body: { name: customer.name, contact: customer.contact, city: customer.city, active: false } }), 200);
+
+    // The customer was already in the quote, so the sale is born with it.
+    expectStatus(await post('/quotes/' + quote.id + '/approve', { mode: 'SALE' }), [200, 201]);
+    const { sale } = await db.quote.findUniqueOrThrow({ where: { id: quote.id }, include: { sale: true } });
+    assert.deepEqual([sale.customerId, sale.customerName, sale.customerCity], [customer.id, customer.name, 'Campinas']);
+    // Editing that sale keeps the customer, but a new sale cannot choose it.
+    expectStatus(await admin('/sales/' + sale.id, { method: 'PATCH', body: { customerId: customer.id, items: [{ productId: product.id, quantity: '1', salePrice: '22' }] } }), 200);
+    expectStatus(await post('/sales', { customerId: customer.id, items: [{ productId: product.id, quantity: '1', salePrice: '20' }] }), 409);
+  });
+
   await t.test('vendas: acessos, rascunho que reserva, edição, conclusão com baixa e exclusão do rascunho', async () => {
     const reader = await session('VENDA-LEITURA', ['sales:view']);
     const seller = await session('VENDA-OPERA', ['sales:operate']);
@@ -949,12 +1034,14 @@ test('API REST com PostgreSQL', {
     }), 200);
     expectStatus(await admin('/production/energy-rate', { method: 'PUT', body: { energyRate: '0.9' } }), 200);
     const printer = expectStatus(await post('/production/printers', { name: sku('ORDEM-IMPRESSORA'), powerWatts: '200', hourlyCost: '2' }), 201);
+    // Without typed consumption, the plate takes the recipe: 120 g a piece, plus the plate's 5% of lost material.
     const newOrder = (pieces, plannedStart = '2026-11-21T10:00:00.000Z') => post('/production/orders', {
-      printerId: printer.id, plannedStart, estimatedMinutes: 600, items: [{ productId: printed.id, quantity: pieces }],
+      slots: [{ printerId: printer.id, minutes: 600, plannedStart, lossPercent: '5' }], items: [{ productId: printed.id, quantity: pieces }],
     });
     const action = (id, name, body) => post(`/production/orders/${id}/${name}`, body);
     const started = '2026-11-21T10:00:00.000Z';
-    const closing = { finishedAt: '2026-11-21T20:00:00.000Z', items: [{ productId: printed.id, lost: '1' }], inputs: [{ inputId: filament.id, used: '2520' }] };
+    // 21 pieces came off the plate and 20 were approved, so the order has all it needs and the lost one is discarded.
+    const closing = { finishedAt: '2026-11-21T20:00:00.000Z', items: [{ productId: printed.id, produced: '21', approved: '20' }], inputs: [{ inputId: filament.id, used: '2520' }] };
 
     const tooBig = expectStatus(await newOrder('100'), 201);
     expectStatus(await action(tooBig.id, 'start', { startedAt: started }), 409);
@@ -972,17 +1059,19 @@ test('API REST com PostgreSQL', {
     expectStatus(await movement(filament.id, unit.id, 'OUT', '480'), 201);
 
     const preview = expectStatus(await action(order.id, 'preview', { ...closing, absorbLoss: true }), 200);
-    assert.equal(preview.items[0].unitCost, '14.410526315789');
+    assert.deepEqual([preview.items[0].unitCost, preview.last, preview.missing], ['13.69', true, []]);
     assert.equal((await productRow(printed.id)).quantity.toString(), '0');
     const finished = expectStatus(await action(order.id, 'finish', closing), 200);
     assert.equal(finished.status, 'DONE');
+    // 252 of filament and 21,80 of machine over the 21 pieces made; the lost one is the loss.
     assert.equal(finished.totalCost, '273.8');
-    assert.equal(finished.items[0].unitCost, '13.69');
-    assert.equal(finished.lossCost, '13.69');
+    assert.equal(finished.items[0].unitCost, '13.038095238095');
+    assert.equal(finished.lossCost, '13.038095238095');
+    assert.deepEqual([finished.slots[0].items[0].produced, finished.slots[0].items[0].approved, finished.slots[0].items[0].disposition], ['21', '20', 'DISCARD']);
     assert.equal((await productRow(filament.id)).quantity.toString(), '0');
     const piece = await productRow(printed.id);
-    assert.equal(piece.quantity.toString(), '19');
-    assert.equal(piece.currentCost.toString(), '13.69');
+    assert.equal(piece.quantity.toString(), '20');
+    assert.equal(piece.currentCost.toString(), '13.038095238095');
     assert.equal(await db.movement.count({ where: { productionOrderId: order.id } }), 2);
     expectStatus(await action(order.id, 'cancel', {}), 409);
     expectStatus(await admin('/production/printers/' + printer.id, { method: 'DELETE' }), 409);
@@ -1009,7 +1098,7 @@ test('API REST com PostgreSQL', {
     const operator = await session('ORDEM-OPERA', ['production:operate']);
     const send = (path, body) => operator('/production/orders' + path, { method: 'POST', body });
     const operated = expectStatus(await send('', {
-      printerId: printer.id, plannedStart: '2099-02-02T10:00:00.000Z', estimatedMinutes: 60, items: [{ productId: printed.id, quantity: '1' }],
+      slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2099-02-02T10:00:00.000Z', lossPercent: '5' }], items: [{ productId: printed.id, quantity: '1' }],
     }), 201);
     noCosts(operated);
     noCosts(await listedOrder(operator, operated.id));
@@ -1022,6 +1111,78 @@ test('API REST com PostgreSQL', {
 
     const costs = await session('ORDEM-CUSTOS', ['production:view', 'stock:view']);
     assert.ok(Number((await listedOrder(costs, operated.id)).totalCost) > 0);
+  });
+
+  await t.test('placas: só a placa iniciada reserva, a reposição é dispensável, a placa pendente sai e a perda reaproveitada entra em outro produto', async () => {
+    const [filamentType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
+    const typed = async (name, typeId) => {
+      const product = await createProduct(name, unit.id);
+      expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId } }), 200);
+      return product;
+    };
+    const filament = await typed('PLACA-FIO', filamentType);
+    const piece = await typed('PLACA-PECA', printedType);
+    const keyring = await typed('PLACA-CHAVEIRO', printedType);
+    expectStatus(await movement(filament.id, unit.id, 'PURCHASE', '1000', '0.1'), 201);
+    expectStatus(await admin('/catalog/products/' + piece.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity: '10' }] } }), 200);
+    const printer = expectStatus(await post('/production/printers', { name: sku('PLACA-IMPRESSORA'), powerWatts: '100', hourlyCost: '1' }), 201);
+    const reserved = async () => expectStatus(await admin('/stock'), 200).products.find(row => row.id === filament.id).reserved;
+    const plate = pieces => ({ printerId: printer.id, minutes: 60, lossPercent: '0', items: [{ productId: piece.id, quantity: pieces }] });
+    const newOrder = async (...plates) => expectStatus(await post('/production/orders', {
+      slots: plates.map(pieces => plate(pieces)), items: [{ productId: piece.id, quantity: String(plates.reduce((sum, pieces) => sum + Number(pieces), 0)) }],
+    }), 201);
+    const path = (id, rest) => '/production/orders/' + id + rest;
+    const at = hour => '2027-05-01T' + String(hour).padStart(2, '0') + ':00:00.000Z';
+    const ending = (hour, items, extra = {}) => ({ finishedAt: at(hour), items, inputs: [], ...extra });
+
+    // Two plates of two pieces: only the started plate holds its 20 g.
+    const order = await newOrder('2', '2');
+    expectStatus(await post(path(order.id, '/start'), { startedAt: at(8), position: 1 }), 200);
+    assert.equal(await reserved(), '20');
+
+    // An input of the order or the piece itself never receives the reused pieces.
+    const lost = target => [{ productId: piece.id, produced: '2', approved: '1', disposition: 'REUSE', reuseProductId: target }];
+    expectStatus(await post(path(order.id, '/slots/1/preview'), ending(9, lost(filament.id))), 409);
+    // The lost piece enters the keyring at its full cost, off the loss, and a pending plate reprints it.
+    const first = expectStatus(await post(path(order.id, '/slots/1/finish'), ending(9, lost(keyring.id))), 200);
+    assert.deepEqual(first.slots.map(slot => [slot.position, slot.status, slot.replaces]), [[1, 'DONE', null], [2, 'PENDING', null], [3, 'PENDING', 1]]);
+    const [reuse] = await db.movement.findMany({ where: { productId: keyring.id, kind: 'PRODUCTION_IN', productionOrderId: order.id } });
+    const slotItem = await db.productionSlotItem.findFirstOrThrow({ where: { slot: { orderId: order.id, position: 1 } } });
+    assert.deepEqual([reuse.quantity.toFixed(), slotItem.lossCost.toFixed(), slotItem.reuseProductId], ['1', '0', keyring.id]);
+    // The keyring had no stock, so its average is the reused piece's cost.
+    assert.ok(reuse.unitCost.gt(0));
+    assert.equal((await productRow(keyring.id)).currentCost.toFixed(), reuse.unitCost.toFixed());
+    // Pending plates, the reprint included, hold nothing until they start.
+    assert.equal(await reserved(), '0');
+    expectStatus(await post(path(order.id, '/start'), { startedAt: at(10), position: 3 }), 200);
+    assert.equal(await reserved(), '10');
+
+    // A started plate stays; a pending one leaves with its consumption, and its pieces are missing.
+    expectStatus(await admin(path(order.id, '/slots/3'), { method: 'DELETE' }), 409);
+    const removed = expectStatus(await admin(path(order.id, '/slots/2'), { method: 'DELETE' }), 200);
+    assert.deepEqual([removed.status, removed.slots.map(slot => slot.position), removed.inputs[0].planned], ['PRINTING', [1, 3], '30']);
+    await waitForAuditEvent({ action: 'Excluir placa pendente da ordem de produção' }, event => event.targetId === order.id);
+    // Dismissing the reprint ends the order short: the two pieces wait for a complementary production.
+    const done = expectStatus(await post(path(order.id, '/finish'), ending(11, [{ productId: piece.id, lost: '0' }], { replace: false })), 200);
+    assert.deepEqual([done.status, done.items[0].good, done.items[0].short], ['DONE', '2', '2']);
+    assert.equal(await reserved(), '0');
+
+    // Without another open plate, removing the pending one ends the order with what the plates made.
+    const second = await newOrder('1', '1');
+    expectStatus(await post(path(second.id, '/start'), { startedAt: at(12), position: 1 }), 200);
+    const reused = name => [{ productId: piece.id, produced: '1', approved: '0', disposition: 'REUSE', reuseProduct: { sku: sku(name), name: 'Peça reaproveitada' } }];
+    // Creating a product for the reused pieces also needs catalog:operate.
+    const operator = await session('PLACA-OPERA', ['production:operate']);
+    expectStatus(await operator(path(second.id, '/slots/1/preview'), { method: 'POST', body: ending(13, reused('PLACA-NOVA')) }), 403);
+    expectStatus(await operator(path(second.id, '/slots/1/finish'), { method: 'POST', body: ending(13, reused('PLACA-NOVA')) }), 403);
+    const ended = expectStatus(await post(path(second.id, '/slots/1/finish'), ending(13, reused('PLACA-NOVA'), { replace: false })), 200);
+    assert.deepEqual(ended.slots.map(slot => [slot.position, slot.status]), [[1, 'DONE'], [2, 'PENDING']]);
+    const created = await db.product.findUniqueOrThrow({ where: { sku: sku('PLACA-NOVA') } });
+    assert.deepEqual([created.unitId, created.typeId, created.quantity.toFixed()], [(await productRow(piece.id)).unitId, printedType, '1']);
+    const finishEvent = await waitForAuditEvent({ action: 'Terminar placa da ordem de produção' }, event => event.targetId === second.id);
+    assert.deepEqual(finishEvent.details.after['Produto criado para o reaproveitamento'], [created.sku + ' · Peça reaproveitada']);
+    const closed = expectStatus(await admin(path(second.id, '/slots/2'), { method: 'DELETE' }), 200);
+    assert.deepEqual([closed.status, closed.items[0].good, closed.items[0].short], ['DONE', '0', '2']);
   });
 
   await t.test('formas de pagamento e venda da ordem respeitam acessos e congelam ao concluir', async () => {
@@ -1045,19 +1206,20 @@ test('API REST com PostgreSQL', {
     expectStatus(await movement(input.id, unit.id, 'PURCHASE', '100', '1'), 201);
     expectStatus(await admin(`/catalog/products/${piece.id}/recipe`, { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: input.id, unitId: unit.id, quantity: '10' }] } }), 200);
     const printer = expectStatus(await post('/production/printers', { name: sku('VENDA-IMPRESSORA'), powerWatts: '100', hourlyCost: '0' }), 201);
-    const base = { printerId: printer.id, plannedStart: '2026-11-21T10:00:00.000Z', estimatedMinutes: 60, discountPercent: '10', paymentMethodId: method.id };
+    const base = { slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2026-11-21T10:00:00.000Z' }], discountPercent: '10', paymentMethodId: method.id };
     expectStatus(await post('/production/orders', { ...base, paymentMethodId: hidden.id, items: [{ productId: piece.id, quantity: '2', salePrice: '50' }] }), 409);
     const order = expectStatus(await post('/production/orders', { ...base, items: [{ productId: piece.id, quantity: '2', salePrice: '50', marginPercent: '40' }] }), 201);
     assert.equal(order.sale.values.net, '85.5');
     expectStatus(await admin('/payment-methods/' + method.id, { method: 'DELETE' }), 409);
     expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: '2026-11-21T10:00:00.000Z' }), 200);
+    // One of the 3 pieces made was lost, so the order sells its 2 good ones: 100, less 10%, less the 5% fee.
     const done = expectStatus(await post(`/production/orders/${order.id}/finish`, {
-      finishedAt: '2026-11-21T11:00:00.000Z', items: [{ productId: piece.id, lost: '1' }], inputs: [{ inputId: input.id, used: '20' }],
+      finishedAt: '2026-11-21T11:00:00.000Z', items: [{ productId: piece.id, produced: '3', approved: '2' }], inputs: [{ inputId: input.id, used: '20' }],
     }), 200);
-    assert.deepEqual([done.sale.values.gross, done.sale.values.total, done.sale.values.net], ['50', '45', '42.75']);
+    assert.deepEqual([done.sale.values.gross, done.sale.values.total, done.sale.values.net], ['100', '90', '85.5']);
     expectStatus(await admin('/payment-methods/' + method.id, { method: 'PATCH', body: { name: name + '-NOVO', feePercent: '50', active: false } }), 200);
     const frozen = expectStatus(await admin('/production/orders'), 200).orders.find(row => row.id === order.id);
-    assert.deepEqual([frozen.sale.paymentName, frozen.sale.feePercent, frozen.sale.values.net], [name, '5', '42.75']);
+    assert.deepEqual([frozen.sale.paymentName, frozen.sale.feePercent, frozen.sale.values.net], [name, '5', '85.5']);
   });
 
   await t.test('custos cadastrados respeitam acessos e só são excluídos sem uso', async () => {
@@ -1168,7 +1330,7 @@ test('API REST com PostgreSQL', {
     const printer = expectStatus(await post('/production/printers', { name: sku('DESPESA-IMPRESSORA'), powerWatts: '100', hourlyCost: '0' }), 201);
     await db.productionSettings.update({ where: { id: 'default' }, data: { energyRate: 0 } });
     const order = expectStatus(await post('/production/orders', {
-      printerId: printer.id, plannedStart: '2026-11-21T10:00:00.000Z', estimatedMinutes: 60,
+      slots: [{ printerId: printer.id, minutes: 60, plannedStart: '2026-11-21T10:00:00.000Z' }],
       manualExpenses: [{ title: 'Embalagem', value: '2' }], items: [{ productId: piece.id, quantity: '2' }],
     }), 201);
     assert.deepEqual(order.expenses.map(row => [row.source, row.value]).sort(), [['INPUT', '10'], ['MANUAL', '2']]);
@@ -1185,7 +1347,7 @@ test('API REST com PostgreSQL', {
     assert.equal(frozen.expenses.find(row => row.source === 'INPUT').value, '10');
   });
 
-  await t.test('ordem planejada é editável e aceita filamento substituto', async () => {
+  await t.test('ordem planejada é editável e troca o insumo pelo consumo da placa', async () => {
     const typed = async (name, typeId, unitId = unit.id) => {
       const product = await createProduct(name, unitId);
       expectStatus(await admin('/catalog/products/' + product.id, { method: 'PATCH', body: { name, typeId: '00000000-0000-4000-8000-00000000000' + typeId } }), 200);
@@ -1195,8 +1357,6 @@ test('API REST com PostgreSQL', {
     const substitute = await typed('EDITA-PETG', 2);
     const piece = await typed('EDITA-PECA', 3);
     const other = await typed('EDITA-OUTRA', 3);
-    const family = expectStatus(await post('/catalog/families', { name: 'Edita ' + sku('F'), baseSymbol: sku('un') }), 201);
-    const foreign = await typed('EDITA-PARAFUSO', 2, family.units[0].id);
     const notInput = await createProduct('EDITA-COMUM', unit.id);
     expectStatus(await movement(original.id, unit.id, 'PURCHASE', '100', '1'), 201);
     expectStatus(await movement(substitute.id, unit.id, 'PURCHASE', '15', '2'), 201);
@@ -1204,28 +1364,32 @@ test('API REST com PostgreSQL', {
       expectStatus(await admin(`/catalog/products/${product.id}/recipe`, { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: original.id, unitId: unit.id, quantity: '10' }] } }), 200);
     }
     const printer = expectStatus(await post('/production/printers', { name: sku('EDITA-IMPRESSORA'), powerWatts: '100', hourlyCost: '0' }), 201);
-    const plan = { printerId: printer.id, plannedStart: '2026-11-21T10:00:00.000Z', estimatedMinutes: 60 };
+    const started = '2026-11-21T10:00:00.000Z';
+    const plate = (plannedStart = started, extra = {}) => ({ printerId: printer.id, minutes: 60, plannedStart, ...extra });
+    const plan = { slots: [plate()] };
     const order = expectStatus(await post('/production/orders', { ...plan, items: [{ productId: piece.id, quantity: '2', salePrice: '50' }] }), 201);
+    assert.deepEqual(order.slots.map(slot => [slot.status, slot.inputs.map(row => [row.inputId, row.quantity])]), [['SCHEDULED', [[original.id, '20']]]]);
     const edit = (body, client = admin) => client('/production/orders/' + order.id, { method: 'PATCH', body: { ...plan, items: [{ productId: piece.id, quantity: '2' }], ...body } });
-    const swap = substituteId => ({ replacements: [{ inputId: original.id, substituteId }] });
+    const consume = (inputId, quantity, extra = {}) => ({ slots: [plate(started, { inputs: [{ productId: piece.id, inputId, quantity }], ...extra })] });
 
-    expectStatus(await edit(swap(foreign.id)), 409);
-    expectStatus(await edit(swap(notInput.id)), 409);
+    expectStatus(await edit(consume(notInput.id, '20')), 409);
+    expectStatus(await edit(consume(piece.id, '20')), 409);
     const reader = await session('EDITA-LEITURA', ['production:view']);
-    expectStatus(await edit(swap(substitute.id), reader), 403);
+    expectStatus(await edit(consume(substitute.id, '20'), reader), 403);
     const unrelated = await session('EDITA-SEM', ['stock:operate']);
-    expectStatus(await edit(swap(substitute.id), unrelated), 403);
+    expectStatus(await edit(consume(substitute.id, '20'), unrelated), 403);
 
-    const swapped = expectStatus(await edit({ ...swap(substitute.id), estimatedMinutes: 90 }), 200);
-    assert.deepEqual([swapped.inputs[0].inputId, swapped.inputs[0].planned, swapped.inputs[0].replaces, swapped.estimatedMinutes], [substitute.id, '20', [sku('EDITA-PLA')], 90]);
+    // The plate's consumption replaces the recipe: 20 g of the substitute, on a 90-minute plate.
+    const swapped = expectStatus(await edit(consume(substitute.id, '20', { minutes: 90 })), 200);
+    assert.deepEqual([swapped.inputs.map(row => [row.inputId, row.planned]), swapped.estimatedMinutes], [[[substitute.id, '20']], 90]);
     assert.equal(swapped.items[0].salePrice, '50');
     const listed = expectStatus(await admin('/production/orders'), 200).orders.find(row => row.id === order.id);
     assert.equal(listed.budget.materialCost, '40');
 
     // 20 g of the substitute with only 15 g in stock: the plan is saved, but the print cannot start.
-    expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: plan.plannedStart }), 409);
+    expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: started }), 409);
     assert.equal((await productRow(substitute.id)).quantity.toString(), '15');
-    const fitted = expectStatus(await edit({ inputs: [{ inputId: substitute.id, planned: '15' }] }), 200);
+    const fitted = expectStatus(await edit(consume(substitute.id, '15')), 200);
     assert.equal(fitted.inputs[0].planned, '15');
 
     const operator = await session('EDITA-OPERA', ['production:operate']);
@@ -1233,16 +1397,17 @@ test('API REST com PostgreSQL', {
     assert.equal(kept.items[0].marginPercent, undefined);
     assert.equal((await db.productionItem.findFirst({ where: { orderId: order.id } })).marginPercent, null);
 
+    // A plate may mix products, each with its own consumption or its recipe.
     const grown = expectStatus(await edit({ items: [{ productId: piece.id, quantity: '1' }, { productId: other.id, quantity: '1' }] }), 200);
-    assert.deepEqual(grown.inputs.map(row => row.planned).sort(), ['10', '7.5']);
-    expectStatus(await edit({ items: [{ productId: piece.id, quantity: '1' }], inputs: [{ inputId: substitute.id, planned: '10' }] }), 200);
-    expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: plan.plannedStart }), 200);
+    assert.deepEqual(grown.inputs.map(row => [row.inputId, row.planned]), [[original.id, '20']]);
+    expectStatus(await edit({ items: [{ productId: piece.id, quantity: '1' }], ...consume(substitute.id, '10') }), 200);
+    expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: started }), 200);
     expectStatus(await edit({}), 409);
 
     // The default list follows the start date, whatever the order number, and the real start replaces the planned one.
     const items = [{ productId: other.id, quantity: '1' }];
-    const later = expectStatus(await post('/production/orders', { ...plan, plannedStart: '2099-01-02T10:00:00.000Z', items }), 201);
-    const earlier = expectStatus(await post('/production/orders', { ...plan, plannedStart: '2099-01-01T10:00:00.000Z', items }), 201);
+    const later = expectStatus(await post('/production/orders', { slots: [plate('2099-01-02T10:00:00.000Z')], items }), 201);
+    const earlier = expectStatus(await post('/production/orders', { slots: [plate('2099-01-01T10:00:00.000Z')], items }), 201);
     const positions = async query => {
       const ids = expectStatus(await admin('/production/orders' + query), 200).orders.map(row => row.id);
       return [order.id, earlier.id, later.id].map(id => ids.indexOf(id));
@@ -1253,10 +1418,10 @@ test('API REST com PostgreSQL', {
     assert.ok(startedAsc >= 0 && startedAsc < earlierAsc && earlierAsc < laterAsc);
 
     // The same printer cannot hold two prints at once, on create, on edit or in a race.
-    const book = plannedStart => post('/production/orders', { ...plan, plannedStart, items });
+    const book = plannedStart => post('/production/orders', { slots: [plate(plannedStart)], items });
     expectStatus(await book('2099-01-02T10:30:00.000Z'), 409);
     expectStatus(await book('2099-01-02T11:00:00.000Z'), 201);
-    const moveEarlier = plannedStart => admin('/production/orders/' + earlier.id, { method: 'PATCH', body: { ...plan, plannedStart, items } });
+    const moveEarlier = plannedStart => admin('/production/orders/' + earlier.id, { method: 'PATCH', body: { slots: [plate(plannedStart)], items } });
     expectStatus(await moveEarlier('2099-01-02T09:30:00.000Z'), 409);
     expectStatus(await moveEarlier('2099-01-01T10:00:00.000Z'), 200);
     const race = await Promise.all([book('2099-01-05T10:00:00.000Z'), book('2099-01-05T10:00:00.000Z')]);
@@ -1321,13 +1486,16 @@ test('API REST com PostgreSQL', {
     const started = '2026-11-21T10:00:00.000Z';
     let day = 0;
     const freeSlot = () => new Date(Date.UTC(2099, 2, ++day, 10)).toISOString();
+    const plate = () => ({ printerId: printer.id, minutes: 60, plannedStart: freeSlot() });
+    // The order gets all its pieces approved; `lost` more came off the plate and were discarded.
     const produce = async (quantity, lost, salePrice) => {
       const order = expectStatus(await post('/production/orders', {
-        printerId: printer.id, plannedStart: freeSlot(), estimatedMinutes: 60, items: [{ productId: piece.id, quantity, ...(salePrice ? { salePrice } : {}) }],
+        slots: [plate()], items: [{ productId: piece.id, quantity, ...(salePrice ? { salePrice } : {}) }],
       }), 201);
       expectStatus(await post(`/production/orders/${order.id}/start`, { startedAt: started }), 200);
       return expectStatus(await post(`/production/orders/${order.id}/finish`, {
-        finishedAt: '2026-11-21T11:00:00.000Z', items: [{ productId: piece.id, lost }], inputs: [{ inputId: input.id, used: String(Number(quantity) * 10) }],
+        finishedAt: '2026-11-21T11:00:00.000Z', items: [{ productId: piece.id, produced: String(Number(quantity) + Number(lost)), approved: quantity }],
+        inputs: [{ inputId: input.id, used: String(Number(quantity) * 10) }],
       }), 200);
     };
     const order = await produce('10', '0');
@@ -1351,7 +1519,7 @@ test('API REST com PostgreSQL', {
     expectStatus(await corrector(path + '/preview', { method: 'POST', body: { ...more, hourlyCost: '1' } }), 403);
     expectStatus(await post(path + '/preview', { inputs: more.inputs }), 400);
     expectStatus(await post(path + '/preview', { reason: 'Sem mudança' }), 400);
-    const planned = expectStatus(await post(`/production/orders`, { printerId: printer.id, plannedStart: freeSlot(), estimatedMinutes: 60, items: [{ productId: piece.id, quantity: '1' }] }), 201);
+    const planned = expectStatus(await post(`/production/orders`, { slots: [plate()], items: [{ productId: piece.id, quantity: '1' }] }), 201);
     expectStatus(await post(`/production/orders/${planned.id}/correction/preview`, more), 409);
 
     // Partial balance: 20 g more at the average of 2.8 raises the piece from 10 to 15.6, and only the 6 still in stock reach the average.
@@ -1373,7 +1541,7 @@ test('API REST com PostgreSQL', {
     assert.deepEqual([adjust.quantity.toString(), adjust.unitCost.toString()], ['-20', '2.8']);
 
     // Reserved balance cannot pay for extra consumption.
-    const reserving = expectStatus(await post('/production/orders', { printerId: printer.id, plannedStart: freeSlot(), estimatedMinutes: 60, items: [{ productId: piece.id, quantity: '17' }] }), 201);
+    const reserving = expectStatus(await post('/production/orders', { slots: [plate()], items: [{ productId: piece.id, quantity: '17' }] }), 201);
     expectStatus(await post(`/production/orders/${reserving.id}/start`, { startedAt: started }), 200);
     expectStatus(await post(path + '/preview', { reason: 'Mais insumo', inputs: [{ inputId: input.id, used: '140' }] }), 409);
     expectStatus(await post(`/production/orders/${reserving.id}/cancel`, {}), 200);
@@ -1409,12 +1577,12 @@ test('API REST com PostgreSQL', {
 
     // Recovered pieces enter at the new cost, and the sale follows the good pieces.
     const lossy = await produce('2', '1', '50');
-    assert.equal(lossy.sale.values.total, '50');
+    assert.equal(lossy.sale.values.total, '100');
     const fixed = { reason: 'Peça aproveitada', items: [{ productId: piece.id, lost: '0' }] };
     const recovered = expectStatus(await admin(`/production/orders/${lossy.id}/correction/preview`, { method: 'POST', body: fixed }), 200);
     const updated = expectStatus(await admin(`/production/orders/${lossy.id}/correction`, { method: 'POST', body: { ...fixed, expectedRevision: recovered.revision, stock: recovered.stock } }), 200);
-    assert.deepEqual([updated.items[0].good, updated.sale.values.total], ['2', '100']);
-    assert.equal((await productRow(piece.id)).quantity.toString(), '2');
+    assert.deepEqual([updated.items[0].good, updated.sale.values.total], ['3', '150']);
+    assert.equal((await productRow(piece.id)).quantity.toString(), '3');
   });
 
   await t.test('famílias e unidades só mudam o que não afeta o histórico', async () => {
@@ -1855,6 +2023,35 @@ test('API REST com PostgreSQL', {
     const change = await waitForAuditEvent({ action: 'Alterar produto' }, event => event.targetId === created.id);
     assert.deepEqual([change.details.before.Imagem, change.details.after.Imagem, change.details.before['Preço de venda'], change.details.after['Preço de venda']],
       ['foto.png', 'nova.png', '50', '60']);
+
+    // Extra photos pass the checks of an image, and only a photo is shown inline.
+    const side = expectStatus(await upload(seller, 'image', png, 'lado.png', 'image/png'), 201);
+    expectStatus(await seller('/catalog/products/' + created.id, { method: 'PATCH', body: { name: 'UMA-VEZ', photoIds: [fake.id] } }), 415);
+    expectStatus(await seller('/catalog/products/' + created.id, { method: 'PATCH', body: { name: 'UMA-VEZ', photoIds: [side.id, side.id] } }), 400);
+    // Links are web addresses only, kept in the order typed.
+    expectStatus(await seller('/catalog/products/' + created.id, { method: 'PATCH', body: { name: 'UMA-VEZ', links: [{ label: null, url: 'javascript:alert(1)' }] } }), 400);
+    expectStatus(await seller('/catalog/products/' + created.id, { method: 'PATCH', body: {
+      name: 'UMA-VEZ', photoIds: [side.id], links: [{ label: 'Modelo', url: 'https://example.com/modelo' }, { label: '', url: 'https://example.com/video' }],
+    } }), 200);
+    const files = expectStatus(await viewer('/catalog/products/' + created.id + '/files'), 200);
+    assert.deepEqual(files.map(file => [file.originalName, file.kind]).sort(), [['lado.png', 'PHOTO'], ['manual.pdf', 'FILE']]);
+    const photo = await fetch(baseUrl + '/api/catalog/products/' + created.id + '/files/' + side.id + '/photo', { headers: { cookie: viewer.cookie } });
+    assert.deepEqual([photo.status, photo.headers.get('content-type'), photo.headers.get('x-content-type-options')], [200, 'image/png', 'nosniff']);
+    expectStatus(await viewer('/catalog/products/' + created.id + '/files/' + manual.id + '/photo'), 404);
+    const listedProduct = expectStatus(await viewer('/catalog'), 200).products.find(item => item.id === created.id);
+    assert.deepEqual([listedProduct.fileCount, listedProduct.photoCount, listedProduct.links], [1, 1, [{ label: 'Modelo', url: 'https://example.com/modelo' }, { label: null, url: 'https://example.com/video' }]]);
+    const linked = await waitForAuditEvent({ action: 'Alterar produto' }, event => event.targetId === created.id && Boolean(event.details?.after?.Fotos));
+    assert.deepEqual([linked.details.after.Fotos, linked.details.after.Links], [['lado.png'], ['Modelo: https://example.com/modelo', 'https://example.com/video']]);
+
+    // A recipe line without quantity only says what the product uses: no estimate and no suggested price, but the price stays free.
+    expectStatus(await seller('/catalog/products/' + created.id, { method: 'PATCH', body: {
+      name: 'UMA-VEZ', recipe: { wastePercent: '5', inputs: [{ inputId: filament.id, unitId: unit.id, quantity: null }], printMinutes: '30', printerId: null },
+    } }), 200);
+    assert.equal((await db.productInput.findFirstOrThrow({ where: { productId: created.id } })).quantity, null);
+    const pricing = expectStatus(await seller('/stock/products/' + created.id + '/pricing'), 200);
+    assert.deepEqual([pricing.noEstimate, pricing.baseCost, pricing.suggestedPrice ?? null, pricing.salePrice], [true, null, null, '60']);
+    const details = expectStatus(await seller('/catalog/products/' + created.id + '/details'), 200);
+    assert.deepEqual([details.stock.estimateMissing, details.stock.estimate, details.recipe.inputs[0].quantity], [true, null, null]);
   });
 
   await t.test('cadastro da empresa: acessos, logo pendente e auditoria', async () => {
@@ -1942,16 +2139,18 @@ test('API REST com PostgreSQL', {
     const details = expectStatus(await admin('/catalog/products/' + piece.id + '/details'), 200);
     assert.deepEqual([details.stock.estimate.unitCost, details.stock.estimate.producible], ['3.25', '160']);
 
-    // The order takes the brand with the most free balance, and an edit can split the color between brands.
+    // The order takes the brand with the most free balance, and the plate's consumption can split the color between brands.
     const printer = expectStatus(await post('/production/printers', { name: sku('COR-IMPRESSORA'), powerWatts: '100', hourlyCost: '1' }), 201);
-    const plan = { printerId: printer.id, plannedStart: '2027-03-01T10:00:00.000Z', estimatedMinutes: 60, items: [{ productId: piece.id, quantity: '10' }] };
+    const plate = (plannedStart, inputs) => ({ printerId: printer.id, minutes: 60, plannedStart, ...(inputs ? { inputs } : {}) });
+    const plan = { slots: [plate('2027-03-01T10:00:00.000Z')], items: [{ productId: piece.id, quantity: '10' }] };
     const order = expectStatus(await post('/production/orders', plan), 201);
     assert.deepEqual(order.inputs.map(input => [input.inputId, input.planned, input.colors.length]), [[brandBProduct.id, '250', 1]]);
     const colorInputId = order.inputs[0].colors[0].id;
-    const edit = colorSplits => admin('/production/orders/' + order.id, { method: 'PATCH', body: { ...plan, colorSplits } });
-    expectStatus(await edit([{ colorInputId, lines: [{ inputId: piece.id, planned: '10' }] }]), 409);
-    expectStatus(await edit([{ colorInputId: brandAProduct.id, lines: [{ inputId: brandAProduct.id, planned: '10' }] }]), 400);
-    const split = expectStatus(await edit([{ colorInputId, lines: [{ inputId: brandAProduct.id, planned: '100' }, { inputId: brandBProduct.id, planned: '150' }] }]), 200);
+    const edit = inputs => admin('/production/orders/' + order.id, { method: 'PATCH', body: { ...plan, slots: [plate('2027-03-01T10:00:00.000Z', inputs)] } });
+    const colorLine = (inputId, quantity, color = colorInputId) => ({ productId: piece.id, colorInputId: color, inputId, quantity });
+    expectStatus(await edit([colorLine(piece.id, '10')]), 409);
+    expectStatus(await edit([colorLine(brandAProduct.id, '10', brandAProduct.id)]), 404);
+    const split = expectStatus(await edit([colorLine(brandAProduct.id, '100'), colorLine(brandBProduct.id, '150')]), 200);
     assert.deepEqual(split.inputs.map(input => [input.inputId, input.planned]).sort(), [[brandAProduct.id, '100'], [brandBProduct.id, '150']].sort());
     // Starting reserves each brand, and finishing takes each brand at its own cost: 100 × 0.10 + 150 × 0.14 = 31.
     expectStatus(await post('/production/orders/' + order.id + '/start', { startedAt: '2027-03-01T10:00:00.000Z' }), 200);
@@ -1964,14 +2163,14 @@ test('API REST com PostgreSQL', {
 
     // A new order takes the chosen brand even though the other one has more balance.
     const chosenA = [{ colorInputId, inputId: brandAProduct.id }];
-    const direct = expectStatus(await post('/production/orders', { ...plan, plannedStart: '2027-03-02T10:00:00.000Z', colorBrands: chosenA }), 201);
+    const direct = expectStatus(await post('/production/orders', { ...plan, slots: [plate('2027-03-02T10:00:00.000Z')], colorBrands: chosenA }), 201);
     assert.deepEqual(direct.inputs.map(input => [input.inputId, input.planned]), [[brandAProduct.id, '250']]);
     const orderAudit = await waitForAuditEvent({ action: 'Criar ordem de produção' }, event => event.details.after?.Ordem === direct.number);
     assert.match(orderAudit.details.after.Insumos[0], /COR-PLA-A/);
 
     // The quote costs its chosen brand, 250 × 0.10, and hands it to the order.
     const seller = await session('COR-VENDE', ['quotes:operate']);
-    const quoteBody = (extra = {}) => ({ customerName: 'Cliente', title: 'Peças', estimatedMinutes: 60, printerId: printer.id, items: [{ productId: piece.id, quantity: '10', salePrice: '9' }], ...extra });
+    const quoteBody = (extra = {}) => ({ customerName: 'Cliente', title: 'Peças', slots: [{ printerId: printer.id, minutes: 60 }], items: [{ productId: piece.id, quantity: '10', salePrice: '9' }], ...extra });
     const quote = (colorBrands, caller = admin) => caller('/quotes', { method: 'POST', body: quoteBody({ colorBrands }) });
     expectStatus(await quote([...chosenA, ...chosenA]), 400);
     expectStatus(await quote([{ colorInputId: brandAProduct.id, inputId: brandAProduct.id }]), 400);
@@ -1988,7 +2187,7 @@ test('API REST com PostgreSQL', {
     // A brand that no longer matches the color stops the approval, and nothing is created.
     const recolor = colorId => admin('/catalog/products/' + brandAProduct.id, { method: 'PATCH', body: { name: 'COR-PLA-A', typeId: filamentType, colorId, groupId: pla.id, brandId: brandA.id } });
     const otherColor = await reference('COR', 'AZUL');
-    const approve = () => admin('/quotes/' + quoted.id + '/approve', { method: 'POST', body: { plannedStart: '2027-03-03T10:00:00.000Z' } });
+    const approve = () => admin('/quotes/' + quoted.id + '/approve', { method: 'POST', body: { mode: 'ORDER' } });
     expectStatus(await recolor(otherColor.id), 200);
     expectStatus(await approve(), 409);
     assert.equal((await db.quote.findUniqueOrThrow({ where: { id: quoted.id } })).status, 'DRAFT');
@@ -1998,7 +2197,7 @@ test('API REST com PostgreSQL', {
     assert.deepEqual(consumption.map(row => [row.inputId, row.colorInputId, row.planned.toString()]), [[brandAProduct.id, colorInputId, '250']]);
   });
 
-  await t.test('orçamentos: insumos extras entram no custo pelo rateio e viram consumo da ordem', async () => {
+  await t.test('orçamentos: insumos extras e despesas de cada produto entram no custo dele e viram consumo da ordem', async () => {
     const [inputType, printedType] = [2, 3].map(n => '00000000-0000-4000-8000-00000000000' + n);
     const typed = async (name, typeId) => {
       const product = await createProduct(name, unit.id);
@@ -2015,32 +2214,52 @@ test('API REST com PostgreSQL', {
       expectStatus(await admin('/catalog/products/' + product.id + '/recipe', { method: 'PUT', body: { wastePercent: '0', inputs: [{ inputId: filament.id, unitId: unit.id, quantity }] } }), 200);
     }
     const printer = expectStatus(await post('/production/printers', { name: sku('EXT-IMPRESSORA'), powerWatts: '200', hourlyCost: '1' }), 201);
-    const body = allocation => ({
-      customerName: 'Cliente Extra', title: 'Chaveiros e canecas', estimatedMinutes: 60, printerId: printer.id,
-      items: [{ productId: keychain.id, quantity: '2', salePrice: '30' }, { productId: cup.id, quantity: '1', salePrice: '40' }],
-      extraInputs: [{ inputId: bag.id, quantity: '5', allocation }],
+    const body = (keychainExtras = [{ inputId: bag.id, quantity: '3' }]) => ({
+      customerName: 'Cliente Extra', title: 'Chaveiros e canecas', slots: [{ printerId: printer.id, minutes: 60 }],
+      items: [
+        { productId: keychain.id, quantity: '2', salePrice: '30', extras: keychainExtras, expenses: [{ title: 'Argola', value: '1' }] },
+        { productId: cup.id, quantity: '1', salePrice: '40', extras: [{ inputId: bag.id, quantity: '2' }] },
+      ],
+      manualExpenses: [{ title: 'Frete', value: '12', charged: true }, { title: 'Lixa', value: '3' }],
     });
     const budgetOf = async quote => expectStatus(await admin('/quotes?search=' + quote.number), 200).quotes.find(row => row.id === quote.id).budget;
     const sum = items => items.reduce((total, item) => total + Number(item.totalCost), 0);
 
-    // An input twice, or a product that is not an input, never becomes an extra.
-    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [...body('VALUE').extraInputs, ...body('EQUAL').extraInputs] } }), 400);
-    expectStatus(await admin('/quotes', { method: 'POST', body: { ...body('VALUE'), extraInputs: [{ inputId: cup.id, quantity: '1', allocation: 'VALUE' }] } }), 409);
-    const shared = expectStatus(await admin('/quotes', { method: 'POST', body: body('VALUE') }), 201);
-    assert.deepEqual(shared.extraInputs.map(row => [row.sku, row.quantity, row.allocation]), [[bag.sku, '5', 'VALUE']]);
-    const total = expectStatus(await admin('/quotes', { method: 'POST', body: body('TOTAL') }), 201);
-    const [sharedBudget, totalBudget] = [await budgetOf(shared), await budgetOf(total)];
-    // Both cost the same 5 bags × R$ 0,50, but only the shared one reaches the cost of each piece.
-    assert.equal(Number(sharedBudget.totalCost).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
-    assert.equal(sum(sharedBudget.items).toFixed(6), Number(sharedBudget.totalCost).toFixed(6));
-    assert.equal((sum(totalBudget.items) + 2.5).toFixed(6), Number(totalBudget.totalCost).toFixed(6));
-    const audit = await waitForAuditEvent({ action: 'Criar orçamento' }, event => event.details?.after?.['Orçamento'] === shared.number);
-    assert.deepEqual(audit.details.after['Insumos extras'], [bag.sku + ' × 5 ' + shared.extraInputs[0].symbol + ' · por produto, pelo valor']);
+    // An input twice in one product, or a product of the quote, never becomes an extra.
+    expectStatus(await admin('/quotes', { method: 'POST', body: body([{ inputId: bag.id, quantity: '1' }, { inputId: bag.id, quantity: '2' }]) }), 400);
+    expectStatus(await admin('/quotes', { method: 'POST', body: body([{ inputId: cup.id, quantity: '1' }]) }), 409);
+    const quote = expectStatus(await admin('/quotes', { method: 'POST', body: body() }), 201);
+    const itemOf = (rows, product) => rows.find(row => row.productId === product.id);
+    assert.deepEqual([keychain, cup].map(product => itemOf(quote.items, product).extras.map(row => [row.sku, row.quantity])), [[[bag.sku, '3']], [[bag.sku, '2']]]);
+    assert.deepEqual(itemOf(quote.items, keychain).expenses, [{ title: 'Argola', value: '1' }]);
+    // The extras and the product's expenses reach the cost of its pieces; the general expenses, charged or not, only the total.
+    const budget = await budgetOf(quote);
+    assert.deepEqual([keychain, cup].map(product => [itemOf(budget.items, product).extrasCost, itemOf(budget.items, product).expenseCost]), [['1.5', '1'], ['1', '0']]);
+    assert.equal((sum(budget.items) + 15).toFixed(6), Number(budget.totalCost).toFixed(6));
+    // The charged freight is billed after the discount: 100 of pieces plus 12.
+    assert.deepEqual([quote.sale.gross, quote.sale.charges, quote.sale.total], ['100', '12', '112']);
+    assert.deepEqual(quote.expenses.map(row => [row.title, row.charged]), [['Frete', true], ['Lixa', false]]);
+    const audit = await waitForAuditEvent({ action: 'Criar orçamento' }, event => event.details?.after?.['Orçamento'] === quote.number);
+    const symbol = quote.items[0].extras[0].symbol;
+    assert.deepEqual([...audit.details.after['Insumos extras']].sort(), [cup.sku + ' · ' + bag.sku + ' × 2 ' + symbol, keychain.sku + ' · ' + bag.sku + ' × 3 ' + symbol]);
 
-    // On approval the bags become consumption of the order, split by the value of each product: 60 and 40.
-    const approved = expectStatus(await admin('/quotes/' + total.id + '/approve', { method: 'POST', body: { plannedStart: '2099-07-01T10:00:00.000Z' } }), 200);
+    // On approval the bags become consumption of each product, and each product's expenses enter the order tied to that product.
+    const approved = expectStatus(await admin('/quotes/' + quote.id + '/approve', { method: 'POST', body: { mode: 'ORDER' } }), 200);
     const consumption = await db.productionConsumption.findMany({ where: { orderId: approved.productionOrder.id, inputId: bag.id } });
     assert.deepEqual(consumption.map(row => [row.productId === keychain.id ? 'chaveiro' : 'caneca', row.planned.toFixed()]).sort(), [['caneca', '2'], ['chaveiro', '3']]);
+    const expenses = await db.productionExpense.findMany({ where: { orderId: approved.productionOrder.id, source: 'MANUAL' }, orderBy: { title: 'asc' } });
+    assert.deepEqual(expenses.map(row => [row.title, row.value.toFixed(), row.productId]).sort(), [['Argola', '1', keychain.id], ['Frete', '12', null], ['Lixa', '3', null]].sort());
+    const orderAudit = await waitForAuditEvent({ action: 'Aprovar orçamento' }, event => event.details?.after?.['Ordem de produção'] === approved.productionOrder.number);
+    assert.ok(orderAudit.details.after.Despesas.includes('Argola (' + keychain.sku + '): 1'));
+    // The keychain's expense only reaches the keychain: the cup's estimate carries none of it.
+    const planned = expectStatus(await admin('/production/orders?search=' + approved.productionOrder.number), 200).orders.find(row => row.id === approved.productionOrder.id);
+    assert.deepEqual(planned.expenses.filter(row => row.productId).map(row => [row.title, row.sku]), [['Argola', keychain.sku]]);
+    // An expense of a product outside the order is refused.
+    expectStatus(await admin('/production/orders/' + approved.productionOrder.id, { method: 'PATCH', body: {
+      slots: planned.slots.map(slot => ({ printerId: slot.printer.id, minutes: slot.minutes, items: slot.items.map(({ productId, quantity }) => ({ productId, quantity })) })),
+      items: planned.items.map(item => ({ productId: item.productId, quantity: item.planned, salePrice: item.salePrice })),
+      manualExpenses: [{ title: 'Outro', value: '1', productId: bag.id }],
+    } }), 400);
   });
 
   await t.test('orçamentos: acessos, custo oculto, aprovação gera a ordem e exclusão só do recusado', async () => {
@@ -2061,7 +2280,7 @@ test('API REST com PostgreSQL', {
     const approver = await session('ORC-APROVA', ['quotes:operate', 'production:operate']);
     const body = (extra = {}) => ({
       customerName: 'Cliente Orçamento', customerContact: '(11) 90000-0000', title: 'Estatuetas', description: 'Peças pintadas',
-      details: [{ label: 'Tamanho', value: '10 cm' }], estimatedMinutes: 300, deliveryDays: 7, printerId: printer.id,
+      details: [{ label: 'Tamanho', value: '10 cm' }], slots: [{ printerId: printer.id, minutes: 300 }], deliveryDays: 7,
       discountPercent: '10', items: [{ productId: statue.id, quantity: '32', salePrice: '16', marginPercent: '40' }],
       manualExpenses: [{ title: 'Embalagem', value: '5' }], ...extra,
     });
@@ -2073,10 +2292,12 @@ test('API REST com PostgreSQL', {
     expectStatus(await seller('/quotes', { method: 'POST', body: body({ items: [{ productId: filament.id, quantity: '1', salePrice: '1' }] }) }), 409);
     const draft = expectStatus(await seller('/quotes', { method: 'POST', body: body() }), 201);
     assert.equal(draft.status, 'DRAFT');
-    assert.deepEqual(draft.actions, ['edit', 'send', 'approve', 'reject']);
+    assert.deepEqual(draft.actions, ['edit', 'send', 'approve', 'reject', 'cancel']);
     assert.equal(draft.sale.total, '460.8');
-    // Without stock:view the margin, the budget and the result stay in the API.
+    // Without stock:view the margin, the budget, the result and what each plate consumes stay in the API.
     assert.equal(draft.budget, null);
+    assert.equal(draft.slots[0].inputs, undefined);
+    expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: [{ printerId: printer.id, minutes: 300, inputs: [{ productId: statue.id, inputId: filament.id, quantity: '640' }] }] }) }), 403);
     assert.equal(draft.items[0].marginPercent, undefined);
     assert.equal(draft.sale.profit, undefined);
     // The margin the seller sent was ignored, as only stock:view sets it. Someone who sees costs edits it.
@@ -2093,20 +2314,26 @@ test('API REST com PostgreSQL', {
     const full = expectStatus(await admin('/quotes?status=DRAFT'), 200).quotes.find(row => row.id === draft.id);
     assert.ok(full.budget.totalCost);
     assert.equal(full.items[0].marginPercent, '40');
+    // The plate took the recipe: 20 g for each of the 32 statues.
+    assert.deepEqual(full.slots[0].inputs.map(row => [row.inputId, row.quantity]), [[filament.id, '640']]);
 
     expectStatus(await action(seller, draft.id, 'send'), 200);
     expectStatus(await action(seller, draft.id, 'send'), 409);
     expectStatus(await seller('/quotes/' + draft.id, { method: 'DELETE' }), 409);
-    expectStatus(await action(seller, draft.id, 'approve', { plannedStart: '2099-05-01T10:00:00.000Z' }), 403);
-    const approved = expectStatus(await action(approver, draft.id, 'approve', { plannedStart: '2099-05-01T10:00:00.000Z' }), 200);
+    expectStatus(await action(seller, draft.id, 'approve', { mode: 'ORDER' }), 403);
+    expectStatus(await action(approver, draft.id, 'approve', { mode: 'VENDA' }), 400);
+    const approved = expectStatus(await action(approver, draft.id, 'approve', { mode: 'ORDER' }), 200);
     assert.equal(approved.status, 'APPROVED');
     assert.deepEqual(approved.actions, []);
-    const order = await db.productionOrder.findUniqueOrThrow({ where: { id: approved.productionOrder.id }, include: { items: true, expenses: true } });
-    assert.deepEqual([order.status, order.printerId, order.estimatedMinutes, order.discountPercent.toFixed()], ['PLANNED', printer.id, 300, '10']);
+    const order = await db.productionOrder.findUniqueOrThrow({ where: { id: approved.productionOrder.id }, include: { items: true, expenses: true, slots: true } });
+    assert.deepEqual([order.status, order.printerId, order.estimatedMinutes, order.discountPercent.toFixed(), order.customerName], ['PLANNED', printer.id, 300, '10', 'Cliente Orçamento']);
     assert.deepEqual([order.items[0].planned.toFixed(), order.items[0].salePrice.toFixed(), order.items[0].marginPercent.toFixed()], ['32', '16', '40']);
     assert.ok(order.expenses.some(row => row.source === 'MANUAL' && row.title === 'Embalagem' && row.value.toFixed() === '5'));
+    // The plates come pending: they hold no printer until scheduled in the order.
+    assert.deepEqual(order.slots.map(row => [row.position, row.minutes, row.plannedStart]), [[1, 300, null]]);
     expectStatus(await seller('/quotes/' + draft.id, { method: 'PATCH', body: body() }), 409);
     expectStatus(await action(seller, draft.id, 'reject'), 409);
+    expectStatus(await action(seller, draft.id, 'cancel', { reason: 'Desistiu' }), 409);
     const audit = await waitForAuditEvent({ action: 'Aprovar orçamento' }, event => event.details?.after?.['Ordem de produção'] === approved.productionOrder.number);
     assert.equal(audit.details.after['Situação'], 'Aprovado');
 
@@ -2115,57 +2342,61 @@ test('API REST com PostgreSQL', {
     expectStatus(await stranger('/quotes/schedule'), 403);
     expectStatus(await viewer('/quotes/schedule'), 400);
     expectStatus(await viewer('/production/orders/schedule'), 403);
+    assert.deepEqual(expectStatus(await agenda(viewer), 200).busy, []);
+    const schedule = (caller, orderId, position, plannedStart, extra = {}) =>
+      caller('/production/orders/' + orderId + '/slots/' + position + '/schedule', { method: 'POST', body: { plannedStart, ...extra } });
+    expectStatus(await schedule(seller, order.id, 1, '2099-05-01T10:00:00.000Z'), 403);
+    const scheduled = expectStatus(await schedule(approver, order.id, 1, '2099-05-01T10:00:00.000Z'), 200);
+    assert.deepEqual([scheduled.slots[0].status, scheduled.plannedStart, scheduled.expectedEnd], ['SCHEDULED', '2099-05-01T10:00:00.000Z', '2099-05-01T15:00:00.000Z']);
     assert.deepEqual(expectStatus(await agenda(viewer), 200).busy, [{ number: approved.productionOrder.number, start: '2099-05-01T10:00:00.000Z', end: '2099-05-01T15:00:00.000Z' }]);
+    await waitForAuditEvent({ action: 'Agendar placa da ordem de produção' }, event => event.details?.after?.['Início agendado'] === '2099-05-01T10:00:00.000Z');
 
-    // A forecast may touch a busy time, stays when an edit leaves it out, and null clears it. It never books the printer.
-    const forecast = '2099-05-01T11:00:00.000Z';
-    expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: 'amanhã' }) }), 400);
-    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body({ plannedStart: forecast }) }), 201);
-    assert.equal(clash.plannedStart, forecast);
-    const reschedule = extra => seller('/quotes/' + clash.id, { method: 'PATCH', body: body(extra) });
-    assert.equal(expectStatus(await reschedule({}), 200).plannedStart, forecast);
-    assert.equal(expectStatus(await reschedule({ plannedStart: null }), 200).plannedStart, null);
-    assert.equal(expectStatus(await reschedule({ plannedStart: '2099-05-01T20:00:00.000Z' }), 200).plannedStart, '2099-05-01T20:00:00.000Z');
-    assert.equal(expectStatus(await agenda(viewer), 200).busy.length, 1);
-    // Open quotes come apart as a forecast, so the calendar marks them differently. A forecast never blocks an order.
-    assert.deepEqual(expectStatus(await agenda(viewer), 200).forecast.filter(row => row.number === clash.number).map(row => row.start), ['2099-05-01T20:00:00.000Z']);
-    assert.equal(expectStatus(await agenda(viewer), 200).forecast.length >= 1, true);
-
-    // Each plate has its printer, time and an optional start. The quote sums them up.
+    // Each plate has its printer, time and pieces. The quote sums them up and never books a printer.
     const plates = [
-      { printerId: printer.id, minutes: 60, plannedStart: '2099-06-01T10:00:00.000Z', items: [{ productId: statue.id, quantity: '20' }] },
-      { printerId: printer.id, minutes: 30, plannedStart: null, items: [{ productId: statue.id, quantity: '12' }] },
+      { printerId: printer.id, minutes: 60, items: [{ productId: statue.id, quantity: '20' }] },
+      { printerId: printer.id, minutes: 30, lossPercent: '10', items: [{ productId: statue.id, quantity: '12' }] },
     ];
     // Each plate lists its pieces, and the plates add up to the 32 statues.
     expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: [plates[0], { ...plates[1], items: [] }] }) }), 400);
     expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: [plates[0], { ...plates[1], items: [{ productId: statue.id, quantity: '11' }] }] }) }), 400);
     const planned = expectStatus(await seller('/quotes', { method: 'POST', body: body({ slots: plates }) }), 201);
-    assert.deepEqual([planned.estimatedMinutes, planned.printPlates, planned.plannedStart, planned.slots.length], [90, 2, '2099-06-01T10:00:00.000Z', 2]);
-    // The approval asks for one start per plate, and two plates of one order never overlap on a printer.
-    expectStatus(await action(approver, planned.id, 'approve', { plannedStart: '2099-06-01T10:00:00.000Z' }), 400);
-    expectStatus(await action(approver, planned.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-01T10:30:00.000Z'] }), 409);
-    const split = expectStatus(await action(approver, planned.id, 'approve', { starts: ['2099-06-01T10:00:00.000Z', '2099-06-02T08:00:00.000Z'] }), 200);
-    const slots = await db.productionSlot.findMany({ where: { orderId: split.productionOrder.id }, orderBy: { position: 'asc' } });
-    assert.deepEqual(slots.map(row => [row.position, row.minutes, row.plannedStart.toISOString()]), [
-      [1, 60, '2099-06-01T10:00:00.000Z'], [2, 30, '2099-06-02T08:00:00.000Z'],
+    assert.deepEqual([planned.estimatedMinutes, planned.printPlates, planned.slots.map(slot => slot.lossPercent)], [90, 2, ['0', '10']]);
+    const split = expectStatus(await action(approver, planned.id, 'approve', {}), 200);
+    // The approval takes the pieces, the loss and the consumption of each plate to the order: 12 × 20 g plus 10%.
+    const slots = await db.productionSlot.findMany({ where: { orderId: split.productionOrder.id }, orderBy: { position: 'asc' }, include: { items: true, inputs: true } });
+    assert.deepEqual(slots.map(row => [row.position, row.minutes, row.plannedStart, row.lossPercent.toFixed(), row.items[0].quantity.toFixed(), row.inputs[0].planned.toFixed()]), [
+      [1, 60, null, '0', '20', '400'], [2, 30, null, '10', '12', '240'],
     ]);
-    // The approval takes the pieces of each plate to the order.
-    const pieces = await db.productionSlotItem.findMany({ where: { slot: { orderId: split.productionOrder.id } }, include: { slot: true } });
-    assert.deepEqual(pieces.map(row => [row.slot.position, row.quantity.toFixed()]).sort(), [[1, '20'], [2, '12']]);
+    const consumption = await db.productionConsumption.findFirstOrThrow({ where: { orderId: split.productionOrder.id } });
+    assert.equal(consumption.planned.toFixed(), '664');
+    // Two plates of one order never overlap on a printer, and a busy printer refuses the time.
+    expectStatus(await schedule(approver, split.productionOrder.id, 1, '2099-06-01T10:00:00.000Z'), 200);
+    expectStatus(await schedule(approver, split.productionOrder.id, 2, '2099-06-01T10:30:00.000Z'), 409);
+    expectStatus(await schedule(approver, split.productionOrder.id, 2, '2099-05-01T11:00:00.000Z'), 409);
+    expectStatus(await schedule(approver, split.productionOrder.id, 2, '2099-06-02T08:00:00.000Z', { minutes: 45 }), 200);
     const plateAgenda = await viewer('/quotes/schedule?' + new URLSearchParams({ printerId: printer.id, from: '2099-06-01T00:00:00.000Z', to: '2099-06-03T00:00:00.000Z' }));
-    assert.deepEqual(expectStatus(plateAgenda, 200).busy.map(row => [row.number, row.plate, row.start]), [
-      [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z'],
+    assert.deepEqual(expectStatus(plateAgenda, 200).busy.map(row => [row.number, row.plate, row.start, row.end]), [
+      [split.productionOrder.number, 1, '2099-06-01T10:00:00.000Z', '2099-06-01T11:00:00.000Z'], [split.productionOrder.number, 2, '2099-06-02T08:00:00.000Z', '2099-06-02T08:45:00.000Z'],
     ]);
+    // Back to pending, the plate frees its time.
+    const pending = expectStatus(await schedule(approver, split.productionOrder.id, 2, null), 200);
+    assert.deepEqual(pending.slots.map(slot => slot.status), ['SCHEDULED', 'PENDING']);
     // A plate only ends while its order prints, and only for production:operate.
     const finishPlate = (position, finishedAt) => approver('/production/orders/' + split.productionOrder.id + '/slots/' + position + '/finish', { method: 'POST', body: { finishedAt } });
     expectStatus(await finishPlate(1, '2099-06-01T11:00:00.000Z'), 409);
     expectStatus(await seller('/production/orders/' + split.productionOrder.id + '/slots/1/finish', { method: 'POST', body: { finishedAt: '2099-06-01T11:00:00.000Z' } }), 403);
-    // A busy printer stops the approval, and nothing is saved.
-    expectStatus(await action(approver, clash.id, 'approve', { plannedStart: '2099-05-01T11:00:00.000Z' }), 409);
-    const kept = await db.quote.findUniqueOrThrow({ where: { id: clash.id } });
-    assert.deepEqual([kept.status, kept.productionOrderId], ['DRAFT', null]);
     assert.equal(await db.productionOrder.count({ where: { printerId: printer.id } }), 2);
 
+    // A quote that will not go ahead is canceled with a reason, and then it may be deleted.
+    const dropped = expectStatus(await seller('/quotes', { method: 'POST', body: body() }), 201);
+    expectStatus(await action(seller, dropped.id, 'cancel', {}), 400);
+    const canceled = expectStatus(await action(seller, dropped.id, 'cancel', { reason: 'Cliente desistiu' }), 200);
+    assert.deepEqual([canceled.status, canceled.cancelReason, canceled.actions], ['CANCELED', 'Cliente desistiu', ['delete']]);
+    expectStatus(await action(approver, dropped.id, 'approve', {}), 409);
+    await waitForAuditEvent({ action: 'Cancelar orçamento' }, event => event.details?.after?.Motivo === 'Cliente desistiu' && event.details?.after?.['Situação'] === 'Cancelado');
+    expectStatus(await seller('/quotes/' + dropped.id, { method: 'DELETE' }), 200);
+
+    const clash = expectStatus(await seller('/quotes', { method: 'POST', body: body() }), 201);
     expectStatus(await seller('/quotes/' + clash.id, { method: 'DELETE' }), 409);
     expectStatus(await action(seller, clash.id, 'reject'), 200);
     expectStatus(await viewer('/quotes/' + clash.id, { method: 'DELETE' }), 403);
@@ -2191,13 +2422,12 @@ test('API REST com PostgreSQL', {
     const seller = await session('IMP-VENDE', ['quotes:operate']);
     const maker = await session('IMP-PRODUZ', ['production:operate']);
     const approver = await session('IMP-APROVA', ['quotes:operate', 'production:operate']);
-    const quote = async (customerName, discountPercent, salePrice, quantity, plannedStart) => expectStatus(await seller('/quotes', { method: 'POST', body: {
-      customerName, title: 'Vasos', estimatedMinutes: 60, printerId: printer.id, discountPercent,
-      slots: [{ printerId: printer.id, minutes: 60, plannedStart }],
+    const quote = async (customerName, discountPercent, salePrice, quantity) => expectStatus(await seller('/quotes', { method: 'POST', body: {
+      customerName, title: 'Vasos', discountPercent, slots: [{ printerId: printer.id, minutes: 60 }],
       items: [{ productId: vase.id, quantity, salePrice }], manualExpenses: [{ title: 'Frete', value: '7' }],
     } }), 201);
-    const first = await quote('Cliente A', '10', '20', '3', '2099-08-01T10:00:00.000Z');
-    const second = await quote('Cliente B', '0', '10', '1', null);
+    const first = await quote('Cliente A', '10', '20', '3');
+    const second = await quote('Cliente B', '0', '10', '1');
     const ids = [first.id, second.id].join(',');
 
     expectStatus(await seller('/quotes/import?ids=' + ids), 403);
@@ -2207,7 +2437,8 @@ test('API REST com PostgreSQL', {
     const draft = expectStatus(await approver('/quotes/import?ids=' + ids), 200);
     // 3 × 18 (20 with 10% off) + 1 × 10 = 64 for 4 pieces: one line at 16 keeps the total.
     assert.deepEqual(draft.items.map(item => [item.productId, item.quantity, item.salePrice]), [[vase.id, '4', '16']]);
-    assert.deepEqual(draft.slots.map(slot => [slot.minutes, slot.plannedStart, slot.items.map(item => item.quantity)]), [[60, '2099-08-01T10:00:00.000Z', ['3']], [60, null, ['1']]]);
+    // Each quote's plate comes pending, to be scheduled in the order.
+    assert.deepEqual(draft.slots.map(slot => [slot.minutes, slot.plannedStart, slot.items.map(item => item.quantity)]), [[60, null, ['3']], [60, null, ['1']]]);
     assert.deepEqual(draft.expenses.map(row => row.title), ['#' + first.number + ' · Frete', '#' + second.number + ' · Frete']);
     assert.equal(draft.notes, 'Orçamentos #' + first.number + ' · Cliente A; #' + second.number + ' · Cliente B');
 
@@ -2248,10 +2479,10 @@ test('API REST com PostgreSQL', {
     const maker = await session('APV-PRODUZ', ['quotes:operate', 'production:operate']);
     const seller = await session('APV-VENDE', ['quotes:operate', 'sales:operate']);
     const quote = async (quantity, fromStock = '0') => expectStatus(await seller('/quotes', { method: 'POST', body: {
-      customerName: 'Cliente da aprovação', title: 'Vasos', estimatedMinutes: 60, printerId: printer.id, discountPercent: '10',
+      customerName: 'Cliente da aprovação', title: 'Vasos', slots: [{ printerId: printer.id, minutes: 60 }], discountPercent: '10',
       items: [{ productId: vase.id, quantity, fromStock, salePrice: '20' }],
     } }), 201);
-    const approve = (caller, id, mode, day) => caller('/quotes/' + id + '/approve', { method: 'POST', body: { mode, ...(day ? { plannedStart: '2099-10-' + day + 'T10:00:00.000Z' } : {}) } });
+    const approve = (caller, id, mode) => caller('/quotes/' + id + '/approve', { method: 'POST', body: { mode } });
     const sale = async id => expectStatus(await admin('/sales?search=' + (await db.sale.findUniqueOrThrow({ where: { id } })).number), 200).sales.find(row => row.id === id);
     const start = id => post('/production/orders/' + id + '/start', { startedAt: '2027-04-01T10:00:00.000Z' });
     const finish = (id, lost = '0', extra = {}) => post('/production/orders/' + id + '/finish', { finishedAt: '2027-04-01T11:00:00.000Z', items: [{ productId: vase.id, lost }], inputs: [], ...extra });
@@ -2261,8 +2492,8 @@ test('API REST com PostgreSQL', {
     // Each choice needs the module of what it opens, and a sale without pieces leaves the quote open.
     const ready = await quote('4');
     expectStatus(await approve(maker, ready.id, 'SALE'), 403);
-    expectStatus(await approve(seller, ready.id, 'ORDER_SALE', '01'), 403);
-    expectStatus(await approve(maker, ready.id, 'ORDER_SALE', '01'), 403);
+    expectStatus(await approve(seller, ready.id, 'ORDER_SALE'), 403);
+    expectStatus(await approve(maker, ready.id, 'ORDER_SALE'), 403);
     expectStatus(await approve(seller, ready.id, 'SALE'), 409);
     assert.equal((await db.quote.findUniqueOrThrow({ where: { id: ready.id } })).status, 'DRAFT');
     expectStatus(await adjust('6'), 201);
@@ -2273,7 +2504,7 @@ test('API REST com PostgreSQL', {
     assert.equal(await held(), '4');
 
     // Made to order: the order holds the pieces from stock and the sale does not hold them twice.
-    const ordered = expectStatus(await approve(admin, (await quote('5', '2')).id, 'ORDER_SALE', '02'), 200);
+    const ordered = expectStatus(await approve(admin, (await quote('5', '2')).id, 'ORDER_SALE'), 200);
     const [orderId, saleId] = [ordered.productionOrder.id, ordered.saleLink.id];
     assert.equal(await held(), '6');
     let linked = await sale(saleId);
@@ -2301,23 +2532,24 @@ test('API REST com PostgreSQL', {
     assert.ok(Math.abs(Number(linked.cost) - Number(made.totalCost) - fromStock) < 1e-6);
     assert.equal(await held(), '4');
 
-    // A loss leaves the sale waiting for the missing piece, and the order still ends.
-    const short = expectStatus(await approve(admin, (await quote('3')).id, 'ORDER_SALE', '03'), 200);
+    // A lost piece goes to a new pending plate, so the order and its sale wait for it, and the sale delivers when it ends.
+    const short = expectStatus(await approve(admin, (await quote('3')).id, 'ORDER_SALE'), 200);
+    const shortId = short.productionOrder.id;
     expectStatus(await post('/sales/' + short.saleLink.id + '/conclude', {}), 200);
-    expectStatus(await start(short.productionOrder.id), 200);
-    const free = Number((await productRow(vase.id)).quantity) - 4;
-    if (free > 0) expectStatus(await movement(vase.id, unit.id, 'OUT', String(free)), 201);
-    expectStatus(await finish(short.productionOrder.id, '1'), 200);
+    expectStatus(await start(shortId), 200);
+    const partial = expectStatus(await finish(shortId, '1'), 200);
+    assert.equal(partial.status, 'PRINTING');
+    assert.deepEqual(partial.slots.map(slot => [slot.position, slot.status, slot.items[0].quantity]), [[1, 'DONE', '3'], [2, 'PENDING', '1']]);
+    assert.equal((await sale(short.saleLink.id)).waitingDelivery, true);
+    expectStatus(await post('/production/orders/' + shortId + '/start', { startedAt: '2027-04-01T12:00:00.000Z', position: 2 }), 200);
+    const complete = expectStatus(await finish(shortId, '0', { finishedAt: '2027-04-01T13:00:00.000Z' }), 200);
+    assert.deepEqual([complete.status, complete.items[0].good], ['DONE', '3']);
     const waiting = await sale(short.saleLink.id);
-    assert.deepEqual([waiting.waitingDelivery, waiting.items[0].short, waiting.actions], [true, '1', ['cancel', 'deliver']]);
-    assert.equal(await held(), '6');
-    expectStatus(await post('/sales/' + short.saleLink.id + '/deliver', {}), 409);
-    expectStatus(await adjust('1'), 201);
-    const delivered = expectStatus(await post('/sales/' + short.saleLink.id + '/deliver', {}), 200);
-    assert.deepEqual([delivered.waitingDelivery, delivered.items[0].short, delivered.actions], [false, '0', ['cancel']]);
+    assert.deepEqual([waiting.waitingDelivery, waiting.items[0].short], [false, '0']);
+    assert.deepEqual((await db.movement.findMany({ where: { saleId: short.saleLink.id } })).map(row => [row.kind, row.quantity.toFixed()]), [['SALE_OUT', '-3']]);
 
     // Canceling the order turns its sale into an ordinary draft, which is reviewed against the stock or deleted.
-    const dropped = expectStatus(await approve(admin, (await quote('7')).id, 'ORDER_SALE', '04'), 200);
+    const dropped = expectStatus(await approve(admin, (await quote('7')).id, 'ORDER_SALE'), 200);
     expectStatus(await post('/production/orders/' + dropped.productionOrder.id + '/cancel', { inputs: [] }), 200);
     const orphan = await sale(dropped.saleLink.id);
     assert.deepEqual([orphan.status, orphan.order.status, orphan.items[0].short, orphan.actions], ['DRAFT', 'CANCELED', '7', ['edit', 'conclude', 'delete']]);
@@ -2325,7 +2557,7 @@ test('API REST com PostgreSQL', {
     expectStatus(await admin('/sales/' + orphan.id, { method: 'DELETE' }), 200);
 
     // A sale canceled before its order ends has nothing to bring back.
-    const early = expectStatus(await approve(admin, (await quote('2')).id, 'ORDER_SALE', '05'), 200);
+    const early = expectStatus(await approve(admin, (await quote('2')).id, 'ORDER_SALE'), 200);
     expectStatus(await post('/sales/' + early.saleLink.id + '/conclude', {}), 200);
     expectStatus(await post('/sales/' + early.saleLink.id + '/cancel', { reason: 'Cliente desistiu' }), 200);
     assert.equal(await db.movement.count({ where: { saleId: early.saleLink.id } }), 0);
@@ -2567,5 +2799,49 @@ test('API REST com PostgreSQL', {
     assert.deepEqual([row.currentCost.toString(), row.lastPurchaseCost.toString(), row.lastPurchaseExpense.toString(), row.lastSupplierId], ['10', '10', '2', supplier.id]);
     assert.equal(row.lastPurchaseAt.toISOString().slice(0, 10), '2026-01-15');
     assert.equal(await db.purchaseItem.count({ where: { productId: row.id } }), 0, 'a carga não vira compra');
+  });
+
+  // It wipes the operations of the whole database, so it stays the last subtest: nothing else runs after it.
+  await t.test('zerar operações: apaga compras, vendas, orçamentos, ordens, estoque e auditoria, e mantém cadastros, usuários e banco', async () => {
+    const { resetOperations } = require('../dist/api/reset-operations.js');
+    const adminUser = await db.user.findUniqueOrThrow({ where: { email: adminEmail } });
+    const product = await createProduct('ZERAR', unit.id);
+    expectStatus(await movement(product.id, unit.id, 'PURCHASE', '10', '4'), 201);
+    expectStatus(await movement(product.id, unit.id, 'OUT', '1'), 201);
+    expectStatus(await post('/stock/inventory/preview', { rows: [{ sku: product.sku, quantity: '8', unit: unit.symbol }] }), 201);
+    const customer = expectStatus(await post('/customers', { name: sku('Cliente do reset') }), 201);
+    const sale = expectStatus(await post('/sales', {
+      customerId: customer.id, items: [{ productId: product.id, quantity: '2', salePrice: '10' }], installments: [{ dueDate: '2099-01-10', amount: '20' }],
+    }), 201);
+    const printer = expectStatus(await post('/production/printers', { name: sku('ZERAR-IMPRESSORA'), powerWatts: '100', hourlyCost: '1' }), 201);
+    // The quote and the order go straight to the database, so this test only depends on their tables.
+    await db.quote.create({ data: {
+      customerName: 'Cliente do reset', title: 'Reset', estimatedMinutes: 60, validUntil: new Date('2099-01-01'), printerId: printer.id, userId: adminUser.id,
+      slots: { create: [{ position: 1, printerId: printer.id, minutes: 60 }] },
+    } });
+    await db.productionOrder.create({ data: {
+      printerId: printer.id, userId: adminUser.id, plannedStart: new Date(), estimatedMinutes: 60, expectedEnd: new Date(),
+      slots: { create: [{ position: 1, printerId: printer.id, minutes: 60 }] },
+    } });
+    // Each event is completed just after its response, so the reset waits for the last ones.
+    for (let tries = 0; await db.auditEvent.count({ where: { completedAt: null } }) && tries < 80; tries++) await delay(25);
+    assert.ok(sale.number > 0);
+
+    const operations = ['purchase', 'purchaseItem', 'movement', 'inventoryBatch', 'sale', 'saleItem', 'saleInstallment', 'quote', 'quoteSlot', 'productionOrder', 'productionSlot', 'auditEvent'];
+    const registers = ['user', 'profile', 'session', 'bankConnection', 'bankBalance', 'bankDay', 'product', 'unit', 'customer', 'printer', 'supplier', 'paymentMethod', 'costItem', 'kit'];
+    const count = model => db[model].count();
+    for (const model of operations) assert.ok(await count(model) > 0, model + ' precisa ter linha antes do reset');
+    const kept = Object.fromEntries(await Promise.all(registers.map(async model => [model, await count(model)])));
+
+    const removed = await resetOperations(db);
+    assert.ok(removed.find(([label]) => label === 'Vendas')[1] > 0);
+    for (const model of operations) assert.equal(await count(model), 0, model + ' devia sumir');
+    for (const model of registers) assert.equal(await count(model), kept[model], model + ' devia ficar');
+    const row = await productRow(product.id);
+    assert.deepEqual([row.quantity.toFixed(), row.currentCost, row.lastPurchaseCost, row.lastSupplierId, row.revision], ['0', null, null, null, 0]);
+    assert.equal((await db.customer.findUniqueOrThrow({ where: { id: customer.id } })).name, customer.name);
+    // The session survives, and the numbering starts again at 1.
+    expectStatus(await movement(product.id, unit.id, 'PURCHASE', '1', '4'), 201);
+    assert.deepEqual((await db.purchase.findMany({ select: { number: true } })).map(row => row.number), [1]);
   });
 });

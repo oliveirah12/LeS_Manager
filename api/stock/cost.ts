@@ -118,7 +118,8 @@ export function salePricing(salePrice: Prisma.Decimal | null, cost: Prisma.Decim
 type CostingItem = { productId: string; planned: Prisma.Decimal; lost: Prisma.Decimal };
 type CostingRow = { productId: string; inputId: string; planned: Prisma.Decimal; familyId: string; unitCost: Prisma.Decimal | null };
 
-type CostingExpense = { inputId: string | null; value: Prisma.Decimal };
+/** An expense follows its input, or only the pieces of its product, or else every produced piece by machineWeights. */
+type CostingExpense = { inputId: string | null; productId?: string | null; value: Prisma.Decimal };
 
 /**
  * Each item's share of the machine and of the expenses not tied to an input. Shares are computed inside each unit family,
@@ -168,9 +169,11 @@ function costProduced({ items, rows, used, machineCost, absorbLoss, expenses = [
   const productIds = items.map(item => item.productId);
   const weights = machineWeights(productIds, rows);
   const machineShares = allocate(machineCost, weights);
-  const expenseShares = expenses.map(expense => allocate(expense.value, expense.inputId && byInput.has(expense.inputId)
-    ? productIds.map(id => sumValues(rows.filter(row => row.productId === id && row.inputId === expense.inputId).map(row => row.planned)))
-    : weights));
+  const expenseShares = expenses.map(expense => allocate(expense.value, expense.productId && productIds.includes(expense.productId)
+    ? productIds.map(id => new Prisma.Decimal(id === expense.productId ? 1 : 0))
+    : expense.inputId && byInput.has(expense.inputId)
+      ? productIds.map(id => sumValues(rows.filter(row => row.productId === id && row.inputId === expense.inputId).map(row => row.planned)))
+      : weights));
   const costed = items.map((item, index) => {
     const material = sumValues(allocated.filter(row => row.productId === item.productId).map(row => row.used.times(row.unitCost ?? 0)));
     const expenseCost = sumValues(expenseShares.map(shares => shares[index]));

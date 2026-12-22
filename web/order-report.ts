@@ -21,7 +21,7 @@ export function orderReport(order: Order, statusName: string, seeCosts: boolean,
     heading: 'Dados da ordem',
     fields: filled([
       ['Impressora', order.printer.name], ['Criada por', order.user.name],
-      ['Início previsto', when(order.plannedStart)], ['Término previsto', when(order.expectedEnd)],
+      ['Início previsto', order.plannedStart ? when(order.plannedStart) : 'A agendar'], ['Término previsto', order.expectedEnd ? when(order.expectedEnd) : '—'],
       ['Tempo estimado', duration(order.estimatedMinutes)],
       !!order.startedAt && ['Início real', when(order.startedAt)],
       !!order.finishedAt && ['Encerrada em', when(order.finishedAt)],

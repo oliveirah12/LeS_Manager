@@ -1,54 +1,25 @@
 import { useEffect, useState } from 'react';
-import { ColorBrands, ColorLine, ProductColors, selectionLines } from './color-brands';
+import { Plus } from 'lucide-react';
+import { ColorBrands, ProductColors, selectionLines } from './color-brands';
 import { colorBrands, colorSelections } from './color-choice';
+import { CustomerChoice, CustomerPicker } from './customer-picker';
 import { expensesSummary, saleEstimate, saleSummary, suggestedMinutes } from './format';
-import { blankLine, ExpenseLines, ExtraLines, ExtraRow, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
-import type { Order, OrderInput, OrdersView } from './orders';
-import { platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
+import { blankLine, ExpenseLines, ExpenseRow, ExtraLines, extraPayload, extrasSummary, LineRow, ProductLines, SaleFields } from './order-sections';
+import type { Order, OrdersView } from './orders';
+import { ConsumptionOption, PlateSource, platesFrom, platesPayload, PrintPlate, PrintPlates } from './print-plates';
 import { applyDraft, FromQuotes, noQuotes, QuoteDraft } from './quote-import';
 import { QuotePicker } from './quote-picker';
-import { Plus, Trash2 } from 'lucide-react';
-import { api, brl, FoldableBlock, Form, FormBlock, Loading, message, quantity, Select, useClosePanel } from './ui';
-
-type Brand = { key: number; inputId: string; planned: string };
-/** The brands of one recipe color across the order, with what each one takes. */
-type ColorGroup = {
-  id: string; label: string; symbol: string; familyId: string; typeId: string; groupId: string | null; colorId: string;
-  brands: { inputId: string; planned: number }[]; productIds: string[];
-};
-
-/** Groups the color lines of the order by color, keeping only the products still in the form. */
-function colorGroups(inputs: OrderInput[], productIds: string[]) {
-  const groups = new Map<string, ColorGroup>();
-  for (const input of inputs) {
-    for (const part of input.parts) {
-      if (!part.colorInputId || !productIds.includes(part.productId)) continue;
-      const color = input.colors.find(item => item.id === part.colorInputId)!;
-      const group = groups.get(color.id) ?? { ...color, symbol: input.symbol, familyId: input.familyId, brands: [], productIds: [] };
-      if (!group.productIds.includes(part.productId)) group.productIds.push(part.productId);
-      const brand = group.brands.find(item => item.inputId === input.inputId);
-      if (brand) brand.planned += Number(part.planned);
-      else group.brands.push({ inputId: input.inputId, planned: Number(part.planned) });
-      groups.set(color.id, group);
-    }
-  }
-  return [...groups.values()];
-}
-
-/** The exact part of each input: what the recipe names directly, outside any color. */
-function exactInputs(inputs: OrderInput[], productIds: string[]) {
-  return inputs.map(input => {
-    const parts = input.parts.filter(part => !part.colorInputId && productIds.includes(part.productId));
-    return { ...input, planned: String(parts.reduce((sum, part) => sum + Number(part.planned), 0)), parts };
-  }).filter(input => input.parts.length > 0);
-}
+import { api, brl, FoldableBlock, Form, FormBlock, Loading, message, useClosePanel } from './ui';
 
 const orderRows = (order: Order): LineRow[] => order.items.map((item, key) => ({
   key, productId: item.productId, quantity: item.planned, salePrice: item.salePrice ?? '', marginPercent: item.marginPercent ?? '',
+  extras: item.extras.map((row, index) => ({ key: index, inputId: row.inputId, quantity: row.quantity })),
 }));
+const noCustomer: CustomerChoice = { customerId: null, customerName: '', customerContact: '' };
 
-/** Creates an order or, when one is given, edits it while it is still planned. */
 /**
+ * Creates an order or, when one is given, edits it while it is still planned. The plates come pending: each one is scheduled
+ * later, on its printer's calendar, and a plate that already had a time keeps it.
  * `importQuotes` lets a new order come from quotes, which approves them; it needs quotes:operate too.
  * `quoteIds` brings those quotes as soon as the form opens, as the list of quotes does.
  */
@@ -57,37 +28,40 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
 }) {
   const [rows, setRows] = useState<LineRow[]>(() => order ? orderRows(order) : [blankLine(0)]);
   const [plates, setPlates] = useState<PrintPlate[]>(() => platesFrom(order?.slots));
-  const [blocked, setBlocked] = useState<Record<number, string>>({});
+  const [customer, setCustomer] = useState<CustomerChoice>(() => order?.customerName || order?.customerId
+    ? { customerId: order.customerId, customerName: order.customerName ?? '', customerContact: order.customerContact ?? '' } : noCustomer);
+  const [hasCustomer, setHasCustomer] = useState(() => Boolean(order?.customerName || order?.customerId));
   const [discount, setDiscount] = useState(() => order && Number(order.sale.discountPercent) > 0 ? order.sale.discountPercent : '');
   const [paymentId, setPaymentId] = useState(order?.sale.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => order?.sale.customFee ? order.sale.feePercent : '');
-  const [expenses, setExpenses] = useState<{ key: number; title: string; value: string }[]>(() => (order?.expenses ?? [])
-    .filter(row => row.source === 'MANUAL').map((row, key) => ({ key, title: row.title, value: row.value })));
-  const [substitutes, setSubstitutes] = useState<Record<string, string>>({});
-  const [typedInputs, setTypedInputs] = useState<Record<string, string>>({});
+  const [expenses, setExpenses] = useState<ExpenseRow[]>(() => (order?.expenses ?? [])
+    .filter(row => row.source === 'MANUAL').map((row, key) => ({ key, title: row.title, value: row.value, charged: Boolean(row.charged), productId: row.productId ?? '' })));
   const [typedExpenses, setTypedExpenses] = useState<Record<string, string | null>>({});
-  // Only a color the person touched is sent. Its brands then replace the ones in the order.
-  const [splits, setSplits] = useState<Record<string, Brand[]>>({});
+  // The brand chosen for each color of the plates. A color the order already uses starts from its brand.
   const [newBrands, setNewBrands] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState(order?.notes ?? '');
-  // Only new extras: once saved, they are part of the exact inputs.
-  const [extras, setExtras] = useState<ExtraRow[]>([]);
   const [draft, setDraft] = useState<QuoteDraft | null>(null);
   const [fromQuotes, setFromQuotes] = useState<FromQuotes>(noQuotes);
   const [picking, setPicking] = useState(false);
   const closePanel = useClosePanel();
   /** Swaps what came from the previous quotes for the new draft, keeping what was typed by hand. */
   function bringQuotes(next: QuoteDraft | null) {
-    const form = applyDraft({ rows, expenses, extras }, fromQuotes, next);
+    const form = applyDraft({ rows, expenses }, fromQuotes, next);
     setRows(form.rows);
     setPlates(() => form.plates);
-    setBlocked(() => ({}));
     setExpenses(form.expenses);
-    setExtras(form.extras);
     setFromQuotes(form.from);
     setNewBrands(items => ({ ...Object.fromEntries(Object.entries(items).filter(([id]) => !draft?.colorBrands.some(row => row.colorInputId === id))), ...form.brands }));
     if (next?.paymentMethodId) setPaymentId(next.paymentMethodId);
     if (next?.feePercent) setFee(next.feePercent);
+    // The customer follows the quotes while nobody typed another one.
+    const typed = customer.customerId || customer.customerName.trim();
+    const fromDraft = draft && (customer.customerId === draft.customerId && customer.customerName === (draft.customerName ?? ''));
+    if (!typed || fromDraft) {
+      const chosen = next?.customerName ? { customerId: next.customerId, customerName: next.customerName, customerContact: next.customerContact ?? '' } : noCustomer;
+      setCustomer(chosen);
+      setHasCustomer(Boolean(chosen.customerName));
+    }
     // The note follows the quotes until someone writes their own.
     if (!notes.trim() || notes === draft?.notes) setNotes(next?.notes ?? '');
     setDraft(next);
@@ -103,21 +77,25 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
       .finally(() => { if (current) setBringing(false); });
     return () => { current = false; };
   }, []);
-  // An order may keep a printer, method or product that has since left the active lists.
+  // An order may keep a printer, method, product or input that has since left the active lists.
   const printers = [...view.printers, ...(order?.slots ?? []).map(slot => slot.printer)
     .filter((printer, index, list) => !view.printers.some(row => row.id === printer.id) && list.findIndex(row => row.id === printer.id) === index)];
   const payments = order?.sale.paymentMethodId && !view.paymentMethods.some(row => row.id === order.sale.paymentMethodId)
     ? [...view.paymentMethods, { id: order.sale.paymentMethodId, name: order.sale.paymentName ?? 'Forma inativa', feePercent: order.sale.feePercent }] : view.paymentMethods;
   const products = [...view.products, ...(order?.items ?? []).filter(item => !view.products.some(row => row.id === item.productId))
-    .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent }))];
+    .map(item => ({ id: item.productId, sku: item.sku, name: item.name, symbol: item.symbol, salePrice: item.salePrice, marginPercent: item.marginPercent, printerId: null }))];
+  const inputs = [...view.inputs, ...(order?.inputs ?? []).filter(input => !view.inputs.some(row => row.id === input.inputId))
+    .map(input => ({ id: input.inputId, sku: input.sku, name: input.name, symbol: input.symbol }))];
   const productIds = rows.map(row => row.productId);
-  const orderInputs = exactInputs(order?.inputs ?? [], productIds);
-  const colors = colorGroups(order?.inputs ?? [], productIds);
-  // Products entering the order choose a brand per color, starting from the one the order already uses.
-  // Once someone types the split of a color, it covers these products too.
-  const entering = rows.filter(row => !order?.items.some(item => item.productId === row.productId));
-  const chosenBrands = { ...Object.fromEntries(colors.map(group => [group.id, group.brands[0].inputId])), ...newBrands };
-  const selections = colorSelections(entering, view.products, view.colors, chosenBrands).filter(({ color }) => !splits[color.id]);
+  // Each color starts from the brand the order already uses for it.
+  const usedBrands = Object.fromEntries((order?.inputs ?? []).flatMap(input => input.parts.flatMap(part => part.colorInputId ? [[part.colorInputId, input.inputId]] : [])));
+  const chosenBrands = { ...usedBrands, ...newBrands };
+  const selections = colorSelections(rows, view.products, view.colors, chosenBrands);
+  /** A new brand for a color reaches the plates that still carried the old one. */
+  function chooseBrand(colorId: string, inputId: string) {
+    setNewBrands(items => ({ ...items, [colorId]: inputId }));
+    setPlates(items => items.map(plate => ({ ...plate, inputs: plate.inputs.map(row => row.source === 'c:' + colorId ? { ...row, brandId: undefined } : row) })));
+  }
   const inputExpenses = (order?.expenses ?? []).filter(row => row.source === 'INPUT' && (order?.inputs ?? []).some(input => input.inputId === row.inputId
     && input.parts.some(part => productIds.includes(part.productId))));
   const expenseValue = (row: typeof inputExpenses[number]) => {
@@ -125,73 +103,41 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
     return typed ?? (typed === null ? row.suggested ?? '' : row.value);
   };
   const expenseValues = [...inputExpenses.map(expenseValue), ...expenses.map(row => row.value)];
-  const brandsOf = (group: ColorGroup) => splits[group.id] ?? group.brands.map((brand, key) => ({ key, inputId: brand.inputId, planned: String(brand.planned) }));
-  const setBrands = (group: ColorGroup, update: (brands: Brand[]) => Brand[]) => setSplits(items => ({ ...items, [group.id]: update(items[group.id] ?? brandsOf(group)) }));
-  /** The brands of a color already in the order, split by quantity. Each product keeps its share of the color. */
-  const splitEditor = (group: ColorGroup) => {
-    const brands = brandsOf(group);
-    const options = view.inputs.filter(item => item.familyId === group.familyId && item.typeId === group.typeId
-      && item.groupId === group.groupId && item.colorId === group.colorId);
-    const total = brands.reduce((sum, brand) => sum + (Number(brand.planned.replace(',', '.')) || 0), 0);
-    return <div className="stack" style={{ gap: 4 }} key={group.id}>
-      <strong>{group.label}</strong>
-      {brands.map((brand, index) => <div className="component-row" key={brand.key}>
-        <Select name={'brand' + group.id + brand.key} label={'Marca ' + (index + 1)} defaultValue={brand.inputId}
-          options={options.filter(item => item.id === brand.inputId || !brands.some(other => other.inputId === item.id)).map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
-          onChange={inputId => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, inputId } : item))} />
-        <label>{'Quantidade (' + group.symbol + ')'}<input aria-label={'Quantidade da marca ' + (index + 1) + ' de ' + group.label} inputMode="decimal" required value={brand.planned}
-          onChange={event => setBrands(group, items => items.map(item => item.key === brand.key ? { ...item, planned: event.target.value } : item))} /></label>
-        <button type="button" className="icon-button" aria-label={'Remover marca ' + (index + 1) + ' de ' + group.label} disabled={brands.length === 1}
-          onClick={() => setBrands(group, items => items.filter(item => item.key !== brand.key))}><Trash2 size={18} aria-hidden="true" /></button>
-      </div>)}
-      <div className="section-head">
-        <span className="hint">Total da cor: <strong className="num">{quantity(String(total))} {group.symbol}</strong></span>
-        <button type="button" className="btn secondary small" disabled={brands.length >= options.length}
-          onClick={() => setBrands(group, items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, inputId: '', planned: '' }])}>
-          <Plus size={16} aria-hidden="true" />Dividir com outra marca</button>
-      </div>
-    </div>;
-  };
-  const splitLine = (group: ColorGroup): ColorLine => ({
-    id: group.id, label: group.label,
-    decided: brandsOf(group).map(brand => (view.inputs.find(item => item.id === brand.inputId)?.sku ?? 'Escolha a marca') + ' · ' + (brand.planned.trim() || '0') + ' ' + group.symbol).join(' + '),
-    warning: brandsOf(group).some(brand => !brand.inputId || !brand.planned.trim()) ? 'Incompleta' : undefined,
-  });
   const payment = payments.find(method => method.id === paymentId);
-  const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const plateProducts = rows.flatMap(row => {
+  const charged = expenses.filter(row => row.charged).reduce((sum, row) => sum + (Number(row.value.trim().replace(',', '.')) || 0), 0);
+  const sale = saleEstimate(rows, discount, fee.trim() ? fee : payment?.feePercent ?? '0', charged);
+  const plateProducts: PlateSource[] = rows.flatMap(row => {
     const product = products.find(item => item.id === row.productId);
-    return product && row.quantity.trim() ? [{ id: product.id, label: product.name, quantity: row.quantity }] : [];
+    const recipe = view.products.find(item => item.id === row.productId)?.recipe;
+    return product && row.quantity.trim() && Number(row.quantity.replace(',', '.')) > 0
+      ? [{ id: product.id, label: product.name, quantity: row.quantity, printerId: product.printerId, recipe }] : [];
   });
+  // Any active input or recipe color may be consumed, except the order's own products.
+  const consumptionOptions = (): ConsumptionOption[] => [
+    ...inputs.filter(input => !productIds.includes(input.id)).map(input => ({ id: 'i:' + input.id, name: input.sku + ' · ' + input.name, symbol: input.symbol })),
+    ...view.colors.map(color => ({ id: 'c:' + color.id, name: 'Cor · ' + color.label, symbol: color.symbol })),
+  ];
   const timeSuggestion = plates.length === 1
     ? suggestedMinutes(rows.filter(row => row.productId).map(row => ({ quantity: row.quantity, printMinutes: view.products.find(item => item.id === row.productId)?.printMinutes })))
     : null;
   if (!order && (!view.printers.length || !view.products.length)) return <div className="info">
-    {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Monte a ficha técnica de um produto fabricado em Cadastros → Produtos.'}
+    {!view.printers.length ? 'Cadastre uma impressora ativa em Produção → Impressoras.' : 'Cadastre um produto fabricado em Cadastros → Produtos.'}
   </div>;
   return <Form label={order ? 'Salvar alterações' : 'Criar ordem'} cancel="Cancelar" action={async () => {
-    const slots = platesPayload(plates, false, plateProducts);
-    const clash = plates.map(plate => blocked[plate.key]).find(Boolean);
-    if (clash) throw new Error(clash);
-    // The split lives in a panel outside the form, so the browser does not check its fields.
-    if (colors.some(group => splits[group.id]?.some(brand => !brand.inputId || !brand.planned.trim())))
-      throw new Error('Complete a divisão das cores: cada marca precisa do insumo e da quantidade.');
-    const edits = order ? {
-      replacements: orderInputs.filter(input => substitutes[input.inputId] && substitutes[input.inputId] !== input.inputId)
-        .map(input => ({ inputId: input.inputId, substituteId: substitutes[input.inputId] })),
-      inputs: orderInputs.filter(input => typedInputs[input.inputId]?.trim()).map(input => ({ inputId: input.inputId, planned: typedInputs[input.inputId].trim() })),
-      colorSplits: colors.filter(group => splits[group.id]).map(group => ({
-        colorInputId: group.id, lines: splits[group.id].map(brand => ({ inputId: brand.inputId, planned: brand.planned.trim() })),
-      })),
-      inputExpenses: inputExpenses.filter(row => typedExpenses[row.inputId!] !== undefined).map(row => ({ inputId: row.inputId, value: typedExpenses[row.inputId!]?.trim() || null })),
-    } : {};
+    const slots = platesPayload(plates, plateProducts, { starts: true });
+    if (hasCustomer && !customer.customerId && !customer.customerName.trim()) throw new Error('Informe o nome do cliente ou escolha um cliente cadastrado.');
+    const who = hasCustomer ? customer : noCustomer;
     await api('production/orders' + (order ? '/' + order.id : ''), {
-      ...edits, colorBrands: colorBrands(selections),
-      slots, notes, ...(order ? {} : { quoteIds: draft?.quotes.map(quote => quote.id) ?? [] }),
-      manualExpenses: expenses.map(({ title, value }) => ({ title, value })), extraInputs: extraPayload(extras),
+      colorBrands: colorBrands(selections), slots, notes, ...(order ? {} : { quoteIds: draft?.quotes.map(quote => quote.id) ?? [] }),
+      customerId: who.customerId, customerName: who.customerName.trim() || null, customerContact: who.customerContact.trim() || null,
+      manualExpenses: expenses.map(({ title, value, charged: bill, productId }) => ({
+        title, value: value.trim().replace(',', '.'), charged: Boolean(bill), productId: productId || null,
+      })),
+      ...(order ? { inputExpenses: inputExpenses.filter(row => typedExpenses[row.inputId!] !== undefined).map(row => ({ inputId: row.inputId, value: typedExpenses[row.inputId!]?.trim() || null })) } : {}),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({
-        productId: row.productId, quantity: row.quantity,
+        productId: row.productId, quantity: row.quantity, extras: extraPayload(row.extras),
+        ...(row.fromStock !== undefined ? { fromStock: row.fromStock.trim().replace(',', '.') || '0' } : {}),
         ...(row.salePrice.trim() ? { salePrice: row.salePrice.trim() } : seeCosts || order ? { salePrice: null } : {}),
         ...(seeCosts ? { marginPercent: row.marginPercent.trim() || null } : {}),
       })),
@@ -213,53 +159,33 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
         <Plus size={16} aria-hidden="true" />{draft ? 'Mudar orçamentos' : 'Trazer orçamentos'}</button></div>
       {picking && <QuotePicker chosen={draft?.quotes.map(quote => quote.id) ?? []} close={() => setPicking(false)} apply={bringQuotes} />}
     </FormBlock>}
-    <FormBlock title="Impressora e agenda">
-      <PrintPlates products={plateProducts} plates={plates} setPlates={setPlates} printers={printers} ignoreOrderId={order?.id} suggestion={timeSuggestion}
-        blocked={blocked} setBlocked={setBlocked} />
+    <FormBlock title="Cliente" hint="Opcional. Fica na ordem e na venda ligada a ela.">
+      <label className="check"><input type="checkbox" checked={hasCustomer} onChange={event => setHasCustomer(event.target.checked)} />Ordem de um cliente</label>
+      {hasCustomer && <CustomerPicker value={customer} onChange={setCustomer} />}
     </FormBlock>
     <FormBlock title="Produtos e cores">
       <ProductLines rows={rows} setRows={setRows} products={products} estimates={order?.budget?.items} seeCosts={seeCosts} scope="esta ordem"
         colors={(row, label) => {
           const product = view.products.find(item => item.id === row.productId);
-          // A product already in the order splits its colors by quantity; one entering picks a brand per color.
-          const groups = colors.filter(group => group.productIds.includes(row.productId));
-          const own = selections.filter(({ color }) => !groups.some(group => group.id === color.id) && product?.colors?.some(item => item.id === color.id)
-            && entering.some(item => item.productId === row.productId));
-          return <ProductColors product={label} lines={[...groups.map(splitLine), ...selectionLines(own)]}>
-            {groups.length > 0 && <>
-              <p className="hint">Escolha a marca de cada cor ou divida entre marcas. Cada produto mantém sua parte da cor.</p>
-              {groups.map(group => <div key={group.id}>
-                {group.productIds.length > 1 && <p className="hint">Também usada em {group.productIds.filter(id => id !== row.productId)
-                  .map(id => products.find(item => item.id === id)?.name ?? id).join(', ')}. A divisão vale para a cor toda na ordem.</p>}
-                {splitEditor(group)}
-              </div>)}
-            </>}
-            {own.length > 0 && <ColorBrands selections={own} chosen={chosenBrands} product={product?.name ?? ''}
-              choose={(colorId, inputId) => setNewBrands(items => ({ ...items, [colorId]: inputId }))}
-              hint={'A marca com mais saldo livre já vem escolhida. ' + (order ? 'Nas cores que já estão na ordem, a sugestão é a marca em uso.'
-                : 'Para dividir uma cor entre marcas, edite a ordem planejada.')} />}
-          </ProductColors>;
+          const own = selections.filter(({ color }) => product?.colors?.some(item => item.id === color.id));
+          return <>
+            {own.length > 0 && <ProductColors product={label} lines={selectionLines(own)}>
+              <ColorBrands selections={own} chosen={chosenBrands} product={product?.name ?? ''} choose={chooseBrand}
+                hint={'A marca vale para as placas que consomem a cor. ' + (order ? 'A sugestão é a marca que a ordem já usa.' : 'A marca com mais saldo livre já vem escolhida.')} />
+            </ProductColors>}
+            <details className="product-extras" open={Boolean(row.extras?.length)}>
+              <summary>Insumos extras · {extrasSummary(row.extras ?? [], inputs)}</summary>
+              <p className="hint">O que vai com as peças fora das placas, como um saquinho. Reserva estoque ao iniciar e sai com o produto.</p>
+              <ExtraLines rows={row.extras ?? []} of={label} inputs={inputs} excluded={productIds}
+                setRows={update => setRows(items => items.map(item => item.key === row.key ? { ...item, extras: update(item.extras ?? []) } : item))} />
+            </details>
+          </>;
         }} />
     </FormBlock>
-    {orderInputs.length > 0 && <FormBlock title="Insumos exatos">
-      <p className="hint">Troque por outro insumo da mesma família ou ajuste o total. Produtos novos usam a ficha técnica ao salvar.</p>
-      {orderInputs.map(input => {
-        const options = view.inputs.filter(item => item.familyId === input.familyId && item.id !== input.inputId && !rows.some(row => row.productId === item.id));
-        return <div className="form-grid" key={input.inputId}>
-          <Select name={'substitute' + input.inputId} label={'Insumo ' + input.sku} required={false} placeholder={input.sku + ' · manter'}
-            options={options.map(item => ({ id: item.id, name: item.sku + ' · ' + item.name }))}
-            onChange={value => setSubstitutes(items => ({ ...items, [input.inputId]: value }))} />
-          <label>{'Total (' + input.symbol + ')'}<input aria-label={'Total de ' + input.sku} inputMode="decimal" placeholder={quantity(input.planned)} value={typedInputs[input.inputId] ?? ''}
-            onChange={event => setTypedInputs(items => ({ ...items, [input.inputId]: event.target.value }))} />
-            <span className="hint">{input.replaces.length ? 'Substitui ' + input.replaces.join(', ') + '. ' : ''}Vazio: mantém a proporção.</span></label>
-        </div>;
-      })}
-    </FormBlock>}
-    <FoldableBlock title="Insumos extras" filled={extras.length > 0} summary={extrasSummary(extras, view.inputs)}
-      hint={'O que vai na peça sem estar na ficha técnica, como um saquinho. Cada um é dividido entre os produtos e reserva estoque ao iniciar.'
-        + (order ? ' Depois de salvo, entra em Insumos exatos, somado ao que o produto já usa.' : '')}>
-      <ExtraLines rows={extras} setRows={setExtras} inputs={view.inputs} productIds={rows.map(row => row.productId)} />
-    </FoldableBlock>
+    <FormBlock title="Placas" hint="Cada placa tem a sua impressora, tempo, perda e consumo. Depois de salvar, agende cada placa no calendário da impressora.">
+      <PrintPlates products={plateProducts} plates={plates} setPlates={setPlates} printers={printers} suggestion={timeSuggestion}
+        consumption={{ options: consumptionOptions, hint: 'Uma cor sem marca escolhida usa a marca indicada nas cores do produto. A perda da placa soma ao consumo.' }} />
+    </FormBlock>
     <FoldableBlock title="Despesas" filled={expenseValues.length > 0} summary={expensesSummary(expenseValues)}
       hint="As despesas de compra dos insumos entram sozinhas, pelo consumo. Adicione aqui o que for só desta ordem.">
       {inputExpenses.map(row => {
@@ -271,7 +197,8 @@ export function OrderForm({ view, order, seeCosts, importQuotes = false, quoteId
             onClick={() => setTypedExpenses(items => ({ ...items, [row.inputId!]: null }))}>Usar sugestão: {brl(row.suggested)}</button>}
         </label>;
       })}
-      <ExpenseLines expenses={expenses} setExpenses={setExpenses} />
+      <ExpenseLines expenses={expenses} setExpenses={setExpenses} chargeable
+        products={rows.flatMap(row => products.filter(item => item.id === row.productId).map(item => ({ id: item.id, name: item.sku + ' · ' + item.name })))} />
     </FoldableBlock>
     <FoldableBlock title="Venda e observação" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
       summary={saleSummary({ total: sale?.total, payment: payment?.name, discount, notes })}>

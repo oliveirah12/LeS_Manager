@@ -10,6 +10,8 @@ export type LinkedCost = Pick<CostItem, 'id' | 'name' | 'mode' | 'base' | 'value
 export type PricingBase = {
   symbol: string; source: 'RECIPE' | 'AVERAGE'; materialCost: string | null; partialCost: boolean; machineCost: string | null;
   printMinutes: string | null; printer: { name: string } | null; baseCost: string | null;
+  /** The recipe has a line without quantity, so there is no cost estimate and no suggested price. */
+  noEstimate?: boolean;
 };
 export type PricingView = PricingBase & {
   id: string; minStock: string | null; marginPercent: string | null; salePrice: string | null; costs: LinkedCost[]; options: LinkedCost[];
@@ -77,7 +79,8 @@ export function PricingFields({ base, options, draft, change }: {
     : cost.base === 'COST' ? baseValue * number(cost.value) / 100 : suggestion ? number(suggestion) * number(cost.value) / 100 : null;
   const unit = ' / ' + base.symbol;
   const baseRows: [string, ReactNode][] = base.source === 'RECIPE' ? [
-    ['Insumos com perda', <span className="num">{brl(base.materialCost)}{base.partialCost && ' (parcial)'}</span>],
+    ['Insumos com perda', base.noEstimate ? <span className="num" title="A ficha tem insumo sem quantidade">—</span>
+      : <span className="num">{brl(base.materialCost)}{base.partialCost && ' (parcial)'}</span>],
     ['Máquina e energia', base.machineCost === null
       ? <span className="hint">Informe o tempo por peça e a impressora na ficha técnica.</span>
       : <span className="num" title={base.printer ? base.printer.name + ' · ' + quantity(base.printMinutes) + ' min' : undefined}>{brl(base.machineCost)}</span>],
@@ -113,8 +116,9 @@ export function PricingFields({ base, options, draft, change }: {
         <span className="hint with-help">Parte do preço que fica como lucro, depois de todos os custos.
           <MarginHelp cost={base.baseCost === null ? null : costBeforeSale} margin={margin} salePercent={saleShare(draft)} suggested={suggestion} /></span>
       </label>
-      <label>{'Preço de venda por ' + base.symbol + ' (R$)'}
+      <label>{'Preço médio de venda por ' + base.symbol + ' (R$)'}
         <input name="salePrice" inputMode="decimal" value={price} onChange={event => set({ price: event.target.value })} />
+        <span className="hint">Você define. Vira o preço inicial das vendas e dos orçamentos.</span>
       </label>
     </div>
     {impossible && <div className="info" role="alert">A margem somada aos custos sobre a venda chega a 100%, e nenhum preço cobriria isso.</div>}
@@ -122,7 +126,8 @@ export function PricingFields({ base, options, draft, change }: {
       <span>Preço sugerido: <strong className="num">{brl(suggestion)}</strong></span>
       <button type="button" className="btn secondary small" onClick={() => set({ price: suggestion })}>Usar sugestão</button>
     </div>}
-    {!suggestion && !impossible && <p className="hint">{base.baseCost === null || baseValue <= 0 ? 'Sem custo conhecido, ainda não há preço sugerido.' : 'Informe a margem para ver o preço sugerido.'}</p>}
+    {base.noEstimate && <div className="info">Sem estimativa: a ficha técnica tem insumo sem quantidade, porque o consumo é informado em cada placa. O preço médio de venda continua livre.</div>}
+    {!suggestion && !impossible && !base.noEstimate && <p className="hint">{base.baseCost === null || baseValue <= 0 ? 'Sem custo conhecido, ainda não há preço sugerido.' : 'Informe a margem para ver o preço sugerido.'}</p>}
     {shortfall && <div className="info" role="alert">A margem real é de <strong>{quantity(shortfall)}%</strong>, abaixo da desejada de {quantity(margin.replace(',', '.'))}%.</div>}
   </>;
 }

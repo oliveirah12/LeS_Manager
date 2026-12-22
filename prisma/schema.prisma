@@ -63,19 +63,25 @@ enum QuoteStatus {
   SENT
   APPROVED
   REJECTED
+  CANCELED
+}
+
+/// What happened to the pieces a plate lost. REUSE keeps them only on record unless a product received them.
+enum LostDisposition {
+  DISCARD
+  REUSE
+}
+
+/// A product file is either a print file (STL, 3MF) or an extra photo shown with the main image.
+enum ProductFileKind {
+  FILE
+  PHOTO
 }
 
 enum SaleStatus {
   DRAFT
   DONE
   CANCELED
-}
-
-/// How an extra input of a quote is shared among its products. TOTAL keeps it off the price of each piece.
-enum ExtraAllocation {
-  VALUE
-  EQUAL
-  TOTAL
 }
 
 model Profile {
@@ -213,7 +219,9 @@ model Product {
   productionInputs ProductionConsumption[] @relation("ConsumptionInput")
   replacedInputs   ProductionConsumption[] @relation("ConsumptionOriginal")
   productionExpenses ProductionExpense[]
+  productExpenses    ProductionExpense[] @relation("ProductExpense")
   files         ProductFile[]
+  links         ProductLink[]
   purchaseItems PurchaseItem[]
   costs         ProductCost[]
   quoteItems    QuoteItem[]
@@ -221,6 +229,9 @@ model Product {
   quoteColors   QuoteColorBrand[]
   quoteExtras   QuoteInput[]
   quoteRecipes  QuoteRecipeInput[]
+  quotePlateInputs QuoteSlotInput[]
+  quotePlateUses   QuoteSlotInput[] @relation("QuoteSlotInputProduct")
+  reusedPieces  ProductionSlotItem[] @relation("PlateReuse")
   saleItems     SaleItem[]
   saleKitParts  SaleKitComponent[]
 }
@@ -273,16 +284,29 @@ model ProductFile {
   file      StoredFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
   productId String
   product   Product    @relation(fields: [productId], references: [id])
+  kind      ProductFileKind @default(FILE)
   @@index([productId])
 }
 
-/// Technical sheet: what one base unit of a manufactured product consumes, in the input's base unit.
+/// A reference link of a product, such as the model page. Ordered by position.
+model ProductLink {
+  id        String  @id @default(uuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  position  Int
+  label     String?
+  url       String
+  @@unique([productId, position])
+}
+
+/// Technical sheet: which inputs a manufactured product uses. The quantity per base unit, in the input's base unit,
+/// is optional: when present it only suggests the consumption typed on each plate.
 model ProductInput {
   productId String
   product   Product @relation("Recipe", fields: [productId], references: [id])
   inputId   String
   input     Product @relation("RecipeInput", fields: [inputId], references: [id])
-  quantity  Decimal @db.Decimal(30, 12)
+  quantity  Decimal? @db.Decimal(30, 12)
   @@id([productId, inputId])
   @@index([inputId])
 }
@@ -305,18 +329,40 @@ model ColorInput {
   consumption ProductionConsumption[]
   quotes      QuoteColorBrand[]
   quoteRecipes QuoteRecipeColor[]
+  quotePlateInputs QuoteSlotInput[]
   @@index([colorId])
 }
 
-/// Recipe line that accepts any brand of a color, in the base unit of its family.
+/// Recipe line that accepts any brand of a color, in the base unit of its family. The quantity is only a suggestion.
 model ProductColorInput {
   productId    String
   product      Product    @relation(fields: [productId], references: [id])
   colorInputId String
   colorInput   ColorInput @relation(fields: [colorInputId], references: [id])
-  quantity     Decimal    @db.Decimal(30, 12)
+  quantity     Decimal?   @db.Decimal(30, 12)
   @@id([productId, colorInputId])
   @@index([colorInputId])
+}
+
+/// A registered customer. Quotes, orders and sales may pick one or type a walk-in customer, and they keep a copy of the data.
+model Customer {
+  id        String   @id @default(uuid())
+  name      String
+  document  String?  @unique
+  contact   String?
+  email     String?
+  address   String?
+  district  String?
+  zipCode   String?
+  city      String?
+  state     String?
+  notes     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  quotes    Quote[]
+  orders    ProductionOrder[]
+  sales     Sale[]
+  @@index([name])
 }
 
 model Printer {
@@ -361,6 +407,10 @@ model ProductionOrder {
   printer          Printer          @relation(fields: [printerId], references: [id])
   userId           String
   user             User             @relation(fields: [userId], references: [id])
+  customerId       String?
+  customer         Customer?        @relation(fields: [customerId], references: [id])
+  customerName     String?
+  customerContact  String?
   notes            String?
   createdAt        DateTime         @default(now())
   plannedStart     DateTime
@@ -401,6 +451,7 @@ model ProductionOrder {
   @@index([status])
   @@index([printerId])
   @@index([paymentMethodId])
+  @@index([customerId])
 }
 
 /// One audited correction of a finished order. Original movements never change: differences become new movements.
@@ -411,6 +462,8 @@ model Quote {
   id                String        @id @default(uuid())
   number            Int           @unique @default(autoincrement())
   status            QuoteStatus   @default(DRAFT)
+  customerId        String?
+  customer          Customer?     @relation(fields: [customerId], references: [id])
   customerName      String
   customerContact   String?
   title             String
@@ -419,8 +472,6 @@ model Quote {
   details           Json          @default("[]")
   estimatedMinutes  Int
   deliveryDays      Int?
-  /// When the print may start. It is only a forecast and never books the printer.
-  plannedStart      DateTime?
   validUntil        DateTime      @db.Date
   printerId         String
   printer           Printer       @relation(fields: [printerId], references: [id])
@@ -428,13 +479,17 @@ model Quote {
   paymentMethodId   String?
   paymentMethod     PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
   feePercent        Decimal?      @db.Decimal(5, 2)
+  /// Payment conditions shown to the customer, such as "50% na aprovação e 50% na entrega".
+  paymentTerms      String?
   notes             String?
   userId            String
   user              User          @relation(fields: [userId], references: [id])
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   sentAt            DateTime?
+  /// When it was approved, rejected or canceled.
   decidedAt         DateTime?
+  cancelReason      String?
   /// Set on approval. The quote is locked from then on. Several quotes may share one order.
   productionOrderId String?
   productionOrder   ProductionOrder? @relation(fields: [productionOrderId], references: [id])
@@ -449,6 +504,7 @@ model Quote {
   @@index([status])
   @@index([createdAt])
   @@index([productionOrderId])
+  @@index([customerId])
 }
 
 model QuoteItem {
@@ -460,11 +516,17 @@ model QuoteItem {
   quantity      Decimal  @db.Decimal(30, 12)
   /// Pieces that come from stock. The rest is produced, and the approval reserves these.
   fromStock     Decimal  @default(0) @db.Decimal(30, 12)
+  /// Unit price of the produced pieces. The customer only sees the consolidated price of the line.
   salePrice     Decimal  @db.Decimal(30, 12)
+  /// Unit price of the pieces from stock. Empty follows salePrice.
+  stockPrice    Decimal? @db.Decimal(30, 12)
   marginPercent Decimal? @db.Decimal(5, 2)
   /// A recipe edited for this quote only. Without lines the product follows its registered recipe until the approval.
   recipeInputs  QuoteRecipeInput[]
   recipeColors  QuoteRecipeColor[]
+  /// Extra inputs, packaging and expenses of this product. They are spread over its pieces.
+  extras        QuoteInput[]
+  itemExpenses  QuoteItemExpense[]
   @@id([quoteId, productId])
   @@index([productId])
 }
@@ -506,20 +568,32 @@ model QuoteColorBrand {
   @@index([colorInputId])
   @@index([inputId])
 }
-/// An input outside the recipes, such as a bag, in the input's base unit. The customer never sees it.
-/// It prices the quote by its allocation and becomes consumption of the order on approval.
+/// An extra input of one product of the quote, such as packaging, in the input's base unit, for the whole line.
+/// The customer never sees it. It becomes consumption of the order on approval.
 model QuoteInput {
   quoteId    String
   quote      Quote           @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  productId  String
+  item       QuoteItem       @relation(fields: [quoteId, productId], references: [quoteId, productId], onDelete: Cascade)
   inputId    String
   input      Product         @relation(fields: [inputId], references: [id])
   quantity   Decimal         @db.Decimal(30, 12)
-  allocation ExtraAllocation
-  @@id([quoteId, inputId])
+  @@id([quoteId, productId, inputId])
   @@index([inputId])
 }
 
-/// One planned plate of a quote. The start is only a forecast: it shows in the agenda but never books the printer.
+/// An expense of one product of the quote, for the whole line. It is spread over the product's pieces.
+model QuoteItemExpense {
+  id        String    @id @default(uuid())
+  quoteId   String
+  productId String
+  item      QuoteItem @relation(fields: [quoteId, productId], references: [quoteId, productId], onDelete: Cascade)
+  title     String
+  value     Decimal   @db.Decimal(30, 12)
+  @@index([quoteId, productId])
+}
+
+/// One planned plate of a quote. It is never scheduled: the agenda only shows the plates of production orders.
 model QuoteSlot {
   id           String    @id @default(uuid())
   quoteId      String
@@ -527,11 +601,31 @@ model QuoteSlot {
   position     Int
   printerId    String
   printer      Printer   @relation(fields: [printerId], references: [id])
-  plannedStart DateTime?
   minutes      Int
+  /// Share of the material lost in this plate, such as supports and purges. It prices the loss of material.
+  lossPercent  Decimal   @default(0) @db.Decimal(5, 2)
   items        QuoteSlotItem[]
+  inputs       QuoteSlotInput[]
   @@unique([quoteId, position])
-  @@index([printerId, plannedStart])
+  @@index([printerId])
+}
+
+/// What one plate of a quote consumes for one of its products, typed by the user, in the input's base unit.
+/// Either an exact input or a recipe color, whose brand follows the quote's choice.
+model QuoteSlotInput {
+  id           String      @id @default(uuid())
+  slotId       String
+  slot         QuoteSlot   @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  productId    String
+  product      Product     @relation(fields: [productId], references: [id])
+  inputId      String?
+  input        Product?    @relation("QuoteSlotInputProduct", fields: [inputId], references: [id])
+  colorInputId String?
+  colorInput   ColorInput? @relation(fields: [colorInputId], references: [id])
+  quantity     Decimal     @db.Decimal(30, 12)
+  @@index([slotId])
+  @@index([inputId])
+  @@index([colorInputId])
 }
 
 /// What one plate of a quote prints: pieces of a product of the quote. The plates together add up to each product's quantity.
@@ -545,12 +639,14 @@ model QuoteSlotItem {
   @@index([productId])
 }
 
+/// A general expense of the quote, such as freight. A charged one is added to the customer's total; the others only lower the margin.
 model QuoteExpense {
   id      String  @id @default(uuid())
   quoteId String
   quote   Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   title   String
   value   Decimal @db.Decimal(30, 12)
+  charged Boolean @default(false)
   @@index([quoteId])
 }
 
@@ -604,11 +700,18 @@ model ProductionSlot {
   position     Int
   printerId    String
   printer      Printer         @relation(fields: [printerId], references: [id])
-  plannedStart DateTime
+  /// Empty while the plate is pending. The agenda only shows scheduled plates.
+  plannedStart DateTime?
   minutes      Int
-  expectedEnd  DateTime
+  expectedEnd  DateTime?
+  /// Typed by the user when the print really starts and ends, independent of the schedule.
   startedAt    DateTime?
   finishedAt   DateTime?
+  lossPercent  Decimal         @default(0) @db.Decimal(5, 2)
+  /// The plate whose rejected pieces this one reprints.
+  replacesId   String?
+  replaces     ProductionSlot? @relation("PlateReplacement", fields: [replacesId], references: [id], onDelete: SetNull)
+  replacements ProductionSlot[] @relation("PlateReplacement")
   /// Frozen when the session ends: the minutes charged and their cost on this session's printer.
   printMinutes Int?
   machineCost  Decimal?        @db.Decimal(30, 12)
@@ -628,16 +731,23 @@ model ProductionSlotItem {
   productId   String
   product     Product        @relation(fields: [productId], references: [id])
   quantity    Decimal        @db.Decimal(30, 12)
+  /// Pieces that came off the plate. The approved ones, produced minus lost, enter stock.
+  produced    Decimal?       @db.Decimal(30, 12)
   lost        Decimal?       @db.Decimal(30, 12)
+  lostDisposition LostDisposition?
+  /// The product that received reused pieces, at the plate's unit cost. Empty keeps them only on record.
+  reuseProductId  String?
+  reuseProduct    Product?   @relation("PlateReuse", fields: [reuseProductId], references: [id])
   unitCost    Decimal?       @db.Decimal(30, 12)
   totalCost   Decimal?       @db.Decimal(30, 12)
   lossCost    Decimal?       @db.Decimal(30, 12)
   expenseCost Decimal?       @db.Decimal(30, 12)
   @@id([slotId, productId])
   @@index([productId])
+  @@index([reuseProductId])
 }
 
-/// What one ended plate consumed of an order line, in the input's base unit: its share of the plan, the real use and the cost paid.
+/// What one plate consumes of an order line, in the input's base unit: the typed plan, and once it ends the real use and the cost paid.
 model ProductionSlotInput {
   slotId    String
   slot      ProductionSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
@@ -645,7 +755,7 @@ model ProductionSlotInput {
   inputId   String
   input     Product        @relation(fields: [inputId], references: [id])
   planned   Decimal        @db.Decimal(30, 12)
-  used      Decimal        @db.Decimal(30, 12)
+  used      Decimal?       @db.Decimal(30, 12)
   unitCost  Decimal?       @db.Decimal(30, 12)
   @@id([slotId, productId, inputId])
   @@index([inputId])
@@ -710,7 +820,13 @@ model ProductionExpense {
   title   String
   value   Decimal                 @db.Decimal(30, 12)
   edited  Boolean                 @default(false)
+  /// Charged to the customer on top of the items, as the quote promised. It adds to the sale values of the order.
+  charged Boolean                 @default(false)
+  /// The product whose pieces carry this expense. Empty spreads it over every produced piece of the order.
+  productId String?
+  product   Product?              @relation("ProductExpense", fields: [productId], references: [id], onDelete: Restrict)
   @@unique([orderId, inputId])
+  @@index([productId])
   @@index([inputId])
 }
 
@@ -964,8 +1080,19 @@ model Sale {
   id              String         @id @default(uuid())
   number          Int            @unique @default(autoincrement())
   status          SaleStatus     @default(DRAFT)
+  customerId      String?
+  customer        Customer?      @relation(fields: [customerId], references: [id])
   customerName    String
   customerContact String?
+  /// Customer data for the invoice. Copied from the register or typed for a walk-in customer.
+  customerDocument String?
+  customerEmail    String?
+  customerAddress  String?
+  customerDistrict String?
+  customerZipCode  String?
+  customerCity     String?
+  customerState    String?
+  paymentTerms    String?
   notes           String?
   discountPercent Decimal        @default(0) @db.Decimal(5, 2)
   paymentMethodId String?
@@ -991,8 +1118,20 @@ model Sale {
   kits            SaleKit[]
   installments    SaleInstallment[]
   movements       Movement[]
+  charges         SaleCharge[]
   @@index([status])
   @@index([createdAt])
+  @@index([customerId])
+}
+
+/// An amount charged to the customer on top of the items, such as freight. It adds to the total and never to the cost.
+model SaleCharge {
+  id     String  @id @default(uuid())
+  saleId String
+  sale   Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  title  String
+  value  Decimal @db.Decimal(30, 12)
+  @@index([saleId])
 }
 
 /// A product of a sale, in its base unit. `unitCost` is the average frozen when the sale is concluded.

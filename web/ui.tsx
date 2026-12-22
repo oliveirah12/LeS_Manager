@@ -637,7 +637,12 @@ export type Product = {
   typeId: string; groupId: string | null; brandId: string | null; colorId: string | null; departmentId: string | null; deleteBlock?: string | null; reserved?: string; type?: { isManufactured: boolean }; hasRecipe?: boolean;
   lengthMm?: string | null; widthMm?: string | null; heightMm?: string | null; diameterMm?: string | null; purchaseUrl?: string | null;
   measures?: { name: string; value: string; unit: string }[]; fileCount?: number;
+  /** Reference links, in the order they were typed. */
+  links?: ProductLink[];
+  /** Extra photos, besides the main image. */
+  photoCount?: number;
 };
+export type ProductLink = { label: string | null; url: string };
 export type Kit = {
   id: string; sku: string; name: string; active: boolean; available: string; deleteBlock?: string | null;
   components: { productId: string; quantity: string; product: Product }[];
@@ -658,3 +663,6 @@ export type StockView = { products: StockProduct[]; kits: StockKit[]; units: Uni
 export const baseUnit = (product: Pick<Product, 'unit'>) => product.unit.family.units[0] ?? product.unit;
 export const productOptions = (products: Product[]) => products.map(product => ({ id: product.id, name: product.sku + ' · ' + product.name }));
 export const unitOptions = (units: Unit[], bySymbol = false) => units.map(unit => ({ id: bySymbol ? unit.symbol : unit.id, name: unit.symbol }));
+
+/** The placement of a combo list, for comboboxes outside this file that fetch their options as the person types. */
+export const useComboPopover = useComboPlacement;

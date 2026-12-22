@@ -9,8 +9,10 @@ import { Audit, auditChange, auditContext } from '../audit/recorder';
 import { productInclude } from '../catalog/catalog';
 import { inlineImage } from '../files/files';
 import { matchingProductIds, orderSearch } from '../production/order-search';
-import { orderSale, saleFields, saleResult } from '../production/sale';
-import { CompanyService, optionalText } from '../registrations/company';
+import { saleFields, saleResult } from '../production/sale';
+import { CompanyService, blankToNull, optionalText } from '../registrations/company';
+import { resolveCustomer } from '../customers/resolve';
+import { customerCopy, formatDocument, saleCustomerFields } from '../customers/rules';
 import { Database, dayRange, idField, listFilter, nameField, parse, positive, serial, sortField, storedDecimal, symbolOf } from '../shared';
 import { sumValues } from '../stock/cost';
 import { reservations } from '../stock/reservations';
@@ -22,10 +24,16 @@ import { deliver } from './delivery';
 import { openTitles, reverseTitles } from '../receivables/titles';
 
 export const saleBody = z.object({
-  customerName: nameField,
-  customerContact: optionalText(160),
+  /** Optional only with a registered customer, whose name fills it. */
+  customerName: nameField.optional(),
+  /** The copy of the customer kept by the sale. A field left out comes from the registered customer; null clears it. */
+  ...saleCustomerFields,
   notes: optionalText(500),
+  /** Payment conditions shown to the customer, such as "50% na aprovação e 50% na entrega". */
+  paymentTerms: z.preprocess(blankToNull, z.string().trim().max(500, 'Use até 500 caracteres').nullable()).optional(),
   ...saleFields,
+  /** Amounts charged on top of the items, such as freight. Left out on an edit, they stay. */
+  charges: z.array(z.object({ title: nameField, value: positive })).max(20).optional(),
   /** Quantities are in the product's base unit, the one its balance uses. */
   items: z.array(z.object({ productId: idField, quantity: positive, salePrice: positive })).max(100).default([]),
   /** Whole kits. Each one takes its components out of stock. */
@@ -34,8 +42,15 @@ export const saleBody = z.object({
   installments: z.array(z.object({ dueDate: dayField, amount: centsField })).max(60).optional(),
   /** On an edit, the version the form opened, so an older form never overwrites a newer change. */
   updatedAt: z.iso.datetime().optional(),
-}).refine(data => data.items.length + data.kits.length > 0, 'Inclua ao menos um produto ou kit');
-type SaleData = z.infer<typeof saleBody>;
+}).refine(data => data.items.length + data.kits.length > 0, 'Inclua ao menos um produto ou kit')
+  .refine(data => data.customerName || data.customerId, { path: ['customerName'], message: 'Informe o nome do cliente ou escolha um cliente cadastrado' });
+/**
+ * What creates or edits a sale, from the panel or from an approved quote. Every customer field, the payment terms and the
+ * charges are optional: with a `customerId` alone, the copy of the customer comes from the register.
+ */
+export type SaleData = z.infer<typeof saleBody>;
+/** The charges to save, or undefined to keep the stored ones. */
+const charges = (data: SaleData) => data.charges?.map(charge => ({ title: charge.title, value: storedDecimal(charge.value) }));
 /** The installments received on the conclusion, by number, with the sale's payment method. */
 const concludeBody = z.object({
   receive: z.array(z.number().int().min(1).max(60)).max(60).default([]),
@@ -65,6 +80,8 @@ const saleInclude = {
   paymentMethod: true, user: { select: { name: true } }, canceledBy: { select: { name: true } },
   installments: { orderBy: [{ number: 'asc' }, { sub: 'asc' }] as Prisma.SaleInstallmentOrderByWithRelationInput[], include: { paymentMethod: { select: { name: true } }, receivedBy: { select: { name: true } } } },
   quote: { select: { id: true, number: true } },
+  customer: { select: { id: true, name: true, active: true } },
+  charges: { orderBy: { title: 'asc' } },
   productionOrder: { select: {
     id: true, number: true, status: true, items: { select: { productId: true, good: true, fromStock: true, totalCost: true, stockUnitCost: true } },
   } },
@@ -76,6 +93,8 @@ const saleInclude = {
 } as const;
 type LoadedSale = Prisma.SaleGetPayload<{ include: typeof saleInclude }>;
 
+/** What a line adds before the discount, exact, so documents never multiply floating-point numbers. */
+const lineTotal = (line: { quantity: Prisma.Decimal; salePrice: Prisma.Decimal }) => line.quantity.times(line.salePrice).toDecimalPlaces(12);
 const progress = (sale: LoadedSale) => ({ orderOpen: orderOpen(sale), waiting: sale.status === 'DONE' && !sale.deliveredAt });
 function presentSale(sale: LoadedSale, viewsCosts: boolean) {
   // The cost of pieces still being made is only known when their order ends, and a sale canceled before delivering never had one.
@@ -84,7 +103,11 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
   const cost = saleCost(sale);
   return {
     id: sale.id, number: sale.number, status: sale.status, statusName: saleStatusNames[sale.status],
-    customerName: sale.customerName, customerContact: sale.customerContact, notes: sale.notes,
+    customerId: sale.customerId, customerName: sale.customerName, customerContact: sale.customerContact, customerDocument: sale.customerDocument,
+    customerEmail: sale.customerEmail, customerAddress: sale.customerAddress, customerDistrict: sale.customerDistrict, customerZipCode: sale.customerZipCode,
+    customerCity: sale.customerCity, customerState: sale.customerState, customerActive: sale.customer?.active ?? null,
+    notes: sale.notes, paymentTerms: sale.paymentTerms,
+    charges: sale.charges.map(charge => ({ id: charge.id, title: charge.title, value: charge.value })),
     discountPercent: sale.discountPercent, paymentMethodId: sale.paymentMethodId, paymentName: sale.paymentMethod?.name ?? null,
     feePercent: saleFee(sale), customFee: sale.feePercent !== null,
     createdAt: sale.createdAt, updatedAt: sale.updatedAt, concludedAt: sale.concludedAt, userName: sale.user.name,
@@ -93,10 +116,10 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
     deliveredAt: sale.deliveredAt, waitingDelivery: progress(sale).waiting,
     items: sale.items.map(item => ({
       productId: item.productId, sku: item.product.sku, name: item.product.name, symbol: symbolOf(item.product),
-      quantity: item.quantity, short: item.short, salePrice: item.salePrice, ...(seeCosts ? { unitCost: (itemCost(sale, item) ?? new Prisma.Decimal(0)).toDecimalPlaces(12) } : {}),
+      quantity: item.quantity, short: item.short, salePrice: item.salePrice, total: lineTotal(item), ...(seeCosts ? { unitCost: (itemCost(sale, item) ?? new Prisma.Decimal(0)).toDecimalPlaces(12) } : {}),
     })),
     kits: sale.kits.map(kit => ({
-      kitId: kit.kitId, sku: kit.kit.sku, name: kit.kit.name, quantity: kit.quantity, salePrice: kit.salePrice, ...(seeCosts ? { unitCost: kitLineCost(sale, kit).div(kit.quantity).toDecimalPlaces(12) } : {}),
+      kitId: kit.kitId, sku: kit.kit.sku, name: kit.kit.name, quantity: kit.quantity, salePrice: kit.salePrice, total: lineTotal(kit), ...(seeCosts ? { unitCost: kitLineCost(sale, kit).div(kit.quantity).toDecimalPlaces(12) } : {}),
       components: kit.components.map(part => ({ productId: part.productId, sku: part.product.sku, symbol: symbolOf(part.product), quantity: part.quantity })),
     })),
     ...values,
@@ -113,7 +136,11 @@ function presentSale(sale: LoadedSale, viewsCosts: boolean) {
 
 /** Readable values for the audit, so a change shows what the user saw. */
 const saleAudit = (sale: LoadedSale) => ({
-  Cliente: sale.customerName, Contato: sale.customerContact, Observações: sale.notes, 'Ordem de produção': sale.productionOrder?.number ?? null,
+  Cliente: sale.customerName, 'Cliente cadastrado': sale.customer?.name ?? null, Contato: sale.customerContact,
+  'CPF/CNPJ': sale.customerDocument && formatDocument(sale.customerDocument), 'E-mail': sale.customerEmail,
+  Endereço: [sale.customerAddress, sale.customerDistrict, sale.customerZipCode, sale.customerCity, sale.customerState].filter(Boolean).join(' · ') || null,
+  Observações: sale.notes, 'Condições de pagamento': sale.paymentTerms, 'Ordem de produção': sale.productionOrder?.number ?? null,
+  'Despesas cobradas': sale.charges.map(charge => charge.title + ': ' + charge.value.toFixed()),
   Produtos: sale.items.map(item => item.product.sku + ' × ' + item.quantity.toFixed() + ' · preço ' + item.salePrice.toFixed()).sort(),
   Kits: sale.kits.map(kit => kit.kit.sku + ' × ' + kit.quantity.toFixed() + ' · preço ' + kit.salePrice.toFixed()
     + ' (' + kit.components.map(part => part.product.sku + ' × ' + part.quantity.toFixed()).join(', ') + ')').sort(),
@@ -127,6 +154,7 @@ function saleWhere({ status, from, to }: SaleList, found: { text: string; number
     ...(status ? { status: { in: status } } : {}), ...(created ? { createdAt: created } : {}),
     ...(found ? { OR: [
       { customerName: { contains: found.text, mode: 'insensitive' } },
+      { customerDocument: { contains: found.text.replace(/[.\-/\s]/g, '').toUpperCase() || found.text } },
       { items: { some: { productId: { in: found.productIds } } } },
       { kits: { some: { components: { some: { productId: { in: found.productIds } } } } } },
       { kits: { some: { kit: { OR: [{ sku: { contains: found.text, mode: 'insensitive' } }, { name: { contains: found.text, mode: 'insensitive' } }] } } } },
@@ -252,9 +280,28 @@ export class SaleService {
     if (!method.active && id !== currentId) throw new ConflictException('Escolha uma forma de pagamento ativa.');
   }
 
+  /**
+   * The customer's copy in the sale. A registered customer must be active, unless the draft already had it; each field
+   * left out comes from the register.
+   */
+  /**
+   * The customer by the shared rule, and the rest of the invoice copy from the same register. `currentId` is the customer
+   * the sale, or the quote it comes from, already has: an inactive one stays allowed there.
+   */
+  private async customer(tx: Prisma.TransactionClient, data: SaleData, currentId: string | null, current?: LoadedSale) {
+    const resolved = await resolveCustomer(tx, {
+      customerId: data.customerId === undefined ? current?.customerId ?? null : data.customerId,
+      customerName: data.customerName, customerContact: data.customerContact,
+    }, currentId);
+    return {
+      ...customerCopy(data, resolved.customer && { ...resolved.customer, name: resolved.customerName }),
+      customerId: resolved.customerId, customerName: resolved.customerName, customerContact: resolved.customerContact,
+    };
+  }
+
   private values(data: SaleData, current?: LoadedSale) {
     return {
-      customerName: data.customerName, customerContact: data.customerContact, notes: data.notes,
+      notes: data.notes, paymentTerms: data.paymentTerms === undefined ? current?.paymentTerms ?? null : data.paymentTerms,
       discountPercent: data.discountPercent ?? current?.discountPercent ?? 0,
       paymentMethodId: data.paymentMethodId === undefined ? current?.paymentMethodId ?? null : data.paymentMethodId,
       feePercent: data.feePercent === undefined ? current?.feePercent ?? null : data.feePercent,
@@ -270,7 +317,7 @@ export class SaleService {
       });
     }
     const loaded = await tx.sale.findUniqueOrThrow({ where: { id: sale.id }, include: saleInclude });
-    const block = planBlock(orderSale([...loaded.items, ...loaded.kits], loaded.discountPercent, saleFee(loaded))!.total, loaded.installments);
+    const block = planBlock(saleValues(loaded).total, loaded.installments);
     if (block) throw new BadRequestException(block + ' Ajuste as parcelas.');
     return loaded;
   }
@@ -278,12 +325,17 @@ export class SaleService {
   /**
    * Opens a draft inside the caller's transaction, so an approved quote and its sale are saved together or not at all.
    * The pieces of a sale made to order are held by the order, so only the others need a free balance.
+   * `currentCustomerId` is the customer the quote or the order already has: inactivated since, it still gets its sale.
    */
-  async createIn(tx: Prisma.TransactionClient, data: SaleData, userId: string, productionOrderId: string | null = null) {
+  async createIn(tx: Prisma.TransactionClient, data: SaleData, userId: string, productionOrderId: string | null = null, currentCustomerId: string | null = null) {
     const kits = productionOrderId ? [] : await this.requireLines(tx, data);
     await this.requirePayment(tx, data.paymentMethodId);
     const sale = await this.plan(tx, await tx.sale.create({
-      data: { ...this.values(data), userId, productionOrderId, items: { create: data.items }, kits: { create: kits } }, include: saleInclude,
+      data: {
+        ...this.values(data), ...await this.customer(tx, data, currentCustomerId), userId, productionOrderId,
+        items: { create: data.items }, kits: { create: kits }, charges: { create: charges(data) ?? [] },
+      },
+      include: saleInclude,
     }), data.installments);
     auditContext({ Venda: '#' + sale.number });
     return sale;
@@ -315,10 +367,12 @@ export class SaleService {
       await this.requirePayment(tx, data.paymentMethodId, before.paymentMethodId);
       await tx.saleItem.deleteMany({ where: { saleId: id } });
       await tx.saleKit.deleteMany({ where: { saleId: id } });
+      const charged = charges(data);
       const sale = await this.plan(tx, await tx.sale.update({
         where: { id },
         data: {
-          ...this.values(data, before), items: { create: data.items }, kits: { create: kits },
+          ...this.values(data, before), ...await this.customer(tx, data, before.customerId, before), items: { create: data.items }, kits: { create: kits },
+          ...(charged ? { charges: { deleteMany: {}, create: charged } } : {}),
           // Reviewed against the stock, a sale whose order was canceled is an ordinary draft from here on.
           ...(before.productionOrder?.status === 'CANCELED' ? { productionOrderId: null } : {}),
         },
@@ -338,7 +392,7 @@ export class SaleService {
     return serial(this.db, async tx => {
       const sale = await this.load(tx, id, 'conclude');
       const today = brazilToday();
-      const total = orderSale([...sale.items, ...sale.kits], sale.discountPercent, saleFee(sale))!.total;
+      const total = saleValues(sale).total;
       const block = planBlock(total, sale.installments);
       if (block) throw new ConflictException(block + ' Edite a venda.');
       const received = await openTitles(tx, { sale, total, today, receive: data.receive, receivedAt: data.receivedAt ?? today, userId });

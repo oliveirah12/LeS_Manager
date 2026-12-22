@@ -1,35 +1,17 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { ExtraAllocation, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { productInclude } from '../catalog/catalog';
-import { idField, positive, storedDecimal } from '../shared';
-import { allocate } from '../stock/cost';
+import { idField, positive } from '../shared';
 import type { PlanRow } from './plan';
 
 /*
- * Extra inputs: what a quote or an order consumes outside the recipes, such as a bag or a label.
- * The quantity is in the input's base unit, and the allocation says how it is shared among the products.
+ * Extra inputs: what one product of a quote or an order consumes outside its plates, such as a bag or a label.
+ * The quantity is in the input's base unit, for the product's whole line.
  */
 
-export const extraInputsField = z.array(z.object({
-  inputId: idField, quantity: positive, allocation: z.enum(ExtraAllocation),
-})).max(50).default([]);
-export type ExtraInput = { inputId: string; quantity: Prisma.Decimal; allocation: ExtraAllocation };
-export const allocationNames: Record<ExtraAllocation, string> = { VALUE: 'por produto, pelo valor', EQUAL: 'por produto, em partes iguais', TOTAL: 'no total' };
-
-/**
- * The share of each extra for every product. TOTAL also splits by value here: the stock needs a product to issue from,
- * and only a quote keeps it off the price of each piece. Without any price, a split by value falls back to equal parts.
- */
-export function allocateExtras(items: { productId: string; planned: Prisma.Decimal; salePrice: Prisma.Decimal | null }[], extras: ExtraInput[]) {
-  const one = new Prisma.Decimal(1);
-  return extras.flatMap(extra => {
-    const values = items.map(item => item.planned.times(item.salePrice ?? 0));
-    const byValue = extra.allocation !== 'EQUAL' && values.some(value => value.gt(0));
-    const shares = allocate(storedDecimal(extra.quantity), byValue ? values : items.map(() => one));
-    return items.flatMap((item, index) => shares[index].gt(0) ? [{ productId: item.productId, inputId: extra.inputId, planned: shares[index] }] : []);
-  });
-}
+export const extraInputsField = z.array(z.object({ inputId: idField, quantity: positive })).max(50).default([]);
+export type ExtraInput = { inputId: string; quantity: Prisma.Decimal };
 
 /**
  * Joins the extras to the consumption. An input the product already uses gets the extra added to its line, an exact one first,
@@ -46,16 +28,37 @@ export function mergeExtras(rows: PlanRow[], extras: { productId: string; inputI
   return result;
 }
 
+/** The part of a line's value that its produced pieces carry; the rest stays with the pieces from stock. */
+export const lineShare = (value: Prisma.Decimal, produced: Prisma.Decimal, quantity: Prisma.Decimal) =>
+  quantity.gt(0) ? value.times(produced).div(quantity).toDecimalPlaces(12) : value;
+
+type Line = { productId: string; planned: Prisma.Decimal; fromStock: Prisma.Decimal };
+/** What the produced pieces carry of a product's own expense, which belongs to all its pieces, produced or from stock. */
+export const productionPart = (value: Prisma.Decimal, item: Line) => lineShare(value, item.planned, item.planned.plus(item.fromStock));
+
+/** What the pieces from stock keep of each product's own expenses: it goes with them to the sale and never into the average. */
+export function stockExpenses(expenses: { productId?: string | null; value: Prisma.Decimal }[], items: Line[]) {
+  const parts = new Map<string, Prisma.Decimal>();
+  for (const row of expenses) {
+    const item = row.productId ? items.find(line => line.productId === row.productId) : undefined;
+    if (!item || !item.fromStock.gt(0)) continue;
+    parts.set(item.productId, (parts.get(item.productId) ?? new Prisma.Decimal(0)).plus(row.value.minus(productionPart(row.value, item))));
+  }
+  return parts;
+}
+
 const extraInclude = { type: true, ...productInclude } as const;
 
 /**
- * Checks the extras: each input once, an active input, and never one of the products of the same document.
+ * Checks the extras of each product: each input once per product, an active input, and never one of the products of the same document.
  * An input that became inactive may stay where it already was (`kept`), as an inactive printer stays on its quote.
  */
-export async function requireExtras(tx: Prisma.TransactionClient, extras: ExtraInput[], productIds: string[], kept: string[] = []) {
-  if (!extras.length) return [];
-  const ids = extras.map(extra => extra.inputId);
-  if (new Set(ids).size !== ids.length) throw new BadRequestException('Inclua cada insumo extra apenas uma vez.');
+export async function requireExtras(tx: Prisma.TransactionClient, lines: { productId: string; extras: ExtraInput[] }[], productIds: string[], kept: string[] = []) {
+  for (const line of lines) {
+    if (new Set(line.extras.map(extra => extra.inputId)).size !== line.extras.length) throw new BadRequestException('Inclua cada insumo extra apenas uma vez por produto.');
+  }
+  const ids = [...new Set(lines.flatMap(line => line.extras.map(extra => extra.inputId)))];
+  if (!ids.length) return [];
   const inputs = await tx.product.findMany({ where: { id: { in: ids } }, include: extraInclude });
   for (const id of ids) {
     const input = inputs.find(row => row.id === id);

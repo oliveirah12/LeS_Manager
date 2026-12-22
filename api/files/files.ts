@@ -75,11 +75,24 @@ export class FileService {
    * and only while it has no owner. Returns the readable names before and after, for the audit.
    */
   async linkProductFiles(tx: Prisma.TransactionClient, productId: string, ids: string[], authorId: string) {
-    const current = await tx.storedFile.findMany({ where: { available: true, product: { productId } }, select: { originalName: true } });
+    const current = await tx.storedFile.findMany({ where: { available: true, product: { productId, kind: 'FILE' } }, select: { originalName: true } });
     const files = await this.claimPending(tx, ids, authorId);
-    await tx.productFile.createMany({ data: files.map(file => ({ fileId: file.id, productId })) });
+    await tx.productFile.createMany({ data: files.map(file => ({ fileId: file.id, productId, kind: 'FILE' as const })) });
     const before = current.map(file => file.originalName).sort();
     return { before, after: [...before, ...files.map(file => file.originalName)].sort() };
+  }
+
+  /**
+   * Links pending images as extra photos of a product, inside the product save. Each one passes the same checks as the main
+   * image, so a file sent through the generic route never becomes a photo. Returns the names before and after, for the audit.
+   */
+  async linkProductPhotos(tx: Prisma.TransactionClient, productId: string, ids: string[], authorId: string) {
+    const current = await tx.storedFile.findMany({ where: { available: true, product: { productId, kind: 'PHOTO' } }, select: { originalName: true } });
+    const photos = [];
+    for (const id of ids) photos.push(await this.claimImage(tx, id, authorId));
+    await tx.productFile.createMany({ data: photos.map(file => ({ fileId: file.id, productId, kind: 'PHOTO' as const })) });
+    const before = current.map(file => file.originalName).sort();
+    return { before, after: [...before, ...photos.map(file => file.originalName)].sort() };
   }
 
   /**
@@ -167,9 +180,9 @@ export class FileService {
   async listForProduct(productId: string) {
     if (!await this.db.product.count({ where: { id: productId } })) throw new NotFoundException('Produto não encontrado.');
     const files = await this.db.storedFile.findMany({
-      where: { available: true, product: { productId } }, select: publicFile, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      where: { available: true, product: { productId } }, select: { ...publicFile, product: { select: { kind: true } } }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
-    return files.map(({ createdBy, ...file }) => ({ ...file, author: createdBy.name }));
+    return files.map(({ createdBy, product, ...file }) => ({ ...file, kind: product?.kind ?? 'FILE', author: createdBy.name }));
   }
 
   async attachToProduct(productId: string, upload: Express.Multer.File, authorId: string) {
@@ -185,6 +198,9 @@ export class FileService {
   }
 
   openForProduct(productId: string, fileId: string) { return this.open({ id: fileId, product: { productId } }); }
+
+  /** Only a photo is shown inline. A print file is always downloaded. */
+  openProductPhoto(productId: string, fileId: string) { return this.open({ id: fileId, product: { productId, kind: 'PHOTO' } }); }
 
   /** Opens a file only through the link that authorizes it. */
   async open(where: Prisma.StoredFileWhereInput) {
@@ -344,6 +360,13 @@ export class ProductFilesController {
   @Require('catalog:view')
   @Get()
   list(@Param('id') id: string) { return this.files.listForProduct(parse(idField, id)); }
+
+  @Require('catalog:view')
+  @Get(':fileId/photo')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async photo(@Param('id') id: string, @Param('fileId') fileId: string) {
+    return inlineImage(await this.files.openProductPhoto(parse(idField, id), parse(idField, fileId)));
+  }
 
   @Require('catalog:view')
   @Get(':fileId/download')

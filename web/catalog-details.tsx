@@ -1,15 +1,18 @@
 import { ProductFiles } from './product-files';
+import { ProductPhotos } from './product-photos';
 import { Badge, brl, by, dateTime, Loading, message, Modal, quantity, Table, Title, useData } from './ui';
 
 type Named = { sku: string; name: string; active: boolean; quantity: string };
+/** A recipe line may have no quantity: it only says what the product uses, and the plates give the consumption. */
+type RecipeLine = { sku: string; name: string; active: boolean; quantity: string | null };
 type ProductDetails = {
   sku: string; name: string; active: boolean; symbol: string; type: { name: string; isInput: boolean; isManufactured: boolean };
   technical: {
     lengthMm: string | null; widthMm: string | null; heightMm: string | null; diameterMm: string | null; purchaseUrl: string | null;
-    measures: { name: string; value: string; unit: string }[];
+    measures: { name: string; value: string; unit: string }[]; links?: { label: string | null; url: string }[];
   };
   kits: Named[];
-  recipe: { wastePercent: string; inputs: { sku: string; name: string; symbol: string; quantity: string }[]; usedIn: Named[] } | null;
+  recipe: { wastePercent: string; inputs: { sku: string; name: string; symbol: string; quantity: string | null }[]; usedIn: RecipeLine[] } | null;
   orders: { number: number; status: 'PLANNED' | 'PRINTING'; planned: string }[] | null;
   stock: {
     quantity: string; reserved: string; available: string; currentCost: string | null; value: string; lastPurchaseCost: string | null;
@@ -18,7 +21,7 @@ type ProductDetails = {
     marginPercent: string | null; suggestedPrice: string | null; belowTargetMargin: boolean; priceCost: string | null; linkedCosts: { name: string; active: boolean }[];
     lastMovement: { kind: string; quantity: string; createdAt: string } | null;
     purchases: { quantity: string; unitCost: string | null; createdAt: string }[];
-    estimate: { unitCost: string; partialCost: boolean; producible: string; limiting: string } | null;
+    estimate: { unitCost: string; partialCost: boolean; producible: string; limiting: string } | null; estimateMissing?: boolean;
   } | null;
 };
 type KitDetails = {
@@ -56,6 +59,8 @@ function ProductPanel({ id }: { id: string }) {
       {sizes.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{quantity(value)} mm</dd></div>)}
       {technical.measures.map(row => <div key={row.name}><dt>{row.name}</dt><dd>{quantity(row.value)} {row.unit}</dd></div>)}
       {technical.purchaseUrl && <div><dt>URL de compra</dt><dd><a href={technical.purchaseUrl} target="_blank" rel="noopener noreferrer">Abrir link</a></dd></div>}
+      {(technical.links ?? []).map((link, index) => <div key={index}><dt>{link.label ?? 'Link ' + (index + 1)}</dt>
+        <dd><a href={link.url} target="_blank" rel="noopener noreferrer">{URL.canParse(link.url) ? new URL(link.url).hostname : link.url}</a></dd></div>)}
       {stock && <>
         <div><dt>Saldo</dt><dd>{amount(stock.quantity)}</dd></div>
         <div><dt>Reservado</dt><dd>{amount(stock.reserved)}</dd></div>
@@ -86,15 +91,18 @@ function ProductPanel({ id }: { id: string }) {
       </dl>
       <p className="hint">Não inclui máquina e energia, que dependem da impressora e do tempo de cada ordem.</p>
     </>}
+    {stock?.estimateMissing && <p className="hint">Sem estimativa de custo: a ficha técnica tem insumo sem quantidade, e o consumo é informado em cada placa.</p>}
     {recipe && recipe.inputs.length > 0 && <>
       <h3>Ficha técnica · perda de {quantity(recipe.wastePercent)}%</h3>
       <Table responsive={false} columns={['Insumo', { label: 'Por peça', end: true }]}
-        rows={recipe.inputs.map(row => [by(row.name, <Title name={row.name} code={row.sku} />), by(row.quantity, quantity(row.quantity) + ' ' + row.symbol)])} />
+        rows={recipe.inputs.map(row => [by(row.name, <Title name={row.name} code={row.sku} />),
+          by(row.quantity ?? '', row.quantity === null ? <span title="Sem quantidade na ficha">—</span> : quantity(row.quantity) + ' ' + row.symbol)])} />
+      {recipe.inputs.some(row => row.quantity === null) && <p className="hint">— sem quantidade: a placa informa o consumo.</p>}
     </>}
     {recipe && recipe.usedIn.length > 0 && <>
       <h3>Produtos que consomem</h3>
       <Table responsive={false} columns={['Produto', { label: 'Por peça', end: true }]}
-        rows={recipe.usedIn.map(row => [by(row.name, <Title name={row.name} code={row.sku} />), by(row.quantity, amount(row.quantity))])} />
+        rows={recipe.usedIn.map(row => [by(row.name, <Title name={row.name} code={row.sku} />), by(row.quantity ?? '', row.quantity === null ? '—' : amount(row.quantity))])} />
     </>}
     {data.kits.length > 0 && <>
       <h3>Kits que usam</h3>
@@ -112,6 +120,7 @@ function ProductPanel({ id }: { id: string }) {
       <Table responsive={false} columns={['Data', { label: 'Quantidade', end: true }, { label: 'Custo unitário', end: true }]}
         rows={stock.purchases.map(row => [by(Date.parse(row.createdAt), dateTime(row.createdAt)), by(row.quantity, amount(row.quantity)), by(row.unitCost, brl(row.unitCost))])} />
     </>}
+    <ProductPhotos productId={id} name={data.name} />
     <ProductFiles productId={id} />
   </div>;
 }

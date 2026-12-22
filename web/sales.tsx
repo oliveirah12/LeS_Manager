@@ -1,30 +1,43 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, Trash2, Undo2 } from 'lucide-react';
+import { CheckCircle2, Eye, FileText, PackageCheck, Pencil, Plus, ReceiptText, Trash2, Undo2 } from 'lucide-react';
 import { companyBrand, type Company } from './company';
 import { DateRangeField, RangeButton } from './date-range';
-import { percent, productsSummary, rangePresets, saleEstimate, saleSummary, totalCents } from './format';
+import { CustomerChoice, CustomerPicker } from './customer-picker';
+import { chargedTotalCents, formatDocument, lineTotal, percent, productsSummary, rangePresets, saleEstimate, saleSummary } from './format';
 import { Installment, InstallmentPlan, InstallmentTable, PlanRow, planProblem, titlesToOpen } from './installments';
 import { blankLine, LineRow, ProductLines, SaleFields } from './order-sections';
 import { PdfViewer } from './pdf-viewer';
+import { saleInvoice } from './sale-invoice';
 import { saleReceipt } from './sale-receipt';
 import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, dateTime, displayDate, Field, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
+  api, Badge, brl, dateTime, displayDate, Filters, FoldableBlock, Form, FormBlock, Loading, message, Modal, ModalForm, MultiSelect, notify, PageActions, quantity,
   SearchInput, sortParam, SortState, Table, today, useClosePanel, useData,
 } from './ui';
 
 type SaleStatus = 'DRAFT' | 'DONE' | 'CANCELED';
 type SaleAction = 'edit' | 'conclude' | 'delete' | 'cancel' | 'deliver';
 type SaleItem = { productId: string; sku: string; name: string; symbol: string; quantity: string; salePrice: string; unitCost?: string;
+  /** Quantity times price, exact from the API. */
+  total?: string;
   /** Pieces missing in stock since the order of the sale ended or was canceled. */
   short: string;
 };
 type KitPart = { productId: string; sku: string; symbol: string; quantity: string };
 /** `components` hold what the whole line takes from stock, frozen when the draft was saved. */
-type SaleKit = { kitId: string; sku: string; name: string; quantity: string; salePrice: string; unitCost?: string; components: KitPart[] };
-export type Sale = {
-  id: string; number: number; status: SaleStatus; statusName: string; customerName: string; customerContact: string | null; notes: string | null;
+type SaleKit = { kitId: string; sku: string; name: string; quantity: string; salePrice: string; unitCost?: string; total?: string; components: KitPart[] };
+/** The customer's copy kept by the sale, for the invoice. Every field but the name is optional. */
+export type SaleCustomer = {
+  customerId: string | null; customerName: string; customerContact: string | null; customerDocument: string | null; customerEmail: string | null;
+  customerAddress: string | null; customerDistrict: string | null; customerZipCode: string | null; customerCity: string | null; customerState: string | null;
+};
+/** An amount charged on top of the items, such as freight. It adds to the total after the discount and never to the cost. */
+export type SaleCharge = { id: string; title: string; value: string };
+export type Sale = SaleCustomer & {
+  id: string; number: number; status: SaleStatus; statusName: string; notes: string | null; paymentTerms: string | null;
+  /** False when the registered customer was inactivated since. Null without a registered customer. */
+  customerActive: boolean | null; charges: SaleCharge[]; chargesTotal: string;
   discountPercent: string; paymentMethodId: string | null; paymentName: string | null; feePercent: string; customFee: boolean;
   createdAt: string; updatedAt: string; concludedAt: string | null; userName: string;
   canceledAt: string | null; cancelReason: string | null; canceledByName: string | null; items: SaleItem[]; kits: SaleKit[];
@@ -53,7 +66,7 @@ const rangeFields = ['from', 'to'] as const;
 type Range = Partial<Record<typeof rangeFields[number], string>>;
 /** A draft left alone this long gets a warning, since it keeps holding its pieces. */
 const staleDays = 7;
-type SaleView = 'details' | 'pdf' | SaleAction;
+type SaleView = 'details' | 'pdf' | 'invoice' | SaleAction;
 type Dialog = { kind: 'new' } | { kind: SaleView; sale: Sale };
 type Totals = { count: number; total: string; net: string; average: string | null; result?: { cost: string; profit: string; marginPercent: string | null; unknown: number } };
 
@@ -64,6 +77,9 @@ const summary = (sale: Sale) => productsSummary([
 const lines = (sale: Sale) => [...sale.items.map(item => quantity(item.quantity) + ' ' + item.symbol + ' ' + item.sku),
   ...sale.kits.map(kit => quantity(kit.quantity) + ' kit ' + kit.sku)].join(', ');
 const number = (value: string) => Number(value.trim().replace(',', '.')) || 0;
+/** The address in one line: street, district, ZIP code and city/UF. Empty when nothing was given. */
+const customerPlace = (sale: SaleCustomer) => [sale.customerAddress, sale.customerDistrict, sale.customerZipCode,
+  [sale.customerCity, sale.customerState].filter(Boolean).join('/')].filter(Boolean).join(' · ');
 const stale = (sale: Sale) => sale.status === 'DRAFT' && !orderOpen(sale) && Date.now() - new Date(sale.updatedAt).getTime() > staleDays * 86400000;
 
 /** While the order is open it holds the pieces, and the sale follows its products and quantities. */
@@ -89,6 +105,7 @@ function SaleActions({ sale, edit, cancel, open }: { sale: Sale; edit: boolean; 
       <PackageCheck size={15} aria-hidden="true" />Dar baixa</button>}
     {side('details', 'Ver', Eye)}
     {sale.status === 'DONE' && side('pdf', 'Recibo', FileText)}
+    {sale.status !== 'CANCELED' && side('invoice', 'Dados para nota', ReceiptText)}
     {can('edit') && side('edit', 'Editar', Pencil)}
     {can('delete') && side('delete', 'Excluir', Trash2)}
     {can('cancel') && side('cancel', 'Cancelar', Undo2)}
@@ -199,6 +216,7 @@ export function Sales({ edit, cancel, receive, seeCosts }: { edit: boolean; canc
     {dialog?.kind === 'details' && <Modal wide title={'Venda #' + dialog.sale.number} subtitle={dialog.sale.statusName} close={close}>
       <SaleDetails sale={dialog.sale} seeCosts={seeCosts} /></Modal>}
     {dialog?.kind === 'pdf' && <ReceiptPdf sale={dialog.sale} close={close} />}
+    {dialog?.kind === 'invoice' && <InvoicePdf sale={dialog.sale} close={close} />}
     {dialog?.kind === 'conclude' && <ConcludeSale sale={dialog.sale} receive={receive} close={close} done={done} />}
     {dialog?.kind === 'deliver' && <ModalForm title={'Dar baixa da venda #' + dialog.sale.number} label="Dar baixa" cancel="Voltar" close={close}
       action={async () => {
@@ -229,11 +247,21 @@ function ReceiptPdf({ sale, close }: { sale: Sale; close: () => void }) {
   return <PdfViewer title={'Recibo da venda #' + sale.number} subtitle={sale.customerName} fileName={'venda-' + sale.number + '.pdf'} build={build} close={close} />;
 }
 
+/** The base to issue the invoice in another system: company, customer, items, charges, discount, total and payment. */
+function InvoicePdf({ sale, close }: { sale: Sale; close: () => void }) {
+  const build = useCallback(async () => {
+    const company = await api<Company>('sales/letterhead');
+    const brand = await companyBrand(company, company.logoFileId ? '/api/sales/letterhead/logo?v=' + company.logoFileId : null);
+    return saleInvoice(sale, { brand, footer: company.footer });
+  }, [sale]);
+  return <PdfViewer title={'Dados para nota fiscal · venda #' + sale.number} subtitle={sale.customerName} fileName={'nota-venda-' + sale.number + '.pdf'} build={build} close={close} />;
+}
+
 type SaleDialog = { sale: Sale; receive: boolean; close: () => void; done: (message: string) => Promise<void> };
 
 /** Takes the pieces out of stock and, for who operates the finance, receives the ticked installments along the way. */
 function ConcludeSale({ sale, receive, close, done }: SaleDialog) {
-  const titles = titlesToOpen(sale.installments, totalCents([...sale.items, ...sale.kits], sale.discountPercent), today());
+  const titles = titlesToOpen(sale.installments, chargedTotalCents([...sale.items, ...sale.kits], sale.discountPercent, sale.charges), today());
   const [chosen, setChosen] = useState<number[]>([]);
   const all = chosen.length === titles.length;
   const sum = titles.filter(row => chosen.includes(row.number)).reduce((value, row) => value + Number(row.amount), 0);
@@ -301,30 +329,89 @@ function SaleDetails({ sale, seeCosts: viewsCosts }: { sale: Sale; seeCosts: boo
     {sale.status !== 'CANCELED' && sale.order?.status !== 'CANCELED' && pending(sale) && <div className="info">{orderOpen(sale)
       ? 'A ordem #' + sale.order!.number + ' está produzindo estas peças. O custo da venda aparece quando ela terminar.' : pending(sale) + '.'}</div>}
     <dl className="dl">
-      <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}</dd></div>
+      <div><dt>Cliente</dt><dd>{sale.customerName}{sale.customerContact && ' · ' + sale.customerContact}
+        <span className="hint" style={{ display: 'block' }}>{sale.customerId ? 'Cliente cadastrado' + (sale.customerActive === false ? ' (inativo)' : '') : 'Cliente avulso'}</span></dd></div>
+      {sale.customerDocument && <div><dt>CPF/CNPJ</dt><dd>{formatDocument(sale.customerDocument)}</dd></div>}
+      {sale.customerEmail && <div><dt>E-mail</dt><dd>{sale.customerEmail}</dd></div>}
+      {customerPlace(sale) && <div><dt>Endereço</dt><dd>{customerPlace(sale)}</dd></div>}
       {sale.quote && <div><dt>Origem</dt><dd><RecordLink kind="quote" number={sale.quote.number} /></dd></div>}
       {sale.order && <div><dt>Produção</dt><dd><RecordLink kind="order" number={sale.order.number} /></dd></div>}
       <div><dt>Criada</dt><dd>{dateTime(sale.createdAt)} por {sale.userName}</dd></div>
       {sale.concludedAt && <div><dt>Concluída</dt><dd>{dateTime(sale.concludedAt)}</dd></div>}
       {sale.canceledAt && <div><dt>Cancelada</dt><dd>{dateTime(sale.canceledAt)}{sale.canceledByName && ' por ' + sale.canceledByName} · {sale.cancelReason}</dd></div>}
       <div><dt>Pagamento</dt><dd>{sale.paymentName ?? 'Não informado'} · taxa de {sale.feePercent.replace('.', ',')}%</dd></div>
+      {sale.paymentTerms && <div><dt>Condições</dt><dd>{sale.paymentTerms}</dd></div>}
       {sale.notes && <div><dt>Observação</dt><dd>{sale.notes}</dd></div>}
     </dl>
     <Table responsive={false} columns={['Produto', { label: 'Quantidade', end: true }, { label: 'Preço', end: true }, { label: 'Subtotal', end: true },
       ...(seeCosts ? [{ label: sale.status === 'DRAFT' && sale.order?.status !== 'DONE' ? 'Custo hoje' : 'Custo', end: true }] : [])]}
       rows={sale.items.map(item => [
         <span><strong>{item.sku}</strong><span className="hint" style={{ display: 'block' }}>{item.name}</span></span>,
-        quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(number(item.quantity) * number(item.salePrice)),
+        quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(lineTotal(item)),
         ...(seeCosts ? [brl(item.unitCost)] : []),
       ]).concat(sale.kits.map(kit => [
         <span><strong>Kit {kit.sku}</strong><span className="hint" style={{ display: 'block' }}>{kit.name} · {kit.components.map(part => quantity(part.quantity) + ' ' + part.symbol + ' ' + part.sku).join(', ')}</span></span>,
-        quantity(kit.quantity) + ' kit', brl(kit.salePrice), brl(number(kit.quantity) * number(kit.salePrice)),
+        quantity(kit.quantity) + ' kit', brl(kit.salePrice), brl(lineTotal(kit)),
         ...(seeCosts ? [brl(kit.unitCost)] : []),
       ]))} />
-    <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
+    {sale.charges.length > 0 && <Table responsive={false} columns={['Despesa cobrada do cliente', { label: 'Valor', end: true }]}
+      rows={sale.charges.map(charge => [charge.title, brl(charge.value)])} />}
+    <p className="hint" role="status">Bruto {brl(sale.gross)} · Desconto {brl(sale.discount)}{sale.charges.length > 0 && <> · Despesas cobradas {brl(sale.chargesTotal)}</>} · Total {brl(sale.total)} · Taxa {brl(sale.fee)} · <strong>Líquido {brl(sale.net)}</strong>
       {seeCosts && sale.result && sale.status !== 'CANCELED' && <> · Custo {brl(sale.cost)} · <strong>Lucro {brl(sale.result.profit)}{sale.result.marginPercent && ' (' + sale.result.marginPercent.replace('.', ',') + '%)'}</strong></>}</p>
     {sale.installments.length > 0 && <InstallmentTable rows={sale.installments} />}
   </div>;
+}
+
+/** The customer's data for the invoice, as the form types it. Blank means none. */
+type InvoiceFields = Record<'customerDocument' | 'customerEmail' | 'customerAddress' | 'customerDistrict' | 'customerZipCode' | 'customerCity' | 'customerState', string>;
+const invoiceFields = (from?: Partial<SaleCustomer> & { document?: string | null; email?: string | null; address?: string | null; district?: string | null;
+  zipCode?: string | null; city?: string | null; state?: string | null }): InvoiceFields => ({
+  customerDocument: formatDocument(from?.customerDocument ?? from?.document), customerEmail: from?.customerEmail ?? from?.email ?? '',
+  customerAddress: from?.customerAddress ?? from?.address ?? '', customerDistrict: from?.customerDistrict ?? from?.district ?? '',
+  customerZipCode: from?.customerZipCode ?? from?.zipCode ?? '', customerCity: from?.customerCity ?? from?.city ?? '', customerState: from?.customerState ?? from?.state ?? '',
+});
+
+function InvoiceFieldsEditor({ value, onChange }: { value: InvoiceFields; onChange: (value: InvoiceFields) => void }) {
+  const input = (name: keyof InvoiceFields, label: string, props: { placeholder?: string; inputMode?: 'numeric' | 'email'; type?: string; maxLength?: number } = {}) =>
+    <label>{label}<input name={name} maxLength={props.maxLength ?? 160} type={props.type} inputMode={props.inputMode} placeholder={props.placeholder}
+      value={value[name]} onChange={event => onChange({ ...value, [name]: event.target.value })} /></label>;
+  return <>
+    <div className="form-grid">{input('customerDocument', 'CPF ou CNPJ', { maxLength: 18 })}{input('customerEmail', 'E-mail', { type: 'email', inputMode: 'email' })}</div>
+    {input('customerAddress', 'Endereço', { placeholder: 'Rua, número e complemento' })}
+    <div className="form-grid">{input('customerDistrict', 'Bairro')}{input('customerZipCode', 'CEP', { inputMode: 'numeric', placeholder: '00000-000', maxLength: 9 })}</div>
+    <div className="form-grid">{input('customerCity', 'Cidade')}{input('customerState', 'UF', { placeholder: 'SP', maxLength: 2 })}</div>
+  </>;
+}
+
+/** An amount charged to the customer on top of the items, such as freight, as the form types it. */
+type ChargeRow = { key: number; title: string; value: string };
+const chargeSum = (rows: { value: string }[]) => rows.reduce((sum, row) => sum + number(row.value), 0);
+/** The estimate with the charges: they add after the discount, and the payment fee falls on the whole total. */
+function chargedEstimate(items: ReturnType<typeof saleEstimate>, charges: ChargeRow[], feePercent: string) {
+  const charged = chargeSum(charges);
+  if (!items && !charged) return null;
+  const base = items ?? { gross: 0, discount: 0, total: 0 };
+  const total = base.total + charged;
+  const fee = total * number(feePercent) / 100;
+  return { gross: base.gross, discount: base.discount, total, fee, net: total - fee };
+}
+
+function ChargeLines({ rows, setRows }: { rows: ChargeRow[]; setRows: (update: (rows: ChargeRow[]) => ChargeRow[]) => void }) {
+  const change = (key: number, values: Partial<ChargeRow>) => setRows(items => items.map(item => item.key === key ? { ...item, ...values } : item));
+  return <>
+    <p className="hint">Frete, embalagem especial ou outro valor que o cliente paga. Somam ao total depois do desconto e não entram no custo.</p>
+    {rows.map((row, index) => <div className="component-row" style={{ gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto' }} key={row.key}>
+      <label>Descrição<input aria-label={'Descrição da despesa ' + (index + 1)} required maxLength={120} placeholder="Frete" value={row.title}
+        onChange={event => change(row.key, { title: event.target.value })} /></label>
+      <label>Valor (R$)<input aria-label={'Valor da despesa ' + (index + 1)} required inputMode="decimal" pattern="\d+([.,]\d{1,2})?" value={row.value}
+        onChange={event => change(row.key, { value: event.target.value })} /></label>
+      <button type="button" className="icon-button" aria-label={'Remover despesa ' + (index + 1)}
+        onClick={() => setRows(items => items.filter(item => item.key !== row.key))}><Trash2 size={18} aria-hidden="true" /></button>
+    </div>)}
+    {rows.length < 20 && <button type="button" className="btn secondary" style={{ alignSelf: 'flex-start' }}
+      onClick={() => setRows(items => [...items, { key: Math.max(-1, ...items.map(item => item.key)) + 1, title: '', value: '' }])}>
+      <Plus size={16} aria-hidden="true" />Adicionar despesa</button>}
+  </>;
 }
 
 /** Creates a draft or, when one is given, edits it. Each line shows how much of the product is free for this sale. */
@@ -336,6 +423,10 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
   const [paymentId, setPaymentId] = useState(sale?.paymentMethodId ?? '');
   const [fee, setFee] = useState(() => sale?.customFee ? sale.feePercent : '');
   const [notes, setNotes] = useState(sale?.notes ?? '');
+  const [terms, setTerms] = useState(sale?.paymentTerms ?? '');
+  const [customer, setCustomer] = useState<CustomerChoice>(() => ({ customerId: sale?.customerId ?? null, customerName: sale?.customerName ?? '', customerContact: sale?.customerContact ?? '' }));
+  const [invoice, setInvoice] = useState<InvoiceFields>(() => invoiceFields(sale));
+  const [charges, setCharges] = useState<ChargeRow[]>(() => (sale?.charges ?? []).map((charge, key) => ({ key, title: charge.title, value: charge.value })));
   const [plan, setPlan] = useState<PlanRow[]>(() => (sale?.installments ?? []).map((row, key) => ({ key, dueDate: row.dueDate, amount: row.amount })));
   const closePanel = useClosePanel();
   // What this draft holds counts as free for it, and a product it holds stays listed even if nothing else is left.
@@ -356,18 +447,18 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
     components: kit.components.map(part => ({ ...part, quantity: String(number(part.quantity) / number(kit.quantity)) })),
   }))];
   const kitOptions = kits.map(kit => ({ id: kit.id, sku: kit.sku, name: kit.name, symbol: 'kit', salePrice: null }));
-  const estimate = saleEstimate([...rows, ...kitRows], discount, fee.trim() ? fee : payment?.feePercent ?? '0');
-  const total = totalCents([...rows, ...kitRows], discount);
+  const estimate = chargedEstimate(saleEstimate([...rows, ...kitRows], discount, '0'), charges, fee.trim() ? fee : payment?.feePercent ?? '0');
+  const total = chargedTotalCents([...rows, ...kitRows], discount, charges);
   const cost = rows.reduce((sum, row) => sum + number(row.quantity) * number(products.find(item => item.id === row.productId)?.currentCost ?? '0'), 0)
     + kitRows.reduce((sum, row) => sum + number(row.quantity) * number(kits.find(item => item.id === row.productId)?.currentCost ?? '0'), 0);
   if (!sale && !view.products.length && !view.kits.length) return <div className="info">Nenhum produto ativo tem saldo no estoque para vender.</div>;
-  return <Form label={sale ? 'Salvar alterações' : 'Salvar rascunho'} cancel="Cancelar" action={async values => {
-    const field = (name: string) => String(values.get(name) ?? '');
+  return <Form label={sale ? 'Salvar alterações' : 'Salvar rascunho'} cancel="Cancelar" action={async () => {
     if (!rows.length && !kitRows.length) throw new Error('Inclua ao menos um produto ou kit.');
     const problem = planProblem(plan, total);
     if (problem) throw new Error(problem);
     await api('sales' + (sale ? '/' + sale.id : ''), {
-      customerName: field('customerName'), customerContact: field('customerContact'), notes,
+      customerId: customer.customerId, customerName: customer.customerName, customerContact: customer.customerContact, ...invoice, notes, paymentTerms: terms,
+      charges: charges.map(row => ({ title: row.title.trim(), value: row.value.trim().replace(',', '.') })),
       discountPercent: discount.trim() || '0', paymentMethodId: paymentId || null, feePercent: fee.trim() || null,
       items: rows.map(row => ({ productId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
       kits: kitRows.map(row => ({ kitId: row.productId, quantity: row.quantity.trim().replace(',', '.'), salePrice: row.salePrice.trim().replace(',', '.') })),
@@ -377,12 +468,19 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
     await done(sale?.order?.status === 'CANCELED' ? 'Venda atualizada. Agora ela é um rascunho comum, sem ligação com a ordem cancelada.' : sale ? 'Venda atualizada.' : 'Rascunho salvo. As peças ficam reservadas até concluir ou excluir a venda.');
     closePanel?.();
   }}>
-    <FormBlock title="Cliente">
-      <div className="form-grid">
-        <Field name="customerName" label="Nome" defaultValue={sale?.customerName} />
-        <Field name="customerContact" label="Contato" required={false} placeholder="Telefone, e-mail ou rede social" defaultValue={sale?.customerContact ?? undefined} />
-      </div>
+    <FormBlock title="Cliente" hint="Escolha um cliente do cadastro ou digite um cliente avulso. Só o nome é obrigatório.">
+      <CustomerPicker value={customer} onChange={(value, picked) => {
+        setCustomer(value);
+        // A registered customer brings its data. Clearing the choice keeps what is typed, for a walk-in customer.
+        if (picked) setInvoice(invoiceFields(picked));
+      }} />
+      {sale?.customerId && sale.customerId === customer.customerId && sale.customerActive === false && <p className="hint">Este cliente foi inativado no cadastro, mas continua nesta venda.</p>}
     </FormBlock>
+    <FoldableBlock title="Dados para nota fiscal" filled={Object.values(invoice).some(value => value.trim())}
+      summary={[formatDocument(invoice.customerDocument.replace(/[^0-9A-Za-z]/g, '').toUpperCase()), invoice.customerCity].filter(Boolean).join(' · ') || 'Opcionais'}>
+      <p className="hint">Copiados do cadastro do cliente, quando houver. O que mudar aqui vale só para esta venda.</p>
+      <InvoiceFieldsEditor value={invoice} onChange={setInvoice} />
+    </FoldableBlock>
     <FormBlock title="Produtos" hint={following ? 'Os produtos e as quantidades seguem a ordem #' + following.number + '. Para mudá-los, edite a ordem enquanto ela estiver planejada.'
       : 'Só aparecem produtos ativos com saldo. O rascunho reserva as peças, e a baixa acontece ao concluir.'}>
       <ProductLines locked={following !== null} rows={rows} setRows={setRows} products={products} seeCosts={false} scope="esta venda" priceRequired optional={kits.length > 0}
@@ -414,10 +512,16 @@ function SaleForm({ view, sale, seeCosts, done }: { view: SalesView; sale?: Sale
           </p>;
         }} />
     </FormBlock>}
-    <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim())}
+    <FoldableBlock title="Despesas cobradas do cliente" filled={charges.length > 0}
+      summary={charges.length ? charges.length + (charges.length === 1 ? ' despesa · ' : ' despesas · ') + brl(chargeSum(charges)) : 'Nenhuma'}>
+      <ChargeLines rows={charges} setRows={setCharges} />
+    </FoldableBlock>
+    <FoldableBlock title="Pagamento e observação interna" filled={Boolean(paymentId || discount.trim() || fee.trim() || notes.trim() || terms.trim())}
       summary={saleSummary({ total: estimate?.total, payment: payment?.name, discount, notes })}>
       <SaleFields discount={discount} setDiscount={setDiscount} payments={payments} paymentId={paymentId} setPaymentId={setPaymentId} fee={fee} setFee={setFee} sale={estimate} />
       {seeCosts && !following && estimate && cost > 0 && <p className="hint">Custo de hoje {brl(cost)} · lucro estimado {brl(Number(estimate.net) - cost)}</p>}
+      <label>Condições de pagamento<input name="paymentTerms" maxLength={500} value={terms} placeholder="Ex.: 50% no pedido e 50% na entrega" onChange={event => setTerms(event.target.value)} />
+        <span className="hint">Saem nos dados para nota fiscal.</span></label>
       <label>Observação interna<input name="notes" maxLength={500} value={notes} onChange={event => setNotes(event.target.value)} /></label>
     </FoldableBlock>
     <InstallmentPlan rows={plan} setRows={setPlan} total={total} />

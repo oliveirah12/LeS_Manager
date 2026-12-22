@@ -8,7 +8,7 @@ import { Database, idField, nonnegative, parse, serial, storedDecimal } from '..
 import { StockService } from '../stock/stock';
 import { averageAfterDifference, pieceCostImpact } from './correction-rules';
 import { LoadedOrder, minutesField, orderInclude, presentOrder } from './orders';
-import { plateCorrection } from './plates';
+import { goodPieces, plateCorrection } from './plates';
 
 export const plateFixFields = z.object({
   reason: z.string().trim().min(3, 'Informe o motivo da correção').max(500),
@@ -44,13 +44,13 @@ export class PlateCorrectionService {
     }
     for (const item of fix.items) {
       const piece = fix.slot.items.find(row => row.productId === item.productId)!;
-      const difference = item.good.minus(piece.quantity.minus(piece.lost!));
+      const difference = item.good.minus(goodPieces(piece));
       if (difference.gt(0)) moves.push({ productId: item.productId, quantity: difference, kind: 'PRODUCTION_ADJUST_IN', unitCost: item.unitCost });
       if (difference.lt(0)) moves.push({ productId: item.productId, quantity: difference, kind: 'PRODUCTION_ADJUST_OUT', unitCost: products.get(item.productId)!.currentCost });
     }
     const sku = (productId: string) => products.get(productId)!.sku;
     const before = this.snapshot(fix.slot.printMinutes, fix.slot.absorbLoss, fix.slot.machineCost,
-      fix.slot.items.map(row => ({ productId: row.productId, good: row.quantity.minus(row.lost!), lost: row.lost!, unitCost: row.unitCost })),
+      fix.slot.items.map(row => ({ productId: row.productId, good: goodPieces(row), lost: row.lost!, unitCost: row.unitCost })),
       fix.lines.map(line => ({ inputId: line.inputId, used: line.before })), sku);
     const after = this.snapshot(fix.printMinutes, fix.absorbLoss, fix.machineCost, fix.items, fix.lines.map(line => ({ inputId: line.inputId, used: line.target })), sku);
     if (JSON.stringify(before) === JSON.stringify(after)) throw new BadRequestException('Nenhuma alteração para corrigir.');
@@ -114,7 +114,7 @@ export class PlateCorrectionService {
       // The good pieces wait in stock for the order, so a change in their cost reaches the average in full.
       for (const item of fix.items) {
         const piece = fix.slot.items.find(row => row.productId === item.productId)!;
-        const goodBefore = piece.quantity.minus(piece.lost!);
+        const goodBefore = goodPieces(piece);
         const impact = pieceCostImpact({ goodBefore, goodAfter: item.good, costBefore: piece.unitCost, costAfter: item.unitCost, inStock: goodBefore });
         if (impact.inStock.eq(0)) continue;
         const product = await tx.product.findUniqueOrThrow({ where: { id: item.productId } });
@@ -131,7 +131,7 @@ export class PlateCorrectionService {
 }
 
 const seesCosts = (request: Authenticated) => canAccess(request.identity.permissions, 'stock:view');
-const positionField = z.coerce.number().int().min(1).max(20);
+const positionField = z.coerce.number().int().min(1).max(99);
 
 @Controller('production/orders')
 export class PlateCorrectionController {

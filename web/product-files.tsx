@@ -3,7 +3,7 @@ import { Download, Trash2, Upload } from 'lucide-react';
 import { fileSize } from './format';
 import { api, by, dateTime, Loading, message, notify, Table, useData } from './ui';
 
-type StoredFile = { id: string; originalName: string; mimeType: string; sizeBytes: number; createdAt: string; author: string };
+export type StoredFile = { id: string; originalName: string; mimeType: string; sizeBytes: number; createdAt: string; author: string; kind?: 'FILE' | 'PHOTO' };
 export const maxFileBytes = 100 * 1024 * 1024;
 /** Files chosen in the product form. They go up with the product save, so they also work before the product exists. */
 export type PendingFiles = { files: File[]; change: (files: File[]) => void; changed: () => Promise<void> };
@@ -11,7 +11,9 @@ export type PendingFiles = { files: File[]; change: (files: File[]) => void; cha
 /** Attachments of a product. Without `edit`, the person only lists and downloads. Removing a saved file is immediate. */
 export function ProductFiles({ productId, edit }: { productId?: string; edit?: PendingFiles }) {
   const path = productId ? 'catalog/products/' + productId + '/files' : null;
-  const { data, error, loading, reload } = useData<StoredFile[]>(path);
+  const { data: all, error, loading, reload } = useData<StoredFile[]>(path);
+  // The photos have their own gallery.
+  const data = all?.filter(file => file.kind !== 'PHOTO');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const [confirming, setConfirming] = useState<string>();

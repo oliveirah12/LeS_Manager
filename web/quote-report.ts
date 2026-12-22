@@ -4,18 +4,23 @@ import type { Quote } from './quote-types';
 
 /**
  * Only what the customer may read. The function picks each field by name and never reads the budget, the margins,
- * the expenses or the result, so a profile that sees costs still sends a clean document.
+ * the internal expenses or the result, so a profile that sees costs still sends a clean document. Of the expenses, only
+ * the ones charged to the customer, such as freight, appear, and each line shows one price: its total over the quantity.
  */
 export type CustomerQuote = Pick<Quote,
   'number' | 'customerName' | 'customerContact' | 'title' | 'description' | 'details' | 'printPlates' | 'estimatedMinutes' | 'deliveryDays' | 'validUntil' | 'discountPercent'
 > & {
-  items: Pick<Quote['items'][number], 'productId' | 'name' | 'colors' | 'symbol' | 'quantity' | 'salePrice' | 'total'>[];
-  sale: Pick<NonNullable<Quote['sale']>, 'gross' | 'discount' | 'total'> | null;
+  items: Pick<Quote['items'][number], 'productId' | 'name' | 'colors' | 'symbol' | 'quantity' | 'price' | 'total'>[];
+  sale: Pick<NonNullable<Quote['sale']>, 'gross' | 'discount' | 'total'> & { charges?: string } | null;
+  expenses?: Quote['expenses'];
+  paymentTerms?: string | null;
 };
 
 const plural = (count: number, one: string, many: string) => count + ' ' + (count === 1 ? one : many);
 /** The priced items of a quote. Details often point to one by its number, as in "Item 2". The customer reads each color, never its brand. */
-export function quoteItemsTable(items: CustomerQuote['items']): NonNullable<ReportSection['table']> {
+/** A line priced by its one price; a sample line may still name it `salePrice`. */
+type ItemLine = Omit<CustomerQuote['items'][number], 'price'> & ({ price: string } | { salePrice: string });
+export function quoteItemsTable(items: ItemLine[]): NonNullable<ReportSection['table']> {
   const colored = items.some(item => item.colors.length);
   return {
     columns: [
@@ -24,7 +29,7 @@ export function quoteItemsTable(items: CustomerQuote['items']): NonNullable<Repo
     ],
     rows: items.map((item, index) => [
       String(index + 1), item.name, ...(colored ? [item.colors.join(', ') || '—'] : []),
-      quantity(item.quantity) + ' ' + item.symbol, brl(item.salePrice), brl(item.total),
+      quantity(item.quantity) + ' ' + item.symbol, brl('price' in item ? item.price : item.salePrice), brl(item.total),
     ]),
   };
 }
@@ -43,9 +48,13 @@ export function quoteReport(
 ): Report {
   const time = [quote.printPlates ? plural(quote.printPlates, 'placa', 'placas') : '', duration(quote.estimatedMinutes)].filter(Boolean).join(' · ');
   const discounted = Number(quote.discountPercent) > 0 && quote.sale;
+  const charged = quote.sale ? (quote.expenses ?? []).filter(row => row.charged && Number(row.value) > 0) : [];
   const lines: [string, string][] = [
-    ...(discounted ? [['Subtotal', brl(quote.sale!.gross)], ['Desconto (' + decimal(quote.discountPercent) + '%)', '− ' + brl(quote.sale!.discount)]] as [string, string][] : []),
+    ...(discounted || charged.length ? [['Subtotal', brl(quote.sale!.gross)]] as [string, string][] : []),
+    ...(discounted ? [['Desconto (' + decimal(quote.discountPercent) + '%)', '− ' + brl(quote.sale!.discount)]] as [string, string][] : []),
+    ...charged.map(row => [row.title, brl(row.value)] as [string, string]),
   ];
+  const terms = textLines(quote.paymentTerms ?? null);
   return {
     title: 'Orçamento #' + quote.number, status: 'Válido até ' + displayDate(quote.validUntil),
     generated: 'Emitido em ' + now.toLocaleDateString('pt-BR'), brand: letterhead.brand, footer: letterhead.footer,
@@ -66,7 +75,7 @@ export function quoteReport(
       },
       {
         heading: 'Valores', total: { lines, label: 'VALOR TOTAL', value: brl(quote.sale?.total) },
-        notes: ['Orçamento válido até ' + displayDate(quote.validUntil) + '.'],
+        notes: [...terms.map((line, index) => (index ? '' : 'Condições de pagamento: ') + line), 'Orçamento válido até ' + displayDate(quote.validUntil) + '.'],
       },
       ...companyNotes(letterhead.notes),
     ],

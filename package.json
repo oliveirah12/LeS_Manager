@@ -1,6 +1,6 @@
 {
   "name": "les-manager",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "private": true,
   "engines": {
     "node": ">=22.18"
@@ -16,7 +16,9 @@
     "db:migrate": "prisma migrate deploy",
     "admin:create": "tsx --env-file-if-exists=.env api/create-admin.ts",
     "test": "npm run build:api && node --test tests/*.test.cjs",
-    "admin:create:prod": "node dist/api/create-admin.js"
+    "admin:create:prod": "node dist/api/create-admin.js",
+    "db:reset": "tsx --env-file-if-exists=.env api/reset-operations.ts",
+    "db:reset:prod": "node dist/api/reset-operations.js"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",

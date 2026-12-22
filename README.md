@@ -54,6 +54,12 @@ Os arquivos anexados ficam no volume `les_files_prod`, em `/data/files`. **Copie
 
 Para atualizar, faça backup da base, rode `git pull`, repita o `up -d --build` e depois o `db:migrate`. As migrações são aplicadas manualmente para que nenhuma alteração no banco aconteça sem um backup antes.
 
+Para recomeçar as operações, faça backup e rode o reset depois do `db:migrate`. Ele mantém usuários, perfis, a conexão bancária e os cadastros (produtos e kits ficam com saldo zero e sem custo). Ele apaga movimentações, compras, inventários, ordens, orçamentos, vendas, parcelas, conciliações e a auditoria, e a numeração volta a 1. Sem `--confirm`, o comando só mostra quantas linhas sairiam de cada tabela.
+
+```powershell
+docker compose -f compose.prod.yaml --env-file .env.prod exec app npm run db:reset:prod -- --confirm
+```
+
 Rode uma única instância da API. Os limites de tentativas de login e a trava da sincronização bancária ficam na memória do processo. Para usar mais de uma instância, mova esse estado para o banco ou para um Redis antes.
 
 ## Produção em servidor Windows, sem Docker

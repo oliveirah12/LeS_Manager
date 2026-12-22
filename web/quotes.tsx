@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, ClipboardList, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { Ban, CheckCircle2, ClipboardList, Eye, FileText, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { brandName, missingBalance } from './color-choice';
 import { companyBrand, type Company } from './company';
 import { DateRangeField } from './date-range';
@@ -11,18 +11,16 @@ import type { OrdersView } from './orders';
 import { QuoteForm } from './quote-form';
 import { quoteReport } from './quote-report';
 import type { Quote, QuoteAction, QuoteStatus, QuotesView } from './quote-types';
-import { siblingsOf } from './print-plates';
-import { localValue } from './slots';
 import { MixedCostHelp } from './margin-help';
-import { StartPicker } from './start-picker';
 import { RecordLink } from './record-link';
 import { pageNumber, record, sorting, text, useUrlState } from './url-state';
 import {
-  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, Select, sortParam, SortState, Table, Title, useData,
+  api, Badge, brl, by, dateTime, displayDate, Filters, Loading, message, Modal, ModalForm, notify, PageActions, quantity, SearchInput, MultiSelect, sortParam, SortState, Table, Title, useData,
 } from './ui';
 
 const statuses: Record<QuoteStatus, { name: string; tone?: 'ok' | 'warn' | 'brand' | 'danger' }> = {
   DRAFT: { name: 'Rascunho' }, SENT: { name: 'Enviado', tone: 'brand' }, APPROVED: { name: 'Aprovado', tone: 'ok' }, REJECTED: { name: 'Recusado', tone: 'warn' },
+  CANCELED: { name: 'Cancelado', tone: 'danger' },
 };
 const statusOptions = (Object.keys(statuses) as QuoteStatus[]).map(id => ({ id, name: statuses[id].name }));
 const newestFirst = { key: 'number', direction: 'desc' } as const;
@@ -56,6 +54,7 @@ function QuoteActions({ quote, edit, approve, open }: { quote: Quote; edit: bool
     {side('pdf', 'PDF', FileText)}
     {can('edit') && side('edit', 'Editar', Pencil)}
     {can('reject') && side('reject', 'Recusar', X)}
+    {can('cancel') && side('cancel', 'Cancelar', Ban)}
     {can('delete') && side('delete', 'Excluir', Trash2)}
   </div>;
 }
@@ -175,14 +174,22 @@ export function Quotes({ edit, create, seeCosts }: { edit: boolean; create: Crea
     </ModalForm>}
     {dialog?.kind === 'reject' && <ModalForm title={'Recusar orçamento #' + dialog.quote.number} label="Recusar orçamento" cancel="Voltar" danger close={close}
       action={decide(dialog.quote, 'reject', 'Orçamento recusado.')}>
-      <p className="muted">O orçamento deixa de ser editável. Depois de recusado, ele pode ser excluído.</p>
+      <p className="muted">O cliente recusou: o orçamento deixa de ser editável e depois pode ser excluído.</p>
+    </ModalForm>}
+    {dialog?.kind === 'cancel' && <ModalForm title={'Cancelar orçamento #' + dialog.quote.number} label="Cancelar orçamento" cancel="Voltar" danger close={close}
+      action={async values => {
+        await api('quotes/' + dialog.quote.id + '/cancel', { reason: String(values.get('reason') ?? '').trim() });
+        await done('Orçamento cancelado.');
+      }}>
+      <p className="muted">Use quando o orçamento não vai mais seguir, por um motivo seu ou do cliente. Ele deixa de ser editável e depois pode ser excluído.</p>
+      <label>Motivo<textarea name="reason" rows={3} required minLength={3} maxLength={500} placeholder="Cliente desistiu do pedido" /></label>
     </ModalForm>}
     {dialog?.kind === 'delete' && <ModalForm title={'Excluir orçamento #' + dialog.quote.number} label="Excluir orçamento" cancel="Voltar" danger close={close}
       action={async () => {
         await api('quotes/' + dialog.quote.id, undefined, 'DELETE');
         await done('Orçamento excluído.');
       }}>
-      <p className="muted">O orçamento recusado de {dialog.quote.customerName} será apagado. A exclusão fica registrada na auditoria.</p>
+      <p className="muted">O orçamento {dialog.quote.status === 'CANCELED' ? 'cancelado' : 'recusado'} de {dialog.quote.customerName} será apagado. A exclusão fica registrada na auditoria.</p>
     </ModalForm>}
     {data && dialog?.kind === 'approve' && <ApproveQuote quote={dialog.quote} create={create} products={data.products} close={close} done={done} />}
   </>;
@@ -208,8 +215,8 @@ function ColorWarnings({ quote }: { quote: Quote }) {
 }
 
 /**
- * Approving opens a sale, an order or both. An order books the printers, so it asks for the start of each plate in the
- * same calendar as the orders. A sale from stock only needs the pieces ready.
+ * Approving opens a sale, an order or both. The order's plates come pending: each one is scheduled later in Produção, on
+ * its printer's calendar. A sale from stock only needs the pieces ready.
  */
 function ApproveQuote({ quote, create, products, close, done }: {
   quote: Quote; create: Creates; products: QuotesView['products']; close: () => void; done: (text: string) => Promise<void>;
@@ -224,26 +231,13 @@ function ApproveQuote({ quote, create, products, close, done }: {
     const missing = free === undefined ? null : missingBalance(Number(item.quantity), Number(free));
     return missing === null ? [] : [quantity(String(missing)) + ' ' + item.symbol + ' de ' + item.sku];
   });
-  // A forecast fills the start while it is still ahead, and the calendar checks it like any other choice.
-  const [now] = useState(() => new Date());
-  const [starts, setStarts] = useState<Record<number, string>>(() => Object.fromEntries(quote.slots.map(slot => [slot.position,
-    slot.plannedStart && new Date(slot.plannedStart) > now ? localValue(new Date(slot.plannedStart)) : ''])));
-  const [blocked, setBlocked] = useState<Record<number, string>>({});
   const several = quote.slots.length > 1;
-  const timed = quote.slots.map(slot => ({ key: slot.position, printerId: slot.printer.id, start: starts[slot.position], minutes: slot.minutes }));
-  const past = quote.slots.filter(slot => slot.plannedStart && new Date(slot.plannedStart) <= now);
   return <ModalForm wide title={'Aprovar orçamento #' + quote.number} subtitle="Escolha o que a aprovação cria com os itens, preços e condições do orçamento." label={chosen.label}
     disabled={mode === 'SALE' && missingPieces.length > 0} close={close} action={async () => {
-      if (!produces) {
-        const sold = await api<Quote>('quotes/' + quote.id + '/approve', { mode });
-        return done('Orçamento aprovado. Venda #' + sold.saleLink?.number + ' criada como rascunho em Vendas.');
-      }
-      const missing = quote.slots.find(slot => !starts[slot.position]);
-      if (missing) throw new Error('Escolha o dia e o horário de início' + (several ? ' da placa ' + missing.position : '') + '.');
-      const clash = quote.slots.map(slot => blocked[slot.position]).find(Boolean);
-      if (clash) throw new Error(clash);
-      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { mode, starts: quote.slots.map(slot => new Date(starts[slot.position]).toISOString()) });
-      await done('Orçamento aprovado. Ordem #' + approved.productionOrder?.number + (approved.saleLink ? ' e venda #' + approved.saleLink.number + ' criadas.' : ' criada em Produção › Ordens.'));
+      const approved = await api<Quote>('quotes/' + quote.id + '/approve', { mode });
+      await done(mode === 'SALE' ? 'Orçamento aprovado. Venda #' + approved.saleLink?.number + ' criada como rascunho em Vendas.'
+        : 'Orçamento aprovado. Ordem #' + approved.productionOrder?.number + (approved.saleLink ? ' e venda #' + approved.saleLink.number + ' criadas.' : ' criada em Produção › Ordens.')
+          + ' Agende as placas na ordem.');
     }}>
     <fieldset className="approval-modes">
       <legend>O que criar</legend>
@@ -251,23 +245,23 @@ function ApproveQuote({ quote, create, products, close, done }: {
         <span><strong>{option.name}</strong><span className="hint">{option.hint}</span></span></label>)}
     </fieldset>
     <dl className="dl">
+      <div><dt>Cliente</dt><dd>{quote.customerName}{quote.customerId ? ' (cadastrado)' : ''}</dd></div>
       {produces && <div><dt>{several ? 'Placas' : 'Impressora'}</dt><dd>{quote.slots.map(slot => (several ? 'Placa ' + slot.position + ': ' : '') + slot.printer.name
         + ' · ' + duration(slot.minutes)).join('; ')}</dd></div>}
       <div><dt>Produtos</dt><dd>{summary(quote)}</dd></div>
       <div><dt>Total</dt><dd>{brl(quote.sale?.total)}</dd></div>
+      {quote.paymentTerms && <div><dt>Condições de pagamento</dt><dd>{quote.paymentTerms}</dd></div>}
     </dl>
+    {quote.customerActive === false && <div className="info">O cliente cadastrado está inativo. A aprovação mantém o cliente deste orçamento.</div>}
     {quote.expired && <div className="info">A validade deste orçamento terminou em {displayDate(quote.validUntil)}. Confira os preços antes de aprovar.</div>}
     {mode === 'SALE' && (missingPieces.length > 0
       ? <div className="alert" role="alert"><span>O saldo livre não cobre o orçamento. Em falta: {missingPieces.join(', ')}. Para fazer as peças, escolha uma opção que cria a ordem.</span></div>
       : <p className="hint">A venda nasce como rascunho e reserva as peças. Elas saem do estoque quando você concluir a venda.</p>)}
     {mode === 'ORDER_SALE' && <p className="hint">A ordem reserva e produz as peças. Você conclui a venda depois, e pode fazer isso antes de a ordem terminar.</p>}
+    {produces && <p className="hint">As placas entram pendentes na ordem. Agende cada uma no calendário da impressora quando for imprimir.</p>}
+    {mode !== 'ORDER' && quote.expenses.some(row => row.charged) && <p className="hint">As despesas cobradas do cliente ({quote.expenses.filter(row => row.charged)
+      .map(row => row.title).join(', ')}) entram na venda como cobranças à parte.</p>}
     {produces && <ColorWarnings quote={quote} />}
-    {produces && past.length > 0 && <div className="info">{past.map(slot => (several ? 'O início previsto da placa ' + slot.position : 'O início previsto') + ', ' + dateTime(slot.plannedStart!)
-      + ', já passou.').join(' ')} Escolha outro.</div>}
-    {produces && quote.slots.map(slot => <StartPicker key={slot.position} title={several ? 'Início da placa ' + slot.position : undefined} printerId={slot.printer.id} minutes={slot.minutes}
-      value={starts[slot.position]} onChange={start => setStarts(items => ({ ...items, [slot.position]: start }))} ignoreQuoteId={quote.id}
-      siblings={siblingsOf(timed, slot.position, slot.printer.id)}
-      onBlocked={reason => setBlocked(items => items[slot.position] === reason ? items : { ...items, [slot.position]: reason })} />)}
   </ModalForm>;
 }
 
@@ -290,7 +284,7 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
   const budget = seeCosts ? quote.budget : null;
   return <div className="stack">
     <dl className="dl">
-      <div><dt>Cliente</dt><dd>{quote.customerName}</dd></div>
+      <div><dt>Cliente</dt><dd>{quote.customerName}{quote.customerId ? ' (cadastrado' + (quote.customerActive === false ? ', inativo' : '') + ')' : ''}</dd></div>
       {quote.customerContact && <div><dt>Contato</dt><dd>{quote.customerContact}</dd></div>}
       <div><dt>Título</dt><dd>{quote.title}</dd></div>
       {quote.description && <div><dt>Descrição</dt><dd>{quote.description}</dd></div>}
@@ -298,16 +292,15 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       <div><dt>{quote.slots.length > 1 ? 'Impressoras' : 'Impressora'}</dt><dd>{[...new Set(quote.slots.map(slot => slot.printer.name))].join(', ') || quote.printer.name}</dd></div>
       {quote.slots.length > 1 && <div><dt>Placas</dt><dd>{quote.slots.map(slot => 'Placa ' + slot.position + ': '
         + slot.items.map(item => quantity(item.quantity) + ' × ' + (quote.items.find(row => row.productId === item.productId)?.name ?? item.productId)).join(', ')
-        + ' · ' + slot.printer.name + ' · ' + duration(slot.minutes)
-        + (slot.plannedStart && quote.status !== 'APPROVED' ? ' · previsto ' + dateTime(slot.plannedStart) : '')).join('; ')}</dd></div>}
+        + ' · ' + slot.printer.name + ' · ' + duration(slot.minutes) + (Number(slot.lossPercent) > 0 ? ' · perda ' + decimal(slot.lossPercent) + '%' : '')).join('; ')}</dd></div>}
       <div><dt>Tempo estimado</dt><dd>{quote.printPlates + (quote.printPlates === 1 ? ' placa · ' : ' placas · ')}{duration(quote.estimatedMinutes)}</dd></div>
       {quote.deliveryDays && <div><dt>Prazo de entrega</dt><dd>{quote.deliveryDays} {quote.deliveryDays === 1 ? 'dia' : 'dias'}</dd></div>}
-      {/* After the approval, the order is what says when the print starts. */}
-      {quote.plannedStart && quote.status !== 'APPROVED' && <div><dt>Início previsto (sem reserva)</dt><dd>{dateTime(quote.plannedStart)}</dd></div>}
+      {quote.paymentTerms && <div><dt>Condições de pagamento</dt><dd>{quote.paymentTerms}</dd></div>}
       <div><dt>Válido até</dt><dd>{displayDate(quote.validUntil)}{quote.expired && quote.actions.includes('approve') ? ' (vencido)' : ''}</dd></div>
       <div><dt>Criado por</dt><dd>{quote.user.name} · {dateTime(quote.createdAt)}</dd></div>
       {quote.sentAt && <div><dt>Enviado em</dt><dd>{dateTime(quote.sentAt)}</dd></div>}
-      {quote.decidedAt && <div><dt>{quote.status === 'APPROVED' ? 'Aprovado em' : 'Recusado em'}</dt><dd>{dateTime(quote.decidedAt)}</dd></div>}
+      {quote.decidedAt && <div><dt>{quote.status === 'APPROVED' ? 'Aprovado em' : quote.status === 'CANCELED' ? 'Cancelado em' : 'Recusado em'}</dt><dd>{dateTime(quote.decidedAt)}</dd></div>}
+      {quote.cancelReason && <div><dt>Motivo do cancelamento</dt><dd>{quote.cancelReason}</dd></div>}
       {quote.saleLink && <div><dt>Venda</dt><dd><RecordLink kind="sale" number={quote.saleLink.number} /></dd></div>}
       {quote.productionOrder && <div><dt>Ordem de produção</dt><dd><RecordLink kind="order" number={quote.productionOrder.number} /></dd></div>}
       {quote.notes && <div><dt>Observação interna</dt><dd>{quote.notes}</dd></div>}
@@ -329,9 +322,14 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
         const estimate = budget?.items.find(row => row.productId === item.productId);
         return [
           by(item.name, <span><Title name={item.name} code={item.sku} />{item.recipe && <span className="hint" style={{ display: 'block' }}>Ficha personalizada: {[
-            ...item.recipe.inputs.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.recipe.colors.map(row => row.label + ' ' + quantity(row.quantity)),
-          ].join(' · ')} por peça</span>}</span>),
-          by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>), by(item.salePrice, brl(item.salePrice)), by(item.total, brl(item.total)),
+            ...item.recipe.inputs.map(row => row.sku + (row.quantity ? ' ' + quantity(row.quantity) + ' ' + row.symbol : '')), ...item.recipe.colors.map(row => row.label + (row.quantity ? ' ' + quantity(row.quantity) : '')),
+          ].join(' · ')} por peça</span>}
+          {(item.extras.length > 0 || item.expenses.length > 0) && <span className="hint" style={{ display: 'block' }}>{[
+            ...item.extras.map(row => row.sku + ' ' + quantity(row.quantity) + ' ' + row.symbol), ...item.expenses.map(row => row.title + ' ' + brl(row.value)),
+          ].join(' · ')}</span>}</span>),
+          by(item.quantity, <span>{quantity(item.quantity) + ' ' + item.symbol}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>{quantity(item.fromStock)} do estoque</span>}</span>),
+          by(item.price, <span>{brl(item.price)}{Number(item.fromStock) > 0 && <span className="hint" style={{ display: 'block' }}>Produzidas {brl(item.salePrice)}{item.stockPrice ? ' · estoque ' + brl(item.stockPrice) : ''}</span>}</span>),
+          by(item.total, brl(item.total)),
           ...(budget ? [
             by(estimate?.pricedCost, '≈ ' + brl(estimate?.pricedCost)),
             by(estimate?.suggestedPrice, <span className="with-help">{estimate?.suggestedPrice ? brl(estimate.suggestedPrice) : '—'}
@@ -343,13 +341,19 @@ function QuoteDetails({ quote, seeCosts }: { quote: Quote; seeCosts: boolean }) 
       })} />
     {quote.colors.length > 0 && <Table responsive={false} columns={['Cor', 'Marca']}
       rows={quote.colors.map(({ label, brand }) => [label, by(brand?.sku, brand ? brandName(brand) : 'Média das marcas; escolhida ao aprovar')])} />}
-    {quote.expenses.length > 0 && <Table responsive={false} columns={['Despesa', { label: 'Valor', end: true }]}
-      rows={quote.expenses.map(row => [row.title, by(row.value, brl(row.value))])} />}
+    {quote.slots.some(slot => slot.inputs?.length) && <Table responsive={false} columns={['Produto', 'Placa', 'Consumo', { label: 'Quantidade', end: true }]}
+      rows={quote.items.flatMap(item => quote.slots.flatMap(slot => (slot.inputs ?? []).filter(row => row.productId === item.productId).map(row => [
+        by(item.sku, item.sku), by(slot.position, 'Placa ' + slot.position + (slot.items.length > 1 ? ' · mista' : '')), by(row.label, row.label),
+        by(row.quantity, quantity(row.quantity) + (row.symbol ? ' ' + row.symbol : '') + (Number(slot.lossPercent) > 0 ? ' + ' + decimal(slot.lossPercent) + '%' : '')),
+      ])))} />}
+    {quote.expenses.length > 0 && <Table responsive={false} columns={['Despesa', 'Cobrança', { label: 'Valor', end: true }]}
+      rows={quote.expenses.map(row => [row.title, row.charged ? 'Cobrada do cliente' : 'Custo interno', by(row.value, brl(row.value))])} />}
     {quote.sale && <>
       <h3>Venda</h3>
       <dl className="dl">
         <div><dt>Bruto</dt><dd>{brl(quote.sale.gross)}</dd></div>
         <div><dt>Desconto ({decimal(quote.discountPercent)}%)</dt><dd>{brl(quote.sale.discount)}</dd></div>
+        {Number(quote.sale.charges) > 0 && <div><dt>Cobrado à parte</dt><dd>{brl(quote.sale.charges)}</dd></div>}
         <div><dt>Total ao cliente</dt><dd><strong>{brl(quote.sale.total)}</strong></dd></div>
         <div><dt>Pagamento</dt><dd>{quote.paymentName ?? '—'}</dd></div>
         <div><dt>Taxa ({decimal(quote.feePercent)}%)</dt><dd>{brl(quote.sale.fee)}</dd></div>
