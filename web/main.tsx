@@ -346,7 +346,7 @@ function App() {
     {page === 'payment-methods' && <PaymentMethods edit={can('registrations:operate')} />}
     {page === 'costs' && <Costs edit={can('registrations:operate')} />}
     {page === 'company' && <CompanySettings edit={can('registrations:operate')} />}
-    {page === 'purchases' && <Purchases edit={can('purchases:operate')} />}
+    {page === 'purchases' && <Purchases edit={can('purchases:operate')} correct={can('purchases:correct')} seeCosts={can('stock:view')} />}
     {page === 'purchase-documents' && <PurchaseDocuments edit={can('purchases:operate')} />}
     {page === 'stock' && <Stock edit={can('stock:operate')} importInitial={can('stock:operate') && can('catalog:operate')} />}
     {page === 'receivables' && <Receivables edit={can('finance:operate')} />}

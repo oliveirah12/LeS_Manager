@@ -132,6 +132,19 @@ test('correcting a finished order needs its own permission, which nothing else g
   assert.equal(canAccess(['admin'], 'production:correct'), true);
 });
 
+test('correcting a purchase needs its own permission, which nothing else grants', () => {
+  const { canAccess, configurablePermissions } = require('../dist/api/access/security.js');
+  const controller = require('../dist/api/purchases/corrections.js').PurchaseCorrectionController;
+  assert.deepEqual(Reflect.getMetadata('permissions', controller.prototype.revisions), ['purchases:view']);
+  for (const name of ['options', 'preview', 'correct']) assert.deepEqual(Reflect.getMetadata('permissions', controller.prototype[name]), ['purchases:view', 'purchases:correct'], name);
+  assert.equal(Reflect.getMetadata(AUDIT, controller.prototype.preview), false);
+  assert.equal(Reflect.getMetadata(AUDIT, controller.prototype.correct), 'Corrigir compra');
+  assert.ok(configurablePermissions.includes('purchases:correct'));
+  assert.equal(canAccess(['purchases:operate', 'purchases:view', 'stock:operate'], 'purchases:correct'), false);
+  assert.equal(canAccess(['purchases:correct'], 'purchases:operate'), false);
+  assert.equal(canAccess(['admin'], 'purchases:correct'), true);
+});
+
 test('product file routes read with catalog:view and write with catalog:operate', () => {
   const controller = require('../dist/api/files/files.js').ProductFilesController;
   const routes = Object.getOwnPropertyNames(controller.prototype).filter(name => Reflect.getMetadata(METHOD_METADATA, controller.prototype[name]) !== undefined);

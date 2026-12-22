@@ -31,6 +31,7 @@ export const steps: Step[] = [
   { model: 'quoteItem', label: 'Orçamentos: produtos' },
   { model: 'quoteExpense', label: 'Orçamentos: despesas gerais' },
   { model: 'quote', label: 'Orçamentos' },
+  { model: 'purchaseRevision', label: 'Compras: correções' },
   { model: 'purchaseItemCost', label: 'Compras: rateio das despesas' },
   { model: 'purchaseCost', label: 'Compras: despesas' },
   { model: 'purchaseItem', label: 'Compras: itens' },

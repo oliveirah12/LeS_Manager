@@ -10,7 +10,11 @@ import { auditChange, auditContext } from '../audit/recorder';
 import { purchaseDateField, storedDate } from '../purchases/rules';
 import { costItemFields, costSummary } from '../registrations/costs';
 import { reservations } from './reservations';
-import { averageCost, costPerBaseUnit } from './cost';
+import { averageCost, costPerBaseUnit, sumValues } from './cost';
+import { piecesInStock } from '../production/correction-rules';
+
+/** Entries that bring their own cost and so recalculate the moving average. Every other movement keeps it. */
+export const averagingKinds: MovementKind[] = ['PURCHASE', 'INITIAL', 'PRODUCTION_IN', 'PRODUCTION_ADJUST_IN', 'PURCHASE_ADJUST_IN'];
 import {
   DailyTask, Database, decimalField, idField, money, nameField, nonnegative, parse, positive, serial, skuField, storedDecimal,
 } from '../shared';
@@ -86,9 +90,23 @@ export class StockService {
     return (await reservations(tx, { productIds: [productId], exceptOrderId, exceptSaleId }))(productId);
   }
 
+  /**
+   * How many units of one source are still in the balance: the movements `own` marks, replayed from the first of them.
+   * The average pools all units, so each foreign output takes its proportional share.
+   */
+  async ownInStock(tx: Prisma.TransactionClient, product: Product, first: Date, own: (row: { kind: MovementKind; productionOrderId: string | null; purchaseId: string | null }) => boolean) {
+    const rows = await tx.movement.findMany({ where: { productId: product.id, createdAt: { gte: first } }, orderBy: { createdAt: 'asc' } });
+    // Movements of one transaction can share a timestamp, and there the entry always comes before the shipment.
+    const ordered = rows.map((row, index) => ({ row, index })).sort((a, b) =>
+      a.row.createdAt.getTime() - b.row.createdAt.getTime() || Number(b.row.quantity.gt(0)) - Number(a.row.quantity.gt(0)) || a.index - b.index).map(({ row }) => row);
+    const opening = product.quantity.minus(sumValues(ordered.map(row => row.quantity)));
+    return piecesInStock(opening, ordered.map(row => ({ kind: row.kind, quantity: row.quantity, own: own(row) })));
+  }
+
   async record(
     tx: Prisma.TransactionClient, product: Product, quantity: Prisma.Decimal,
     kind: MovementKind, userId: string, reason: string, unitCost = product.currentCost, kitId?: string, productionOrderId?: string, saleId?: string,
+    purchaseId?: string,
   ) {
     if (!product.active) throw new ConflictException('O produto ' + product.sku + ' está inativo.');
     const balance = storedDecimal(product.quantity.plus(quantity));
@@ -98,7 +116,7 @@ export class StockService {
       throw new ConflictException('O saldo de ' + product.sku + ' está reservado para uma impressão em andamento ou uma venda em rascunho.');
     }
     // Entries with their own cost update the moving average; other movements keep it.
-    const updatedCost = (kind === 'PURCHASE' || kind === 'INITIAL' || kind === 'PRODUCTION_IN' || kind === 'PRODUCTION_ADJUST_IN') && unitCost !== null
+    const updatedCost = averagingKinds.includes(kind) && unitCost !== null
       ? storedDecimal(averageCost(product.quantity, product.currentCost, quantity, unitCost)) : product.currentCost;
     await tx.product.update({
       where: { id: product.id },
@@ -111,7 +129,7 @@ export class StockService {
       { [product.sku + ' · saldo']: product.quantity, [product.sku + ' · custo médio']: product.currentCost },
       { [product.sku + ' · saldo']: balance, [product.sku + ' · custo médio']: updatedCost },
     );
-    return tx.movement.create({ data: { productId: product.id, userId, quantity, kind, reason, unitCost, kitId, productionOrderId, saleId } });
+    return tx.movement.create({ data: { productId: product.id, userId, quantity, kind, reason, unitCost, kitId, productionOrderId, saleId, purchaseId } });
   }
 
   movement(data: z.infer<typeof movementFields>, userId: string) {

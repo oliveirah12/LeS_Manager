@@ -18,6 +18,8 @@ const modules = [
 const standalone = [
   { id: 'production:correct', module: 'production', label: 'Corrigir concluídas', badge: 'Produção · corrigir concluídas',
     hint: 'Altera custos e estoque de ordens concluídas. Não vem junto com Operar e também exige Ver.' },
+  { id: 'purchases:correct', module: 'purchases', label: 'Corrigir lançadas', badge: 'Compras · corrigir lançadas',
+    hint: 'Corrige compras que não podem mais ser estornadas, ajustando estoque e custo. Não vem junto com Operar e também exige Ver.' },
   { id: 'sales:cancel', module: 'sales', label: 'Cancelar concluídas', badge: 'Vendas · cancelar concluídas',
     hint: 'Devolve ao estoque as peças de vendas concluídas. Não vem junto com Operar e também exige Ver.' },
 ];

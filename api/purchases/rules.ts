@@ -58,3 +58,29 @@ export function splitCosts(items: Pick<PurchaseLine, 'familyId' | 'quantity' | '
     expenses: items.map((_, index) => sumValues(resolved.map(cost => cost.shares[index]))),
   };
 }
+
+type CostedLine = { productId: string; quantity: Prisma.Decimal; unitCost: Prisma.Decimal | null };
+
+/** Pairs the registered and the corrected line of each product. A product only on one side was added or taken out. */
+export function lineChanges(before: CostedLine[], after: CostedLine[]) {
+  const ids = [...new Set([...before, ...after].map(line => line.productId))];
+  return ids.map(productId => {
+    const was = before.find(line => line.productId === productId) ?? null;
+    const is = after.find(line => line.productId === productId) ?? null;
+    return { productId, before: was, after: is, difference: (is?.quantity ?? zero).minus(was?.quantity ?? zero) };
+  });
+}
+
+/**
+ * Units taken out of a purchase. Those still in stock leave at the purchase's own cost, which takes its value back out of
+ * the average, and any beyond them leave at the average that results. Without a known cost, or with nothing left behind,
+ * they all leave at the current average and keep it.
+ */
+export function purchaseExit({ balance, average, removed, inStock, unitCost }: {
+  balance: Prisma.Decimal; average: Prisma.Decimal | null; removed: Prisma.Decimal; inStock: Prisma.Decimal; unitCost: Prisma.Decimal | null;
+}) {
+  const own = Prisma.Decimal.min(removed, inStock);
+  if (unitCost === null || own.lte(0) || balance.lte(own)) return { unitCost: average, average };
+  const after = balance.times(average ?? 0).minus(own.times(unitCost)).div(balance.minus(own)).toDecimalPlaces(12);
+  return { unitCost: own.times(unitCost).plus(removed.minus(own).times(after)).div(removed).toDecimalPlaces(12), average: after };
+}
